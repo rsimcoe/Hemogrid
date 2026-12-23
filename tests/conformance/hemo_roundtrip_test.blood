@@ -1,0 +1,93 @@
+namespace codec
+
+// Conformance tests for the frozen `.hemo 1` contract (docs/CONTRACTS.md Section 2).
+
+test "hemo conformance: canonical document parses, writes and is idempotent" {
+    let canonical = "hemo 1\nsheet \"Budget\"\n\nA1: text \"Monthly budget\"\nA2: text \"Rent\"\nB2: number 1200\nB3: formula \"=SUM(B2:B2)\"\nformat B2 currency\nformat B3 currency\nwidth A 24\n"
+    let wb = match parse_hemo(canonical) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    assert write_hemo(wb) == canonical
+    let reparsed = match parse_hemo(write_hemo(wb)) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    assert reparsed == wb
+    assert write_hemo(reparsed) == canonical
+}
+
+test "hemo conformance: shuffled document canonicalizes to identical bytes" {
+    let shuffled = "hemo 1\n# comment after header\nsheet \"Budget\"\nheight 2 30\nformat A1 bold\nB2: formula \"=SUM(A2:B2)\"\nwidth A 24\nA2: number 1200\nB1: bool true\nA1: text \"Total: \\\"net\\\"\"\nheight 1 20\nformat A1 fill:#00AAFF\nformat A1 align:right\n"
+    let canonical_a = "hemo 1\nsheet \"Budget\"\n\nA1: text \"Total: \\\"net\\\"\"\nB1: bool true\nA2: number 1200\nB2: formula \"=SUM(A2:B2)\"\nformat A1 bold\nformat A1 align:right\nformat A1 fill:#00AAFF\nwidth A 24\nheight 1 20\nheight 2 30\n"
+    let shuffled_b = "hemo 1\nsheet \"Budget\"\nA1: text \"Total: \\\"net\\\"\"\nB2: formula \"=SUM(A2:B2)\"\nwidth A 24\nheight 1 20\nformat A1 fill:#00AAFF\nB1: bool true\nA2: number 1200\nformat A1 bold\nformat A1 align:right\nheight 2 30\n"
+    let wb_a = match parse_hemo(shuffled) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    let wb_b = match parse_hemo(shuffled_b) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    assert write_hemo(wb_a) == canonical_a
+    assert write_hemo(wb_b) == canonical_a
+    assert wb_a == wb_b
+}
+
+test "hemo conformance: computed values are never written to disk" {
+    let wb = model.Workbook.new()
+    let a1 = model.CellAddr { col: 0, row: 0 }
+    let b1 = model.CellAddr { col: 1, row: 0 }
+    wb.sheets[0].inputs.insert(a1, model.CellInput.Number(2.0))
+    wb.sheets[0].inputs.insert(b1, model.CellInput.Formula("=A1*3"))
+    let written = write_hemo(wb)
+    assert !written.contains("value")
+    assert written.contains("B1: formula \"=A1*3\"\n")
+    let parsed = match parse_hemo(written) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    assert parsed == wb
+}
+
+test "hemo conformance: strict version, unknown declaration and quote errors carry lines" {
+    match parse_hemo("hemo 2\nsheet \"S\"\n") {
+        .Ok(_) => assert false
+        .Err(ds) => {
+            assert ds.len() == 1
+            assert ds[0].code == "E_UNSUPPORTED_VERSION"
+            assert ds[0].line == .Some(1)
+        }
+    }
+    match parse_hemo("hemo 1\nsheet \"S\"\nA1: number 1\nnot_a_decl\n") {
+        .Ok(_) => assert false
+        .Err(ds) => {
+            assert ds.len() == 1
+            assert ds[0].code == "E_UNKNOWN_DECL"
+            assert ds[0].line == .Some(4)
+        }
+    }
+    match parse_hemo("hemo 1\nsheet \"S\"\nA1: text \"broken\n") {
+        .Ok(_) => assert false
+        .Err(ds) => {
+            assert ds.len() == 1
+            assert ds[0].code == "E_SYNTAX"
+            assert ds[0].line == .Some(3)
+        }
+    }
+}

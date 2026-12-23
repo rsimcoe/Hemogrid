@@ -1,0 +1,367 @@
+namespace deps
+
+// Dependency graph, sparse range subscriptions, dirty propagation and cycle detection.
+// Pure data and deterministic algorithms: no host effects, no recursion.
+
+/// One range subscription: `subscriber` depends on every cell in `range` on `sheet`.
+@derive(Copy, Eq)
+pub struct RangeSub {
+    pub sheet: model.SheetId
+    pub range: model.Range
+    pub subscriber: model.CellKey
+}
+
+pub struct DepGraph {
+    // Direct precedents per cell (cell -> direct referenced cells).
+    priv precedents: Map<model.CellKey, Set<model.CellKey>>
+    // Reverse direct edges (precedent -> cells that reference it directly).
+    priv dependents: Map<model.CellKey, Set<model.CellKey>>
+    // Range subscriptions are stored once per (range, subscriber), never expanded.
+    priv range_subs: Vec<RangeSub>
+}
+
+pub fn DepGraph.new() -> DepGraph {
+    DepGraph {
+        precedents: Map.new()
+        dependents: Map.new()
+        range_subs: []
+    }
+}
+
+pub fn DepGraph.clear(mut g: DepGraph) {
+    g.precedents.clear()
+    g.dependents.clear()
+    g.range_subs.clear()
+}
+
+/// Replace every direct edge and range subscription owned by `cell`.
+pub fn DepGraph.set_dependencies(
+    mut g: DepGraph,
+    cell: model.CellKey,
+    direct_refs: Vec<model.CellAddr>,
+    range_refs: Vec<model.Range>,
+) {
+    // 1. Remove old direct edges for this cell.
+    let old_precedents: Vec<model.CellKey> = match g.precedents.get_cloned(cell) {
+        .Some(set) => set.items()
+        .None => []
+    }
+    g.precedents.remove(cell)
+    for old in old_precedents {
+        match g.dependents.get_cloned(old) {
+            .Some(existing) => {
+                let set = existing
+                set.remove(cell)
+                if set.len() == 0 {
+                    g.dependents.remove(old)
+                } else {
+                    g.dependents.insert(old, set)
+                }
+            }
+            .None => {}
+        }
+    }
+
+    // 2. Remove old range subscriptions for this cell.
+    let kept_subs: Vec<RangeSub> = []
+    for sub in g.range_subs {
+        if sub.subscriber != cell {
+            kept_subs.push(sub)
+        }
+    }
+    g.range_subs = kept_subs
+
+    // 3. Register new direct refs on the subscriber's sheet.
+    let direct_set: Set<model.CellKey> = Set.new()
+    for addr in direct_refs {
+        direct_set.insert(model.CellKey { sheet: cell.sheet, addr: addr })
+    }
+    if direct_set.len() > 0 {
+        let direct_list = direct_set.items()
+        for precedent in direct_list {
+            let set: Set<model.CellKey> = match g.dependents.get_cloned(precedent) {
+                .Some(existing) => existing
+                .None => Set.new()
+            }
+            set.insert(cell)
+            g.dependents.insert(precedent, set)
+        }
+        g.precedents.insert(cell, direct_set)
+    }
+
+    // 4. Register new range subscriptions without expanding them.
+    let seen_ranges: Set<model.Range> = Set.new()
+    for raw in range_refs {
+        let range = model.Range.normalize(raw.start, raw.end)
+        if seen_ranges.insert(range) {
+            g.range_subs.push(RangeSub { sheet: cell.sheet, range: range, subscriber: cell })
+        }
+    }
+}
+
+/// Direct precedents and subscribed ranges for one cell.
+pub fn DepGraph.precedents(g: DepGraph, cell: model.CellKey) -> (Vec<model.CellAddr>, Vec<model.Range>) {
+    let addrs: Vec<model.CellAddr> = []
+    match g.precedents.get_view(cell) {
+        .Some(set) => {
+            for key in set.items_view() {
+                addrs.push(key.addr)
+            }
+        }
+        .None => {}
+    }
+    addrs.sort_by { a, b => cmp_addr(a, b) }
+    let ranges: Vec<model.Range> = []
+    for sub in g.range_subs {
+        if sub.subscriber == cell {
+            ranges.push(sub.range)
+        }
+    }
+    ranges.sort_by { a, b => cmp_range(a, b) }
+    (addrs, ranges)
+}
+
+/// Cells that directly or via a range subscription depend on `cell`.
+pub fn DepGraph.dependents(g: DepGraph, cell: model.CellKey) -> Vec<model.CellKey> {
+    let found: Set<model.CellKey> = Set.new()
+    match g.dependents.get_view(cell) {
+        .Some(set) => {
+            for key in set.items_view() {
+                found.insert(key)
+            }
+        }
+        .None => {}
+    }
+    for sub in g.range_subs {
+        if sub.sheet == cell.sheet && sub.range.contains(cell.addr) {
+            found.insert(sub.subscriber)
+        }
+    }
+    let out = found.items()
+    out.sort_by { a, b => cmp_cell_key(a, b) }
+    out
+}
+
+pub fn DepGraph.direct_edge_count(g: DepGraph) -> u64 {
+    let total: u64 = 0
+    for key in g.precedents.keys_view() {
+        match g.precedents.get_view(key) {
+            .Some(set) => {
+                total += set.len()
+            }
+            .None => {}
+        }
+    }
+    total
+}
+
+pub fn DepGraph.range_subscription_count(g: DepGraph) -> u64 {
+    g.range_subs.len()
+}
+
+/// Compute the affected downstream subgraph for `changed`, then return
+/// `(eval_order, circular_cells)`. Cycles use iterative SCC detection (Kosaraju);
+/// non-circular nodes (including downstream dependents of cycles) are topologically
+/// ordered with Kahn's algorithm.
+pub fn DepGraph.recalc_plan(g: DepGraph, changed: Vec<model.CellKey>) -> (Vec<model.CellKey>, Set<model.CellKey>) {
+    // Build the affected subgraph iteratively, starting from the changed cells.
+    let nodes: Vec<model.CellKey> = []
+    let node_index: Map<model.CellKey, u64> = Map.new()
+    let adj: Vec<Vec<u64>> = []
+    let rev: Vec<Vec<u64>> = []
+
+    for c in changed {
+        if !node_index.contains(c) {
+            let i = nodes.len()
+            node_index.insert(c, i)
+            nodes.push(c)
+            adj.push([])
+            rev.push([])
+        }
+    }
+
+    let head: u64 = 0
+    while head < nodes.len() {
+        let p = nodes[head]
+        let pi = head
+        let next_set: Set<model.CellKey> = Set.new()
+        match g.dependents.get_cloned(p) {
+            .Some(set) => {
+                for d in set.items_view() {
+                    next_set.insert(d)
+                }
+            }
+            .None => {}
+        }
+        for sub in g.range_subs {
+            if sub.sheet == p.sheet && sub.range.contains(p.addr) {
+                next_set.insert(sub.subscriber)
+            }
+        }
+        let next_nodes = next_set.items()
+        next_nodes.sort_by { a, b => cmp_cell_key(a, b) }
+        for d in next_nodes {
+            let di: u64 = match node_index.lookup(d) {
+                .Some(existing) => existing
+                .None => {
+                    let n = nodes.len()
+                    node_index.insert(d, n)
+                    nodes.push(d)
+                    adj.push([])
+                    rev.push([])
+                    n
+                }
+            }
+            adj[pi].push(di)
+            rev[di].push(pi)
+        }
+        head += 1
+    }
+
+    let n = nodes.len()
+    let circular: Vec<u8> = Vec.filled<u8>(n, 0)
+
+    // Iterative Kosaraju pass 1: finishing order over forward edges.
+    let visited: Vec<u8> = Vec.filled<u8>(n, 0)
+    let finish: Vec<u64> = []
+    for s in 0..n {
+        if visited[s] != 0 {
+            continue
+        }
+        let stack: Vec<u64> = []
+        let edge_pos: Vec<u64> = []
+        visited[s] = 1
+        stack.push(s)
+        edge_pos.push(0)
+        while stack.len() > 0 {
+            let top = stack.len() - 1
+            let u = stack[top]
+            let pos = edge_pos[top]
+            if pos < adj[u].len() {
+                let v = adj[u][pos]
+                edge_pos[top] = pos + 1
+                if visited[v] == 0 {
+                    visited[v] = 1
+                    stack.push(v)
+                    edge_pos.push(0)
+                }
+            } else {
+                finish.push(u)
+                stack.truncate(stack.len() - 1)
+                edge_pos.truncate(edge_pos.len() - 1)
+            }
+        }
+    }
+
+    // Iterative Kosaraju pass 2: components over reverse edges, reverse finish order.
+    let visited2: Vec<u8> = Vec.filled<u8>(n, 0)
+    let step: u64 = 0
+    while step < n {
+        let s = finish[n - 1 - step]
+        step += 1
+        if visited2[s] != 0 {
+            continue
+        }
+        let members: Vec<u64> = []
+        let stack: Vec<u64> = []
+        visited2[s] = 1
+        stack.push(s)
+        while stack.len() > 0 {
+            let u = stack.pop() ?? 0
+            members.push(u)
+            for v in rev[u] {
+                if visited2[v] == 0 {
+                    visited2[v] = 1
+                    stack.push(v)
+                }
+            }
+        }
+        let is_cycle = members.len() > 1
+        if !is_cycle {
+            let only = members[0]
+            for v in adj[only] {
+                if v == only {
+                    is_cycle = true
+                }
+            }
+        }
+        if is_cycle {
+            for m in members {
+                circular[m] = 1
+            }
+        }
+    }
+
+    // Kahn topological order over non-circular nodes only.
+    let indeg: Vec<u64> = Vec.filled<u64>(n, 0)
+    for v in 0..n {
+        if circular[v] != 0 {
+            continue
+        }
+        let count: u64 = 0
+        for u in rev[v] {
+            if circular[u] == 0 {
+                count += 1
+            }
+        }
+        indeg[v] = count
+    }
+    let queue: Vec<u64> = []
+    for v in 0..n {
+        if circular[v] == 0 && indeg[v] == 0 {
+            queue.push(v)
+        }
+    }
+    let eval_order: Vec<model.CellKey> = []
+    let qi: u64 = 0
+    while qi < queue.len() {
+        let u = queue[qi]
+        qi += 1
+        eval_order.push(nodes[u])
+        for v in adj[u] {
+            if circular[v] == 0 {
+                indeg[v] -= 1
+                if indeg[v] == 0 {
+                    queue.push(v)
+                }
+            }
+        }
+    }
+
+    let circular_cells: Set<model.CellKey> = Set.new()
+    for v in 0..n {
+        if circular[v] != 0 {
+            circular_cells.insert(nodes[v])
+        }
+    }
+    (eval_order, circular_cells)
+}
+
+pub fn DepGraph.is_empty(g: DepGraph) -> bool {
+    g.precedents.is_empty() && g.range_subs.is_empty()
+}
+
+priv fn cmp_addr(a: model.CellAddr, b: model.CellAddr) -> Ordering {
+    if a.row != b.row {
+        return if a.row < b.row { .Less } else { .Greater }
+    }
+    if a.col != b.col {
+        return if a.col < b.col { .Less } else { .Greater }
+    }
+    .Equal
+}
+
+priv fn cmp_cell_key(a: model.CellKey, b: model.CellKey) -> Ordering {
+    if a.sheet != b.sheet {
+        return if a.sheet < b.sheet { .Less } else { .Greater }
+    }
+    cmp_addr(a.addr, b.addr)
+}
+
+priv fn cmp_range(a: model.Range, b: model.Range) -> Ordering {
+    let start_order = cmp_addr(a.start, b.start)
+    match start_order {
+        .Equal => cmp_addr(a.end, b.end)
+        _ => start_order
+    }
+}

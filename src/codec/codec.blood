@@ -1,0 +1,1235 @@
+namespace codec
+
+// .hemo 1 codec (docs/CONTRACTS.md Section 2), RFC-4180 CSV interchange and TSV clipboard.
+// Pure functions only: no host effects, no I/O, no clock, no stdio.
+
+// ---------------------------------------------------------------------------
+// Shared byte/text helpers
+// ---------------------------------------------------------------------------
+
+priv fn is_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r'
+}
+
+priv fn own_str(s: str) -> str {
+    std.text.concat(s, "")
+}
+
+priv fn bytes_to_str(b: std.bytes.Bytes) -> Result<str, str> {
+    let got: Option<str> = try { .Some(b.to_str()?) } catch { std.Malformed { .. } => .None }
+    match got {
+        .Some(v) => .Ok(v)
+        .None => .Err("Invalid UTF-8 in field")
+    }
+}
+
+priv fn index_of_byte(s: str, target: u8) -> Option<u64> {
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == target {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn has_space(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        if is_space(s.byte(i)) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn split_first_token(s: str) -> (str, str) {
+    let i: u64 = 0
+    while i < s.len() && is_space(s.byte(i)) {
+        i += 1
+    }
+    let start = i
+    while i < s.len() && !is_space(s.byte(i)) {
+        i += 1
+    }
+    let first: str = own_str(s[start..i])
+    while i < s.len() && is_space(s.byte(i)) {
+        i += 1
+    }
+    let rest: str = own_str(s[i..s.len()])
+    (first, rest)
+}
+
+priv fn diag(code: str, message: str, line_no: u64) -> model.Diagnostic {
+    model.Diagnostic {
+        code: code.clone()
+        message: message.clone()
+        file: .None
+        line: .Some(line_no)
+        cell: .None
+        span: .None
+    }
+}
+
+priv fn wrap_model_diag(d: model.Diagnostic, line_no: u64, cell: Option<model.CellAddr>) -> model.Diagnostic {
+    model.Diagnostic {
+        code: d.code.clone()
+        message: d.message.clone()
+        file: .None
+        line: .Some(line_no)
+        cell: cell
+        span: .None
+    }
+}
+
+priv fn parse_decimal_u64(s: str) -> Option<u64> {
+    if s.len() == 0 || s.len() > 7 {
+        return .None
+    }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 {
+            return .None
+        }
+        n = n * 10 + (b - 48).to_u64()
+        i += 1
+    }
+    .Some(n)
+}
+
+priv fn parse_number_literal(s: str) -> Option<f64> {
+    if s.len() == 0 {
+        return .None
+    }
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if is_space(b) || b == '\n' {
+            return .None
+        }
+        i += 1
+    }
+    let parsed: Option<f64> = try { .Some(std.num.parse_f64(s)?) } catch { std.Malformed { .. } => .None }
+    parsed
+}
+
+priv fn is_hex_digit(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+// ---------------------------------------------------------------------------
+// Quoted string escaping
+// ---------------------------------------------------------------------------
+
+// Parses a double-quoted payload and checks that only whitespace follows it.
+// Supports \\, \", \n, \r, \t. Any other escape or trailing garbage is an error.
+priv fn parse_quoted(s: str) -> Result<str, str> {
+    if s.len() == 0 || s.byte(0) != '"' {
+        return .Err("Expected a double-quoted string")
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 1
+    let closed = false
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '"' {
+            i += 1
+            closed = true
+            while i < s.len() {
+                if !is_space(s.byte(i)) {
+                    return .Err("Trailing characters after quoted string")
+                }
+                i += 1
+            }
+            break
+        }
+        if b == '\\' {
+            i += 1
+            if i >= s.len() {
+                return .Err("Unterminated escape sequence")
+            }
+            let e = s.byte(i)
+            if e == '\\' {
+                out.push_byte('\\')
+            } else if e == '"' {
+                out.push_byte('"')
+            } else if e == 'n' {
+                out.push_byte('\n')
+            } else if e == 'r' {
+                out.push_byte('\r')
+            } else if e == 't' {
+                out.push_byte('\t')
+            } else {
+                return .Err("Unknown escape sequence")
+            }
+            i += 1
+        } else {
+            if b == '\n' || b == '\r' {
+                return .Err("Unescaped newline in quoted string")
+            }
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    if !closed {
+        return .Err("Unterminated quoted string")
+    }
+    match bytes_to_str(out) {
+        .Ok(v) => .Ok(v)
+        .Err(_) => .Err("Invalid UTF-8 in quoted string")
+    }
+}
+
+priv fn push_escaped_quoted(mut out: str, s: str) {
+    std.text.push(mut out, "\"")
+    let i: u64 = 0
+    let run_start: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\\' || b == '"' || b == '\n' || b == '\r' || b == '\t' {
+            if i > run_start {
+                std.text.push(mut out, s[run_start..i])
+            }
+            if b == '\\' {
+                std.text.push(mut out, "\\\\")
+            } else if b == '"' {
+                std.text.push(mut out, "\\\"")
+            } else if b == '\n' {
+                std.text.push(mut out, "\\n")
+            } else if b == '\r' {
+                std.text.push(mut out, "\\r")
+            } else {
+                std.text.push(mut out, "\\t")
+            }
+            run_start = i + 1
+        }
+        i += 1
+    }
+    if run_start < s.len() {
+        std.text.push(mut out, s[run_start..s.len()])
+    }
+    std.text.push(mut out, "\"")
+}
+
+// ---------------------------------------------------------------------------
+// .hemo 1 parser
+// ---------------------------------------------------------------------------
+
+priv enum FormatOp {
+    General
+    Number(u8)
+    Currency
+    Percent
+    Bold
+    Align(model.Alignment)
+    Fill(str)
+}
+
+priv struct ParserState {
+    saw_sheet: bool
+    sheet_name: Option<str>
+    inputs: Map<model.CellAddr, model.CellInput>
+    styles: Map<model.CellAddr, model.Style>
+    col_widths: Map<model.Col, u16>
+    row_heights: Map<model.Row, u16>
+}
+
+pub fn parse_hemo(text: str) -> Result<model.Workbook, Vec<model.Diagnostic>> {
+    let lines = text.lines()
+    let first_idx: u64 = 0
+    let found = false
+    while first_idx < lines.len() {
+        let trimmed = lines[first_idx].trim()
+        if trimmed.len() > 0 {
+            found = true
+            break
+        }
+        first_idx += 1
+    }
+    if !found {
+        let errs: Vec<model.Diagnostic> = []
+        errs.push(diag("E_UNSUPPORTED_VERSION", "First non-empty line must be 'hemo 1'", 1))
+        return .Err(errs)
+    }
+    match validate_header(lines[first_idx].trim(), first_idx + 1) {
+        .Some(d) => {
+            let errs: Vec<model.Diagnostic> = []
+            errs.push(d)
+            return .Err(errs)
+        }
+        .None => ()
+    }
+
+    let st = ParserState {
+        saw_sheet: false
+        sheet_name: .None
+        inputs: Map.new()
+        styles: Map.new()
+        col_widths: Map.new()
+        row_heights: Map.new()
+    }
+    let errors: Vec<model.Diagnostic> = []
+    let j: u64 = first_idx + 1
+    while j < lines.len() {
+        let line = lines[j].trim()
+        if line.len() > 0 && !line.starts_with("#") {
+            match parse_declaration(line, j + 1, mut st) {
+                .Some(d) => errors.push(d)
+                .None => ()
+            }
+        }
+        j += 1
+    }
+    if !st.saw_sheet {
+        errors.push(diag("E_SYNTAX", "Missing sheet declaration", 1))
+    }
+    if errors.len() > 0 {
+        return .Err(errors)
+    }
+
+    let name: str = match st.sheet_name {
+        .Some(n) => n
+        .None => "Sheet1"
+    }
+    let wb = model.Workbook.new()
+    let sheet_styles: Map<model.CellAddr, model.StyleId> = Map.new()
+    let style_addrs: Vec<model.CellAddr> = []
+    for key in st.styles.keys_view() {
+        style_addrs.push(key)
+    }
+    sort_addrs(mut style_addrs)
+    let si: u64 = 0
+    while si < style_addrs.len() {
+        let addr: model.CellAddr = style_addrs[si]
+        match st.styles.get_view(addr) {
+            .Some(style) => {
+                if style != model.Style.default() {
+                    let sid = wb.intern_style(style)
+                    sheet_styles.insert(addr, sid)
+                } else {
+                    let zero: model.StyleId = 0
+                    sheet_styles.insert(addr, zero)
+                }
+            }
+            .None => ()
+        }
+        si += 1
+    }
+    let sheet = model.Sheet {
+        name: name
+        inputs: st.inputs
+        styles: sheet_styles
+        col_widths: st.col_widths
+        row_heights: st.row_heights
+    }
+    wb.sheets.clear()
+    wb.sheets.push(sheet)
+    .Ok(wb)
+}
+
+priv fn validate_header(line: str, line_no: u64) -> Option<model.Diagnostic> {
+    let (kw, rest) = split_first_token(line)
+    if kw != "hemo" {
+        return .Some(diag("E_UNSUPPORTED_VERSION", "First non-empty line must be 'hemo 1'", line_no))
+    }
+    let (ver, extra) = split_first_token(rest)
+    if ver != "1" {
+        return .Some(diag("E_UNSUPPORTED_VERSION", "Unsupported schema version; expected 'hemo 1'", line_no))
+    }
+    if extra.len() != 0 {
+        return .Some(diag("E_SYNTAX", "Trailing characters after header", line_no))
+    }
+    .None
+}
+
+priv fn parse_declaration(line: str, line_no: u64, mut st: ParserState) -> Option<model.Diagnostic> {
+    let (kw, rest) = split_first_token(line)
+    if kw == "sheet" {
+        return parse_sheet_decl(rest, line_no, mut st)
+    }
+    if kw == "format" {
+        return parse_format_decl(rest, line_no, mut st)
+    }
+    if kw == "width" {
+        return parse_width_decl(rest, line_no, mut st)
+    }
+    if kw == "height" {
+        return parse_height_decl(rest, line_no, mut st)
+    }
+    match index_of_byte(line, ':') {
+        .Some(colon) => parse_cell_decl(line, colon, line_no, mut st)
+        .None => .Some(diag("E_UNKNOWN_DECL", "Unknown declaration", line_no))
+    }
+}
+
+priv fn parse_sheet_decl(rest: str, line_no: u64, mut st: ParserState) -> Option<model.Diagnostic> {
+    if st.saw_sheet {
+        return .Some(diag("E_SYNTAX", "Only one sheet declaration is supported", line_no))
+    }
+    st.saw_sheet = true
+    match parse_quoted(rest) {
+        .Ok(name) => {
+            st.sheet_name = .Some(name)
+            .None
+        }
+        .Err(msg) => .Some(diag("E_SYNTAX", msg, line_no))
+    }
+}
+
+priv fn parse_cell_decl(line: str, colon: u64, line_no: u64, mut st: ParserState) -> Option<model.Diagnostic> {
+    let left: str = line[0..colon]
+    let addr: model.CellAddr = match model.parse_cell_addr(left) {
+        .Ok(a) => a
+        .Err(d) => return .Some(wrap_model_diag(d, line_no, .None))
+    }
+    let right: str = line[colon + 1..line.len()]
+    let rest = right.trim()
+    let (kind, payload) = split_first_token(rest)
+    if kind == "text" {
+        match parse_quoted(payload) {
+            .Ok(value) => {
+                st.inputs.insert(addr, model.CellInput.Text(value))
+                .None
+            }
+            .Err(msg) => .Some(wrap_model_diag(model.Diagnostic.new("E_SYNTAX", msg), line_no, .Some(addr)))
+        }
+    } else if kind == "formula" {
+        match parse_quoted(payload) {
+            .Ok(value) => {
+                if value.len() == 0 || value.byte(0) != '=' {
+                    return .Some(wrap_model_diag(model.Diagnostic.new("E_SYNTAX", "Formula must begin with '='"), line_no, .Some(addr)))
+                }
+                st.inputs.insert(addr, model.CellInput.Formula(value))
+                .None
+            }
+            .Err(msg) => .Some(wrap_model_diag(model.Diagnostic.new("E_SYNTAX", msg), line_no, .Some(addr)))
+        }
+    } else if kind == "number" {
+        if has_space(payload) {
+            return .Some(wrap_model_diag(model.Diagnostic.new("E_SYNTAX", "Invalid number literal"), line_no, .Some(addr)))
+        }
+        match parse_number_literal(payload) {
+            .Some(n) => {
+                st.inputs.insert(addr, model.CellInput.Number(n))
+                .None
+            }
+            .None => .Some(wrap_model_diag(model.Diagnostic.new("E_SYNTAX", "Invalid number literal"), line_no, .Some(addr)))
+        }
+    } else if kind == "bool" {
+        if has_space(payload) {
+            return .Some(wrap_model_diag(model.Diagnostic.new("E_SYNTAX", "Invalid boolean literal"), line_no, .Some(addr)))
+        }
+        if payload == "true" {
+            st.inputs.insert(addr, model.CellInput.Bool(true))
+            .None
+        } else if payload == "false" {
+            st.inputs.insert(addr, model.CellInput.Bool(false))
+            .None
+        } else {
+            .Some(wrap_model_diag(model.Diagnostic.new("E_SYNTAX", "Invalid boolean literal"), line_no, .Some(addr)))
+        }
+    } else {
+        .Some(wrap_model_diag(model.Diagnostic.new("E_SYNTAX", "Unknown cell input type"), line_no, .Some(addr)))
+    }
+}
+
+priv fn parse_format_target(target: str) -> Result<model.Range, model.Diagnostic> {
+    match index_of_byte(target, ':') {
+        .None => {
+            match model.parse_cell_addr(target) {
+                .Ok(a) => .Ok(model.Range { start: a, end: a })
+                .Err(d) => .Err(d)
+            }
+        }
+        .Some(idx) => {
+            let left: str = target[0..idx]
+            let right: str = target[idx + 1..target.len()]
+            let a: model.CellAddr = match model.parse_cell_addr(left) {
+                .Ok(v) => v
+                .Err(d) => return .Err(d)
+            }
+            let b: model.CellAddr = match model.parse_cell_addr(right) {
+                .Ok(v) => v
+                .Err(d) => return .Err(d)
+            }
+            .Ok(model.Range.normalize(a, b))
+        }
+    }
+}
+
+priv fn parse_format_op(p: str) -> Result<FormatOp, str> {
+    if p == "general" {
+        return .Ok(.General)
+    }
+    if p == "number" {
+        return .Ok(.Number(0))
+    }
+    if p.starts_with("number:") {
+        let tail: str = p[7..p.len()]
+        match parse_decimal_u64(tail) {
+            .Some(n) => {
+                if n > 255 {
+                    return .Err("Number format decimals must be 0-255")
+                }
+                return .Ok(.Number(n.to_u8()))
+            }
+            .None => return .Err("Invalid number format decimals")
+        }
+    }
+    if p == "currency" {
+        return .Ok(.Currency)
+    }
+    if p == "percent" {
+        return .Ok(.Percent)
+    }
+    if p == "bold" {
+        return .Ok(.Bold)
+    }
+    if p == "align:left" {
+        return .Ok(.Align(model.Alignment.Left))
+    }
+    if p == "align:center" {
+        return .Ok(.Align(model.Alignment.Center))
+    }
+    if p == "align:right" {
+        return .Ok(.Align(model.Alignment.Right))
+    }
+    if p.starts_with("fill:") {
+        let color: str = p[5..p.len()]
+        if color.len() != 7 || color.byte(0) != '#' {
+            return .Err("Fill color must be #RRGGBB")
+        }
+        let i: u64 = 1
+        while i < 7 {
+            if !is_hex_digit(color.byte(i)) {
+                return .Err("Fill color must be #RRGGBB")
+            }
+            i += 1
+        }
+        return .Ok(.Fill(own_str(color)))
+    }
+    .Err("Unknown format token")
+}
+
+priv fn apply_format_op(mut style: model.Style, op: FormatOp) {
+    match op {
+        .General => style.num_fmt = model.NumberFormat.General
+        .Number(d) => style.num_fmt = model.NumberFormat.Number(d)
+        .Currency => style.num_fmt = model.NumberFormat.Currency
+        .Percent => style.num_fmt = model.NumberFormat.Percent
+        .Bold => style.bold = true
+        .Align(a) => style.align = a
+        .Fill(color) => style.fill = .Some(own_str(color))
+    }
+}
+
+priv fn parse_format_decl(rest: str, line_no: u64, mut st: ParserState) -> Option<model.Diagnostic> {
+    let (target, after_target) = split_first_token(rest)
+    if target.len() == 0 {
+        return .Some(diag("E_SYNTAX", "Missing format target", line_no))
+    }
+    let (prop, extra) = split_first_token(after_target)
+    if prop.len() == 0 {
+        return .Some(diag("E_SYNTAX", "Missing format token", line_no))
+    }
+    if extra.len() != 0 {
+        return .Some(diag("E_SYNTAX", "Trailing characters after format declaration", line_no))
+    }
+    let range: model.Range = match parse_format_target(target) {
+        .Ok(r) => r
+        .Err(d) => return .Some(wrap_model_diag(d, line_no, .None))
+    }
+    let op: FormatOp = match parse_format_op(prop) {
+        .Ok(v) => v
+        .Err(msg) => return .Some(diag("E_SYNTAX", msg, line_no))
+    }
+    let rr_end: u32 = range.end.row
+    let cc_end: u32 = range.end.col
+    let rr: u32 = range.start.row
+    while rr <= rr_end {
+        let cc: u32 = range.start.col
+        while cc <= cc_end {
+            let col: model.Col = col_from_u32(cc)
+            let row: model.Row = row_from_u32(rr)
+            let addr = model.CellAddr { col: col, row: row }
+            let base: model.Style = match st.styles.get_cloned(addr) {
+                .Some(s) => s
+                .None => model.Style.default()
+            }
+            apply_format_op(mut base, op)
+            st.styles.insert(addr, base)
+            cc += 1
+        }
+        rr += 1
+    }
+    .None
+}
+
+priv fn parse_width_decl(rest: str, line_no: u64, mut st: ParserState) -> Option<model.Diagnostic> {
+    let (col_tok, after_col) = split_first_token(rest)
+    if col_tok.len() == 0 {
+        return .Some(diag("E_SYNTAX", "Missing column for width", line_no))
+    }
+    let (val_tok, extra) = split_first_token(after_col)
+    if val_tok.len() == 0 {
+        return .Some(diag("E_SYNTAX", "Missing width value", line_no))
+    }
+    if extra.len() != 0 {
+        return .Some(diag("E_SYNTAX", "Trailing characters after width declaration", line_no))
+    }
+    let col: model.Col = match model.parse_col(col_tok) {
+        .Ok(c) => c
+        .Err(d) => return .Some(wrap_model_diag(d, line_no, .None))
+    }
+    match parse_decimal_u64(val_tok) {
+        .Some(n) => {
+            if n > 65535 {
+                return .Some(diag("E_SYNTAX", "Width must be 0-65535", line_no))
+            }
+            let w: u16 = n.to_u16()
+            st.col_widths.insert(col, w)
+            .None
+        }
+        .None => .Some(diag("E_SYNTAX", "Invalid width value", line_no))
+    }
+}
+
+priv fn parse_height_decl(rest: str, line_no: u64, mut st: ParserState) -> Option<model.Diagnostic> {
+    let (row_tok, after_row) = split_first_token(rest)
+    if row_tok.len() == 0 {
+        return .Some(diag("E_SYNTAX", "Missing row for height", line_no))
+    }
+    let (val_tok, extra) = split_first_token(after_row)
+    if val_tok.len() == 0 {
+        return .Some(diag("E_SYNTAX", "Missing height value", line_no))
+    }
+    if extra.len() != 0 {
+        return .Some(diag("E_SYNTAX", "Trailing characters after height declaration", line_no))
+    }
+    let row: model.Row = match model.parse_row(row_tok) {
+        .Ok(r) => r
+        .Err(d) => return .Some(wrap_model_diag(d, line_no, .None))
+    }
+    match parse_decimal_u64(val_tok) {
+        .Some(n) => {
+            if n > 65535 {
+                return .Some(diag("E_SYNTAX", "Height must be 0-65535", line_no))
+            }
+            let h: u16 = n.to_u16()
+            st.row_heights.insert(row, h)
+            .None
+        }
+        .None => .Some(diag("E_SYNTAX", "Invalid height value", line_no))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// .hemo 1 canonical writer
+// ---------------------------------------------------------------------------
+
+priv fn col_from_u32(v: u32) -> model.Col {
+    match model.Col.check(v) {
+        .Some(c) => c
+        .None => {
+            let z: model.Col = 0
+            z
+        }
+    }
+}
+
+priv fn row_from_u32(v: u32) -> model.Row {
+    match model.Row.check(v) {
+        .Some(r) => r
+        .None => {
+            let z: model.Row = 0
+            z
+        }
+    }
+}
+
+priv fn addr_less(a: model.CellAddr, b: model.CellAddr) -> bool {
+    if a.row != b.row {
+        let ar: u32 = a.row
+        let br: u32 = b.row
+        ar < br
+    } else {
+        let ac: u32 = a.col
+        let bc: u32 = b.col
+        ac < bc
+    }
+}
+
+priv fn sort_addrs(mut xs: Vec<model.CellAddr>) {
+    let i: u64 = 1
+    while i < xs.len() {
+        let cur: model.CellAddr = xs[i]
+        let j: u64 = i
+        while j > 0 && addr_less(cur, xs[j - 1]) {
+            xs[j] = xs[j - 1]
+            j -= 1
+        }
+        xs[j] = cur
+        i += 1
+    }
+}
+
+priv fn col_less(a: model.Col, b: model.Col) -> bool {
+    let x: u32 = a
+    let y: u32 = b
+    x < y
+}
+
+priv fn sort_cols(mut xs: Vec<model.Col>) {
+    let i: u64 = 1
+    while i < xs.len() {
+        let cur: model.Col = xs[i]
+        let j: u64 = i
+        while j > 0 && col_less(cur, xs[j - 1]) {
+            xs[j] = xs[j - 1]
+            j -= 1
+        }
+        xs[j] = cur
+        i += 1
+    }
+}
+
+priv fn row_less(a: model.Row, b: model.Row) -> bool {
+    let x: u32 = a
+    let y: u32 = b
+    x < y
+}
+
+priv fn sort_rows(mut xs: Vec<model.Row>) {
+    let i: u64 = 1
+    while i < xs.len() {
+        let cur: model.Row = xs[i]
+        let j: u64 = i
+        while j > 0 && row_less(cur, xs[j - 1]) {
+            xs[j] = xs[j - 1]
+            j -= 1
+        }
+        xs[j] = cur
+        i += 1
+    }
+}
+
+priv fn push_line(mut out: str, line: str) {
+    std.text.push(mut out, line)
+    std.text.push(mut out, "\n")
+}
+
+pub fn write_hemo(wb: model.Workbook) -> str {
+    let out: str = ""
+    push_line(mut out, "hemo 1")
+
+    let active: u64 = wb.active_sheet.to_u64()
+    let has_sheet = wb.sheets.len() > 0
+    let sheet_idx: u64 = if active < wb.sheets.len() {
+        active
+    } else if has_sheet {
+        0
+    } else {
+        0
+    }
+
+    if !has_sheet {
+        push_line(mut out, "sheet \"Sheet1\"")
+        std.text.push(mut out, "\n")
+        return out
+    }
+
+    let sheet = wb.sheets[sheet_idx]
+    let sheet_line: str = "sheet "
+    push_escaped_quoted(mut sheet_line, sheet.name)
+    push_line(mut out, sheet_line)
+    std.text.push(mut out, "\n")
+
+    // Cell inputs sorted by (row, col), sparse.
+    let cell_addrs: Vec<model.CellAddr> = []
+    for key in sheet.inputs.keys_view() {
+        cell_addrs.push(key)
+    }
+    sort_addrs(mut cell_addrs)
+    let ci: u64 = 0
+    while ci < cell_addrs.len() {
+        let addr: model.CellAddr = cell_addrs[ci]
+        match sheet.inputs.get_view(addr) {
+            .Some(inp) => {
+                write_cell_line(mut out, addr, inp)
+            }
+            .None => ()
+        }
+        ci += 1
+    }
+
+    // Format declarations sorted by (row, col).
+    let style_addrs: Vec<model.CellAddr> = []
+    for key in sheet.styles.keys_view() {
+        style_addrs.push(key)
+    }
+    sort_addrs(mut style_addrs)
+    let fi: u64 = 0
+    while fi < style_addrs.len() {
+        let addr: model.CellAddr = style_addrs[fi]
+        match sheet.styles.lookup(addr) {
+            .Some(sid) => {
+                let idx32: u32 = sid
+                let idx: u64 = idx32.to_u64()
+                if idx < wb.style_table.len() {
+                    match wb.style_table.get_view(idx) {
+                        .Some(style) => write_format_lines(mut out, addr, style)
+                        .None => ()
+                    }
+                }
+            }
+            .None => ()
+        }
+        fi += 1
+    }
+
+    // Widths sorted by column.
+    let cols: Vec<model.Col> = []
+    for key in sheet.col_widths.keys_view() {
+        cols.push(key)
+    }
+    sort_cols(mut cols)
+    let wi: u64 = 0
+    while wi < cols.len() {
+        let col: model.Col = cols[wi]
+        match sheet.col_widths.lookup(col) {
+            .Some(w) => {
+                std.text.push(mut out, "width ")
+                std.text.push(mut out, model.format_col(col))
+                std.text.push(mut out, " ")
+                std.text.push_u64(mut out, w.to_u64())
+                std.text.push(mut out, "\n")
+            }
+            .None => ()
+        }
+        wi += 1
+    }
+
+    // Heights sorted by row.
+    let rows: Vec<model.Row> = []
+    for key in sheet.row_heights.keys_view() {
+        rows.push(key)
+    }
+    sort_rows(mut rows)
+    let hi: u64 = 0
+    while hi < rows.len() {
+        let row: model.Row = rows[hi]
+        match sheet.row_heights.lookup(row) {
+            .Some(h) => {
+                std.text.push(mut out, "height ")
+                std.text.push(mut out, model.format_row(row))
+                std.text.push(mut out, " ")
+                std.text.push_u64(mut out, h.to_u64())
+                std.text.push(mut out, "\n")
+            }
+            .None => ()
+        }
+        hi += 1
+    }
+    out
+}
+
+priv fn write_cell_line(mut out: str, addr: model.CellAddr, input: model.CellInput) {
+    match input {
+        .Empty => ()
+        .Text(value) => {
+            std.text.push(mut out, model.format_cell_addr(addr))
+            std.text.push(mut out, ": text ")
+            push_escaped_quoted(mut out, value)
+            std.text.push(mut out, "\n")
+        }
+        .Number(n) => {
+            std.text.push(mut out, model.format_cell_addr(addr))
+            std.text.push(mut out, ": number ")
+            std.text.push_f64_shortest_compact(mut out, n)
+            std.text.push(mut out, "\n")
+        }
+        .Bool(b) => {
+            std.text.push(mut out, model.format_cell_addr(addr))
+            std.text.push(mut out, ": bool ")
+            std.text.push_bool(mut out, b)
+            std.text.push(mut out, "\n")
+        }
+        .Formula(f) => {
+            std.text.push(mut out, model.format_cell_addr(addr))
+            std.text.push(mut out, ": formula ")
+            push_escaped_quoted(mut out, f)
+            std.text.push(mut out, "\n")
+        }
+    }
+}
+
+priv fn push_format_line(mut out: str, addr: model.CellAddr, token: str) {
+    std.text.push(mut out, "format ")
+    std.text.push(mut out, model.format_cell_addr(addr))
+    std.text.push(mut out, " ")
+    std.text.push(mut out, token)
+    std.text.push(mut out, "\n")
+}
+
+priv fn write_format_lines(mut out: str, addr: model.CellAddr, style: model.Style) {
+    if style == model.Style.default() {
+        push_format_line(mut out, addr, "general")
+        return
+    }
+    match style.num_fmt {
+        .General => ()
+        .Number(d) => {
+            if d == 0 {
+                push_format_line(mut out, addr, "number")
+            } else {
+                let tok: str = "number:"
+                std.text.push_u64(mut tok, d.to_u64())
+                push_format_line(mut out, addr, tok)
+            }
+        }
+        .Currency => push_format_line(mut out, addr, "currency")
+        .Percent => push_format_line(mut out, addr, "percent")
+    }
+    if style.bold {
+        push_format_line(mut out, addr, "bold")
+    }
+    match style.align {
+        .Auto => ()
+        .Left => push_format_line(mut out, addr, "align:left")
+        .Center => push_format_line(mut out, addr, "align:center")
+        .Right => push_format_line(mut out, addr, "align:right")
+    }
+    match style.fill {
+        .None => ()
+        .Some(color) => {
+            let tok: str = "fill:"
+            std.text.push(mut tok, color)
+            push_format_line(mut out, addr, tok)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RFC-4180 delimited parsing (CSV with ',', TSV with '\t')
+// ---------------------------------------------------------------------------
+
+priv fn parse_delimited(text: str, delim: u8, strict: bool) -> Result<Vec<Vec<str>>, model.Diagnostic> {
+    let grid: Vec<Vec<str>> = []
+    let row: Vec<str> = []
+    let field = std.bytes.Bytes.new()
+    let record_touched = false
+    let in_quotes = false
+    let after_quote = false
+    let line_no: u64 = 1
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if in_quotes {
+            if b == '"' {
+                if i + 1 < text.len() && text.byte(i + 1) == '"' {
+                    field.push_byte('"')
+                    record_touched = true
+                    i += 2
+                } else {
+                    in_quotes = false
+                    after_quote = true
+                    i += 1
+                }
+            } else {
+                field.push_byte(b)
+                if b == '\n' {
+                    line_no += 1
+                }
+                record_touched = true
+                i += 1
+            }
+        } else if b == '\n' || b == '\r' {
+            let fval: str = match bytes_to_str(field) {
+                .Ok(v) => v
+                .Err(msg) => return .Err(diag("E_SYNTAX", msg, line_no))
+            }
+            row.push(fval)
+            grid.push(row)
+            let fresh: Vec<str> = []
+            row = fresh
+            field.clear()
+            after_quote = false
+            record_touched = false
+            if b == '\r' && i + 1 < text.len() && text.byte(i + 1) == '\n' {
+                i += 2
+            } else {
+                i += 1
+            }
+            line_no += 1
+        } else if after_quote {
+            if b == delim {
+                let fval: str = match bytes_to_str(field) {
+                    .Ok(v) => v
+                    .Err(msg) => return .Err(diag("E_SYNTAX", msg, line_no))
+                }
+                row.push(fval)
+                field.clear()
+                after_quote = false
+                record_touched = true
+                i += 1
+            } else {
+                if strict {
+                    return .Err(diag("E_SYNTAX", "Unexpected character after closing quote", line_no))
+                }
+                field.push_byte(b)
+                after_quote = false
+                record_touched = true
+                i += 1
+            }
+        } else if b == delim {
+            let fval: str = match bytes_to_str(field) {
+                .Ok(v) => v
+                .Err(msg) => return .Err(diag("E_SYNTAX", msg, line_no))
+            }
+            row.push(fval)
+            field.clear()
+            record_touched = true
+            i += 1
+        } else if b == '"' && field.len() == 0 {
+            in_quotes = true
+            record_touched = true
+            i += 1
+        } else if b == '"' {
+            if strict {
+                return .Err(diag("E_SYNTAX", "Unexpected quote in unquoted field", line_no))
+            }
+            field.push_byte(b)
+            record_touched = true
+            i += 1
+        } else {
+            field.push_byte(b)
+            record_touched = true
+            i += 1
+        }
+    }
+    if in_quotes {
+        if strict {
+            return .Err(diag("E_SYNTAX", "Unterminated quoted field", line_no))
+        }
+        in_quotes = false
+    }
+    if record_touched || after_quote || field.len() > 0 || row.len() > 0 {
+        let fval: str = match bytes_to_str(field) {
+            .Ok(v) => v
+            .Err(msg) => return .Err(diag("E_SYNTAX", msg, line_no))
+        }
+        row.push(fval)
+        grid.push(row)
+    }
+    .Ok(grid)
+}
+
+// ---------------------------------------------------------------------------
+// CSV interchange
+// ---------------------------------------------------------------------------
+
+pub fn import_csv(text: str) -> Result<model.Workbook, model.Diagnostic> {
+    let grid: Vec<Vec<str>> = match parse_delimited(text, ',', true) {
+        .Ok(g) => g
+        .Err(d) => return .Err(d)
+    }
+    let wb = model.Workbook.new()
+    let r: u64 = 0
+    while r < grid.len() {
+        if r > 1048575 {
+            return .Err(diag("E_SYNTAX", "CSV row exceeds grid bounds", 1))
+        }
+        let row = grid[r]
+        let c: u64 = 0
+        while c < row.len() {
+            if c > 16383 {
+                return .Err(diag("E_SYNTAX", "CSV column exceeds grid bounds", 1))
+            }
+            let field = own_str(row[c])
+            if field.len() > 0 {
+                let col: model.Col = col_from_u32(c.to_u32())
+                let row_idx: model.Row = row_from_u32(r.to_u32())
+                let addr = model.CellAddr { col: col, row: row_idx }
+                if field == "true" {
+                    wb.sheets[0].inputs.insert(addr, model.CellInput.Bool(true))
+                } else if field == "false" {
+                    wb.sheets[0].inputs.insert(addr, model.CellInput.Bool(false))
+                } else {
+                    match parse_number_literal(field) {
+                        .Some(n) => wb.sheets[0].inputs.insert(addr, model.CellInput.Number(n))
+                        .None => wb.sheets[0].inputs.insert(addr, model.CellInput.Text(own_str(field)))
+                    }
+                }
+            }
+            c += 1
+        }
+        r += 1
+    }
+    .Ok(wb)
+}
+
+priv fn value_to_str(v: model.Value) -> str {
+    match v {
+        .Empty => ""
+        .Number(n) => {
+            let s: str = ""
+            std.text.push_f64_shortest_compact(mut s, n)
+            s
+        }
+        .Text(t) => own_str(t)
+        .Bool(b) => if b { "true" } else { "false" }
+        .Error(e) => e.as_str()
+    }
+}
+
+priv fn field_needs_quote(s: str, delim: u8) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == delim || b == '"' || b == '\n' || b == '\r' {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn push_delimited_field(mut out: str, s: str, delim: u8) {
+    if !field_needs_quote(s, delim) {
+        std.text.push(mut out, s)
+        return
+    }
+    std.text.push(mut out, "\"")
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '"' {
+            if i > start {
+                std.text.push(mut out, s[start..i])
+            }
+            std.text.push(mut out, "\"\"")
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < s.len() {
+        std.text.push(mut out, s[start..s.len()])
+    }
+    std.text.push(mut out, "\"")
+}
+
+pub fn export_csv(sheet: model.Sheet, values: Map<model.CellAddr, model.Value>) -> str {
+    let has_any = false
+    let max_col: u32 = 0
+    let max_row: u32 = 0
+
+    for key in sheet.inputs.keys_view() {
+        let non_empty = match sheet.inputs.get_view(key) {
+            .Some(inp) => !(inp is .Empty)
+            .None => false
+        }
+        if non_empty {
+            let kc: u32 = key.col
+            let kr: u32 = key.row
+            if !has_any {
+                has_any = true
+                max_col = kc
+                max_row = kr
+            } else {
+                if kc > max_col {
+                    max_col = kc
+                }
+                if kr > max_row {
+                    max_row = kr
+                }
+            }
+        }
+    }
+    for key in values.keys_view() {
+        let non_empty = match values.get_view(key) {
+            .Some(v) => !(v is .Empty)
+            .None => false
+        }
+        if non_empty {
+            let kc: u32 = key.col
+            let kr: u32 = key.row
+            if !has_any {
+                has_any = true
+                max_col = kc
+                max_row = kr
+            } else {
+                if kc > max_col {
+                    max_col = kc
+                }
+                if kr > max_row {
+                    max_row = kr
+                }
+            }
+        }
+    }
+    if !has_any {
+        return ""
+    }
+
+    let out: str = ""
+    let r: u32 = 0
+    while r <= max_row {
+        let c: u32 = 0
+        while c <= max_col {
+            if c > 0 {
+                std.text.push(mut out, ",")
+            }
+            let col: model.Col = col_from_u32(c)
+            let row: model.Row = row_from_u32(r)
+            let addr = model.CellAddr { col: col, row: row }
+            let text: str = match values.get_cloned(addr) {
+                .Some(v) => value_to_str(v)
+                .None => ""
+            }
+            push_delimited_field(mut out, text, ',')
+            c += 1
+        }
+        std.text.push(mut out, "\r\n")
+        r += 1
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// TSV clipboard
+// ---------------------------------------------------------------------------
+
+pub fn parse_tsv(text: str) -> Vec<Vec<str>> {
+    match parse_delimited(text, '\t', false) {
+        .Ok(g) => g
+        .Err(_) => {
+            let empty: Vec<Vec<str>> = []
+            empty
+        }
+    }
+}
+
+pub fn format_tsv(grid: Vec<Vec<str>>) -> str {
+    let out: str = ""
+    let r: u64 = 0
+    while r < grid.len() {
+        if r > 0 {
+            std.text.push(mut out, "\n")
+        }
+        let row = grid[r]
+        let c: u64 = 0
+        while c < row.len() {
+            if c > 0 {
+                std.text.push(mut out, "\t")
+            }
+            push_delimited_field(mut out, row[c], '\t')
+            c += 1
+        }
+        r += 1
+    }
+    out
+}

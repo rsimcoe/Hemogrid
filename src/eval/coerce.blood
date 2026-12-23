@@ -1,0 +1,344 @@
+namespace eval
+
+// Coercion and text helpers for the formula evaluator.
+// Pure functions over data only.
+//
+// Coercion rules (MVP subset, deterministic):
+// - Errors are values and propagate left-to-right through operators and
+//   functions, except IF (only the selected branch is evaluated; condition
+//   errors still propagate) and IFERROR (arg 0 error -> arg 1, lazy fallback).
+// - Range arguments are rectangular cells walked row-major (rows outer,
+//   columns inner). A bare RangeRef in scalar position, or a range passed to a
+//   scalar/text/logic function, yields #VALUE!. Any error cell encountered in
+//   a range propagates.
+// - Numeric coercion (arithmetic and numeric functions): Number -> itself,
+//   Empty -> 0, Bool -> 1/0, Text -> trimmed f64 parse (invalid -> #VALUE!,
+//   non-finite -> #NUM!), Error -> same error.
+// - Text coercion (concat and text functions): Empty -> "", Text -> itself,
+//   Bool -> "TRUE"/"FALSE", Number -> General-like ("0" for zero, integral
+//   values up to 2^53 without ".0", otherwise shortest std.text.show form).
+// - Boolean coercion: Bool -> itself, Number -> != 0, Empty -> false,
+//   Text -> trimmed case-insensitive "TRUE"/"FALSE" (other text -> #VALUE!).
+// - Aggregates: range cells that are Empty/Text/Bool are ignored (errors
+//   propagate); scalar arguments are numeric-coerced, scalar Empty is ignored
+//   (so AVERAGE over no numbers is #DIV/0!, MIN/MAX over no numbers are 0).
+//   COUNT counts numbers and scalar numeric text/bools; COUNTA counts any
+//   non-empty value. SUMIF/COUNTIF criteria support =, <>, >=, <=, >, < and
+//   * / ? wildcards over ASCII-case-insensitive text.
+// - Comparisons: type order number < text < bool; text compares ASCII
+//   case-insensitively; Empty coerces to the other operand's zero (0, "",
+//   FALSE). Arithmetic text parse and bool comparisons are ASCII-only.
+// - Text lengths/indexes count UTF-8 scalar values; UPPER/LOWER fold ASCII
+//   A-Z only. TRIM collapses ASCII spaces (0x20) only.
+// - ROUND rounds half away from zero; INT floors toward -infinity; MOD takes
+//   the sign of the divisor (d == 0 -> #DIV/0!).
+// - VLOOKUP is exact-match only: range_lookup must be FALSE (TRUE or omitted
+//   -> #VALUE!); col_index < 1 -> #VALUE!, beyond table width -> #REF!,
+//   no match -> #N/A. Lookup text matches ASCII case-insensitively and
+//   supports * / ? wildcards.
+
+// ---------------------------------------------------------------------------
+// Value helpers
+// ---------------------------------------------------------------------------
+
+priv fn div0_value() -> model.Value {
+    model.Value.Error(model.ErrorCode.Div0)
+}
+
+priv fn value_error_value() -> model.Value {
+    model.Value.Error(model.ErrorCode.Value)
+}
+
+priv fn num_error_value() -> model.Value {
+    model.Value.Error(model.ErrorCode.Num)
+}
+
+priv fn na_error_value() -> model.Value {
+    model.Value.Error(model.ErrorCode.Na)
+}
+
+priv fn ref_error_value() -> model.Value {
+    model.Value.Error(model.ErrorCode.Ref)
+}
+
+// ---------------------------------------------------------------------------
+// ASCII case folding (MVP text comparison/case conversion is ASCII-only)
+// ---------------------------------------------------------------------------
+
+priv fn ascii_upper(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        let out = if c >= 97 && c <= 122 { c - 32 } else { c }
+        b.push_byte(out)
+        i += 1
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        let out = if c >= 65 && c <= 90 { c + 32 } else { c }
+        b.push_byte(out)
+        i += 1
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn text_eq_ci(a: str, b: str) -> bool {
+    ascii_lower(a) == ascii_lower(b)
+}
+
+priv fn text_cmp_ci(a: str, b: str) -> i64 {
+    let la = ascii_lower(a)
+    let lb = ascii_lower(b)
+    match std.text.cmp(la, lb) {
+        .Less => -1
+        .Equal => 0
+        .Greater => 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Numeric / boolean / text coercion
+// ---------------------------------------------------------------------------
+
+priv fn parse_number_text(s: str) -> Result<f64, model.ErrorCode> {
+    let t = s.trim()
+    if t.len() == 0 {
+        return .Err(model.ErrorCode.Value)
+    }
+    let n: f64 = try {
+        std.num.parse_f64(t)?
+    } catch {
+        std.Malformed { .. } => return .Err(model.ErrorCode.Value)
+    }
+    if !std.f64.is_finite(n) {
+        return .Err(model.ErrorCode.Num)
+    }
+    .Ok(n)
+}
+
+priv fn to_number(v: model.Value) -> Result<f64, model.ErrorCode> {
+    match v {
+        model.Value.Number(n) => {
+            if std.f64.is_finite(n) {
+                .Ok(n)
+            } else {
+                .Err(model.ErrorCode.Num)
+            }
+        }
+        model.Value.Empty => .Ok(0.0)
+        model.Value.Bool(b) => .Ok(if b { 1.0 } else { 0.0 })
+        model.Value.Text(s) => parse_number_text(s)
+        model.Value.Error(e) => .Err(e)
+    }
+}
+
+priv fn to_bool(v: model.Value) -> Result<bool, model.ErrorCode> {
+    match v {
+        model.Value.Bool(b) => .Ok(b)
+        model.Value.Number(n) => .Ok(n != 0.0)
+        model.Value.Empty => .Ok(false)
+        model.Value.Text(s) => {
+            let low = ascii_lower(s.trim())
+            if low == "true" {
+                .Ok(true)
+            } else if low == "false" {
+                .Ok(false)
+            } else {
+                .Err(model.ErrorCode.Value)
+            }
+        }
+        model.Value.Error(e) => .Err(e)
+    }
+}
+
+// Number to text for concatenation and text functions (General-like subset):
+// zero -> "0", integral values up to 2^53 without a decimal point, otherwise
+// the shortest decimal/exponent representation from std.text.show.
+priv fn number_to_text(n: f64) -> Result<str, model.ErrorCode> {
+    if !std.f64.is_finite(n) {
+        return .Err(model.ErrorCode.Num)
+    }
+    if n == 0.0 {
+        return .Ok("0")
+    }
+    let absn = std.f64.abs(n)
+    if std.f64.floor(n) == n && absn <= 9007199254740992.0 {
+        let i = n.to_i64()
+        let out: str = ""
+        std.text.push_i64(mut out, i)
+        return .Ok(out)
+    }
+    .Ok(std.text.show(n))
+}
+
+priv fn value_to_text(v: model.Value) -> Result<str, model.ErrorCode> {
+    match v {
+        model.Value.Empty => .Ok("")
+        model.Value.Text(s) => .Ok(s.clone())
+        model.Value.Number(n) => number_to_text(n)
+        model.Value.Bool(b) => .Ok(if b { "TRUE" } else { "FALSE" })
+        model.Value.Error(e) => .Err(e)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Text character helpers (UTF-8 scalar values; LEN counts characters)
+// ---------------------------------------------------------------------------
+
+priv fn chars_of(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let cu: u32 = c
+        out.push(cu)
+    }
+    out
+}
+
+priv fn push_chars(mut out: str, chars: Vec<u32>, start: u64, count: u64) {
+    let i: u64 = 0
+    while i < count && start + i < chars.len() {
+        std.text.push_scalar(mut out, chars[start + i])
+        i += 1
+    }
+}
+
+priv fn count_chars(s: str) -> u64 {
+    let n: u64 = 0
+    for _c in s.chars() {
+        n += 1
+    }
+    n
+}
+
+priv fn trim_ascii_spaces(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let started = false
+    let pending_space = false
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == 32 {
+            if started {
+                pending_space = true
+            }
+        } else {
+            if pending_space {
+                b.push_byte(32)
+                pending_space = false
+            }
+            b.push_byte(c)
+            started = true
+        }
+        i += 1
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn has_wildcard(s: str) -> bool {
+    s.contains("*") || s.contains("?")
+}
+
+// Iterative wildcard match over Unicode scalar values, ASCII case-insensitive.
+// `pattern` and `text` are lowercased snapshots of the compared strings.
+priv fn wildcard_match(pattern_low: str, text_low: str) -> bool {
+    let pat = chars_of(pattern_low)
+    let txt = chars_of(text_low)
+    let pi: u64 = 0
+    let ti: u64 = 0
+    let star: Option<u64> = .None
+    let mark: u64 = 0
+    while ti < txt.len() {
+        if pi < pat.len() && (pat[pi] == 63 || pat[pi] == txt[ti]) {
+            pi += 1
+            ti += 1
+        } else if pi < pat.len() && pat[pi] == 42 {
+            star = .Some(pi)
+            pi += 1
+            mark = ti
+        } else {
+            match star {
+                .Some(sp) => {
+                    pi = sp + 1
+                    mark += 1
+                    ti = mark
+                }
+                .None => return false
+            }
+        }
+    }
+    while pi < pat.len() && pat[pi] == 42 {
+        pi += 1
+    }
+    pi == pat.len()
+}
+
+priv fn text_match_ci(pattern_value: str, candidate: str) -> bool {
+    let pat_low = ascii_lower(pattern_value)
+    let text_low = ascii_lower(candidate)
+    if has_wildcard(pattern_value) {
+        wildcard_match(pat_low, text_low)
+    } else {
+        pat_low == text_low
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Range geometry helpers
+// ---------------------------------------------------------------------------
+
+priv fn cell_addr_of(c: u32, r: u32) -> model.CellAddr {
+    let zero_col: model.Col = 0
+    let zero_row: model.Row = 0
+    let col: model.Col = match model.Col.check(c) {
+        .Some(x) => x
+        .None => zero_col
+    }
+    let row: model.Row = match model.Row.check(r) {
+        .Some(x) => x
+        .None => zero_row
+    }
+    model.CellAddr { col: col, row: row }
+}
+
+priv fn range_width(r: model.Range) -> u32 {
+    let s: u32 = r.start.col
+    let e: u32 = r.end.col
+    e - s + 1
+}
+
+priv fn range_height(r: model.Range) -> u32 {
+    let s: u32 = r.start.row
+    let e: u32 = r.end.row
+    e - s + 1
+}
+
+// Number of whole characters to take from a numeric text count argument.
+// Truncates toward zero; negative counts yield #VALUE!.
+priv fn text_count_of(n: f64) -> Result<u64, model.ErrorCode> {
+    if n < 0.0 {
+        return .Err(model.ErrorCode.Value)
+    }
+    if n >= 9007199254740992.0 {
+        return .Ok(9007199254740992)
+    }
+    let t = std.f64.trunc(n)
+    .Ok(t.to_u64())
+}
+
+priv fn text_start_of(n: f64) -> Result<u64, model.ErrorCode> {
+    if n < 1.0 {
+        return .Err(model.ErrorCode.Value)
+    }
+    if n >= 9007199254740992.0 {
+        return .Ok(9007199254740992)
+    }
+    let t = std.f64.trunc(n)
+    .Ok(t.to_u64())
+}

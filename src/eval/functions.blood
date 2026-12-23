@@ -1,0 +1,1164 @@
+namespace eval
+
+// Table-driven MVP function registry (Task P1C).
+// Every built-in has the uniform shape: fn(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> Value.
+// Function names are matched case-insensitively; unknown names return #NAME?.
+
+@derive(Copy, Eq)
+pub enum FunctionId {
+    Sum
+    Average
+    Min
+    Max
+    Count
+    Counta
+    SumIf
+    CountIf
+    If
+    IfError
+    And
+    Or
+    Not
+    Abs
+    Round
+    Int
+    Mod
+    Len
+    Left
+    Right
+    Mid
+    Trim
+    Concat
+    Upper
+    Lower
+    Vlookup
+}
+
+pub struct FunctionSpec {
+    pub id: FunctionId
+    pub name: str
+    pub min_args: u64
+    pub max_args: Option<u64>
+}
+
+// One central registry of the 26 MVP functions.
+pub fn function_specs() -> Vec<FunctionSpec> {
+    let specs: Vec<FunctionSpec> = []
+    specs.push(FunctionSpec { id: .Sum, name: "SUM", min_args: 1, max_args: .None })
+    specs.push(FunctionSpec { id: .Average, name: "AVERAGE", min_args: 1, max_args: .None })
+    specs.push(FunctionSpec { id: .Min, name: "MIN", min_args: 1, max_args: .None })
+    specs.push(FunctionSpec { id: .Max, name: "MAX", min_args: 1, max_args: .None })
+    specs.push(FunctionSpec { id: .Count, name: "COUNT", min_args: 1, max_args: .None })
+    specs.push(FunctionSpec { id: .Counta, name: "COUNTA", min_args: 1, max_args: .None })
+    specs.push(FunctionSpec { id: .SumIf, name: "SUMIF", min_args: 2, max_args: .Some(3) })
+    specs.push(FunctionSpec { id: .CountIf, name: "COUNTIF", min_args: 2, max_args: .Some(2) })
+    specs.push(FunctionSpec { id: .If, name: "IF", min_args: 2, max_args: .Some(3) })
+    specs.push(FunctionSpec { id: .IfError, name: "IFERROR", min_args: 2, max_args: .Some(2) })
+    specs.push(FunctionSpec { id: .And, name: "AND", min_args: 1, max_args: .None })
+    specs.push(FunctionSpec { id: .Or, name: "OR", min_args: 1, max_args: .None })
+    specs.push(FunctionSpec { id: .Not, name: "NOT", min_args: 1, max_args: .Some(1) })
+    specs.push(FunctionSpec { id: .Abs, name: "ABS", min_args: 1, max_args: .Some(1) })
+    specs.push(FunctionSpec { id: .Round, name: "ROUND", min_args: 2, max_args: .Some(2) })
+    specs.push(FunctionSpec { id: .Int, name: "INT", min_args: 1, max_args: .Some(1) })
+    specs.push(FunctionSpec { id: .Mod, name: "MOD", min_args: 2, max_args: .Some(2) })
+    specs.push(FunctionSpec { id: .Len, name: "LEN", min_args: 1, max_args: .Some(1) })
+    specs.push(FunctionSpec { id: .Left, name: "LEFT", min_args: 1, max_args: .Some(2) })
+    specs.push(FunctionSpec { id: .Right, name: "RIGHT", min_args: 1, max_args: .Some(2) })
+    specs.push(FunctionSpec { id: .Mid, name: "MID", min_args: 3, max_args: .Some(3) })
+    specs.push(FunctionSpec { id: .Trim, name: "TRIM", min_args: 1, max_args: .Some(1) })
+    specs.push(FunctionSpec { id: .Concat, name: "CONCAT", min_args: 1, max_args: .None })
+    specs.push(FunctionSpec { id: .Upper, name: "UPPER", min_args: 1, max_args: .Some(1) })
+    specs.push(FunctionSpec { id: .Lower, name: "LOWER", min_args: 1, max_args: .Some(1) })
+    specs.push(FunctionSpec { id: .Vlookup, name: "VLOOKUP", min_args: 3, max_args: .Some(4) })
+    specs
+}
+
+pub fn function_count() -> u64 {
+    function_specs().len()
+}
+
+// Case-insensitive registry lookup. Canonical names in the table are uppercase.
+pub fn find_function(name: str) -> Option<FunctionSpec> {
+    let wanted = ascii_upper(name)
+    for spec in function_specs() {
+        if spec.name == wanted {
+            return .Some(spec.clone())
+        }
+    }
+    .None
+}
+
+pub fn lookup_function(name: str) -> Option<FunctionId> {
+    match find_function(name) {
+        .Some(spec) => .Some(spec.id)
+        .None => .None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Argument helpers
+// ---------------------------------------------------------------------------
+
+priv fn arg_scalar(args: Vec<EvalArg>, idx: u64) -> Result<model.Value, model.ErrorCode> {
+    if idx >= args.len() {
+        return .Err(model.ErrorCode.Value)
+    }
+    let arg: EvalArg = args[idx].clone()
+    match move arg {
+        .Scalar(v) => .Ok(v)
+        .Range(_) => .Err(model.ErrorCode.Value)
+    }
+}
+
+priv fn arg_range(args: Vec<EvalArg>, idx: u64) -> Result<model.Range, model.ErrorCode> {
+    if idx >= args.len() {
+        return .Err(model.ErrorCode.Value)
+    }
+    let arg: EvalArg = args[idx].clone()
+    match move arg {
+        .Range(r) => .Ok(r)
+        .Scalar(_) => .Err(model.ErrorCode.Value)
+    }
+}
+
+priv fn arg_number(args: Vec<EvalArg>, idx: u64) -> Result<f64, model.ErrorCode> {
+    match arg_scalar(args, idx) {
+        .Ok(v) => to_number(v)
+        .Err(e) => .Err(e)
+    }
+}
+
+priv fn arg_text(args: Vec<EvalArg>, idx: u64) -> Result<str, model.ErrorCode> {
+    match arg_scalar(args, idx) {
+        .Ok(v) => value_to_text(v)
+        .Err(e) => .Err(e)
+    }
+}
+
+priv fn arg_bool(args: Vec<EvalArg>, idx: u64) -> Result<bool, model.ErrorCode> {
+    match arg_scalar(args, idx) {
+        .Ok(v) => to_bool(v)
+        .Err(e) => .Err(e)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Aggregation
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct NumStats {
+    sum: f64
+    count: u64
+    min: f64
+    max: f64
+}
+
+priv fn new_stats() -> NumStats {
+    NumStats { sum: 0.0, count: 0, min: 0.0, max: 0.0 }
+}
+
+priv fn stats_add(mut stats: NumStats, n: f64) {
+    if stats.count == 0 {
+        stats.min = n
+        stats.max = n
+    } else {
+        if n < stats.min {
+            stats.min = n
+        }
+        if n > stats.max {
+            stats.max = n
+        }
+    }
+    stats.sum += n
+    stats.count += 1
+}
+
+// Aggregate numeric arguments. Ranges count only Number cells (blank, text,
+// and booleans inside ranges are ignored). Scalar arguments are numeric-coerced;
+// scalar blanks are ignored. Any error value encountered propagates.
+priv fn accumulate_numbers<L: ValueLookup>(
+    arg: EvalArg,
+    ctx: EvalContext<L>,
+    mut stats: NumStats,
+) -> Option<model.ErrorCode> {
+    match arg {
+        .Scalar(v) => match v {
+            model.Value.Empty => .None
+            _ => match to_number(v) {
+                .Ok(n) => {
+                    stats_add(mut stats, n)
+                    .None
+                }
+                .Err(e) => .Some(e)
+            }
+        }
+        .Range(r) => {
+            let row: u32 = r.start.row
+            let row_end: u32 = r.end.row
+            let col_start: u32 = r.start.col
+            let col_end: u32 = r.end.col
+            while row <= row_end {
+                let col: u32 = col_start
+                while col <= col_end {
+                    match ctx.lookup.get_value(cell_addr_of(col, row)) {
+                        model.Value.Error(e) => return .Some(e)
+                        model.Value.Number(n) => stats_add(mut stats, n)
+                        _ => {}
+                    }
+                    col += 1
+                }
+                row += 1
+            }
+            .None
+        }
+    }
+}
+
+priv fn aggregate_numbers<L: ValueLookup>(
+    move args: Vec<EvalArg>,
+    ctx: EvalContext<L>,
+) -> Result<NumStats, model.ErrorCode> {
+    let stats = new_stats()
+    for arg in move args {
+        match accumulate_numbers(arg, ctx, mut stats) {
+            .Some(e) => return .Err(e)
+            .None => {}
+        }
+    }
+    .Ok(stats)
+}
+
+priv fn fn_sum<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    match aggregate_numbers(move args, ctx) {
+        .Ok(stats) => model.Value.Number(stats.sum)
+        .Err(e) => model.Value.Error(e)
+    }
+}
+
+priv fn fn_average<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    match aggregate_numbers(move args, ctx) {
+        .Ok(stats) => {
+            if stats.count == 0 {
+                div0_value()
+            } else {
+                model.Value.Number(stats.sum / stats.count.to_f64())
+            }
+        }
+        .Err(e) => model.Value.Error(e)
+    }
+}
+
+priv fn fn_min<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    match aggregate_numbers(move args, ctx) {
+        .Ok(stats) => {
+            if stats.count == 0 {
+                model.Value.Number(0.0)
+            } else {
+                model.Value.Number(stats.min)
+            }
+        }
+        .Err(e) => model.Value.Error(e)
+    }
+}
+
+priv fn fn_max<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    match aggregate_numbers(move args, ctx) {
+        .Ok(stats) => {
+            if stats.count == 0 {
+                model.Value.Number(0.0)
+            } else {
+                model.Value.Number(stats.max)
+            }
+        }
+        .Err(e) => model.Value.Error(e)
+    }
+}
+
+priv fn count_arg<L: ValueLookup>(arg: EvalArg, ctx: EvalContext<L>, count: u64) -> Result<u64, model.ErrorCode> {
+    let total = count
+    match arg {
+        .Scalar(v) => match v {
+            model.Value.Error(e) => .Err(e)
+            model.Value.Number(_) => .Ok(total + 1)
+            model.Value.Bool(_) => .Ok(total + 1)
+            model.Value.Empty => .Ok(total)
+            model.Value.Text(s) => match parse_number_text(s) {
+                .Ok(_) => .Ok(total + 1)
+                .Err(_) => .Ok(total)
+            }
+        }
+        .Range(r) => {
+            let row: u32 = r.start.row
+            let row_end: u32 = r.end.row
+            let col_start: u32 = r.start.col
+            let col_end: u32 = r.end.col
+            while row <= row_end {
+                let col: u32 = col_start
+                while col <= col_end {
+                    match ctx.lookup.get_value(cell_addr_of(col, row)) {
+                        model.Value.Error(e) => return .Err(e)
+                        model.Value.Number(_) => total += 1
+                        _ => {}
+                    }
+                    col += 1
+                }
+                row += 1
+            }
+            .Ok(total)
+        }
+    }
+}
+
+priv fn fn_count<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let count: u64 = 0
+    for arg in move args {
+        match count_arg(arg, ctx, count) {
+            .Ok(n) => count = n
+            .Err(e) => return model.Value.Error(e)
+        }
+    }
+    model.Value.Number(count.to_f64())
+}
+
+priv fn counta_arg<L: ValueLookup>(arg: EvalArg, ctx: EvalContext<L>, count: u64) -> Result<u64, model.ErrorCode> {
+    let total = count
+    match arg {
+        .Scalar(v) => match v {
+            model.Value.Error(e) => .Err(e)
+            model.Value.Empty => .Ok(total)
+            _ => .Ok(total + 1)
+        }
+        .Range(r) => {
+            let row: u32 = r.start.row
+            let row_end: u32 = r.end.row
+            let col_start: u32 = r.start.col
+            let col_end: u32 = r.end.col
+            while row <= row_end {
+                let col: u32 = col_start
+                while col <= col_end {
+                    match ctx.lookup.get_value(cell_addr_of(col, row)) {
+                        model.Value.Error(e) => return .Err(e)
+                        model.Value.Empty => {}
+                        _ => total += 1
+                    }
+                    col += 1
+                }
+                row += 1
+            }
+            .Ok(total)
+        }
+    }
+}
+
+priv fn fn_counta<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let count: u64 = 0
+    for arg in move args {
+        match counta_arg(arg, ctx, count) {
+            .Ok(n) => count = n
+            .Err(e) => return model.Value.Error(e)
+        }
+    }
+    model.Value.Number(count.to_f64())
+}
+
+// ---------------------------------------------------------------------------
+// Conditional aggregation (SUMIF / COUNTIF)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+priv enum CmpOp {
+    Eq
+    Neq
+    Lt
+    Lte
+    Gt
+    Gte
+}
+
+priv struct Criterion {
+    op: CmpOp
+    target: model.Value
+}
+
+priv fn compare_ord(op: CmpOp, ord: i64) -> bool {
+    match op {
+        .Eq => ord == 0
+        .Neq => ord != 0
+        .Lt => ord < 0
+        .Lte => ord <= 0
+        .Gt => ord > 0
+        .Gte => ord >= 0
+    }
+}
+
+priv fn cmp_f64(a: f64, b: f64) -> i64 {
+    if a < b {
+        -1
+    } else if a > b {
+        1
+    } else {
+        0
+    }
+}
+
+priv fn parse_criterion_target(text: str) -> model.Value {
+    match parse_number_text(text) {
+        .Ok(n) => model.Value.Number(n)
+        .Err(_) => {
+            let low = ascii_lower(text.trim())
+            if low == "true" {
+                model.Value.Bool(true)
+            } else if low == "false" {
+                model.Value.Bool(false)
+            } else {
+                model.Value.Text(text.clone())
+            }
+        }
+    }
+}
+
+// Criteria values: numbers, booleans, blanks match by equality. Text may start
+// with =, <>, >=, <=, >, or < and may use * and ? wildcards for equality.
+priv fn parse_criterion(raw: model.Value) -> Criterion {
+    match raw {
+        model.Value.Text(s) => {
+            let text = s.clone()
+            if has_explicit_op(text) {
+                let op = parse_op(text)
+                let rest = strip_op(text)
+                Criterion { op: op, target: parse_criterion_target(rest) }
+            } else {
+                Criterion { op: .Eq, target: parse_criterion_target(text) }
+            }
+        }
+        model.Value.Number(n) => Criterion { op: .Eq, target: model.Value.Number(n) }
+        model.Value.Bool(b) => Criterion { op: .Eq, target: model.Value.Bool(b) }
+        model.Value.Error(e) => Criterion { op: .Eq, target: model.Value.Error(e) }
+        model.Value.Empty => Criterion { op: .Eq, target: model.Value.Empty }
+    }
+}
+
+priv fn parse_op(text: str) -> CmpOp {
+    if text.starts_with(">=") {
+        .Gte
+    } else if text.starts_with("<=") {
+        .Lte
+    } else if text.starts_with("<>") {
+        .Neq
+    } else if text.starts_with(">") {
+        .Gt
+    } else if text.starts_with("<") {
+        .Lt
+    } else if text.starts_with("=") {
+        .Eq
+    } else {
+        .Eq
+    }
+}
+
+priv fn has_explicit_op(text: str) -> bool {
+    text.starts_with(">=") || text.starts_with("<=") || text.starts_with("<>") || text.starts_with(">") || text.starts_with("<") || text.starts_with("=")
+}
+
+priv fn slice_from(text: str, start: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    let i: u64 = start
+    while i < text.len() {
+        b.push_byte(text.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn strip_op(text: str) -> str {
+    if text.starts_with(">=") || text.starts_with("<=") || text.starts_with("<>") {
+        slice_from(text, 2)
+    } else if text.starts_with(">") || text.starts_with("<") || text.starts_with("=") {
+        slice_from(text, 1)
+    } else {
+        text.clone()
+    }
+}
+
+priv fn criterion_matches(crit: Criterion, candidate: model.Value) -> bool {
+    if crit.op == .Neq && !matches_same_type(crit.target, candidate) {
+        return true
+    }
+    if !matches_same_type(crit.target, candidate) {
+        return false
+    }
+    match crit.target {
+        model.Value.Number(t) => {
+            let c: f64 = match candidate {
+                model.Value.Number(n) => n
+                _ => return false
+            }
+            compare_ord(crit.op, cmp_f64(c, t))
+        }
+        model.Value.Text(t) => {
+            let s: str = match candidate {
+                model.Value.Text(x) => x.clone()
+                _ => return false
+            }
+            if crit.op == .Eq || crit.op == .Neq {
+                let eq = text_match_ci(t, s)
+                if crit.op == .Eq {
+                    eq
+                } else {
+                    !eq
+                }
+            } else {
+                compare_ord(crit.op, text_cmp_ci(s, t))
+            }
+        }
+        model.Value.Bool(t) => {
+            let c: bool = match candidate {
+                model.Value.Bool(b) => b
+                _ => return false
+            }
+            let ci = if c { 1 } else { 0 }
+            let ti = if t { 1 } else { 0 }
+            compare_ord(crit.op, ci - ti)
+        }
+        model.Value.Empty => {
+            let is_empty = candidate is .Empty
+            if crit.op == .Eq {
+                is_empty
+            } else if crit.op == .Neq {
+                !is_empty
+            } else {
+                false
+            }
+        }
+        model.Value.Error(_) => false
+    }
+}
+
+priv fn matches_same_type(target: model.Value, candidate: model.Value) -> bool {
+    match target {
+        model.Value.Number(_) => candidate is .Number(_)
+        model.Value.Text(_) => candidate is .Text(_)
+        model.Value.Bool(_) => candidate is .Bool(_)
+        model.Value.Empty => candidate is .Empty
+        model.Value.Error(_) => false
+    }
+}
+
+priv fn fn_countif<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let r = match arg_range(args, 0) {
+        .Ok(r) => r
+        .Err(e) => return model.Value.Error(e)
+    }
+    let raw = match arg_scalar(args, 1) {
+        .Ok(v) => v
+        .Err(e) => return model.Value.Error(e)
+    }
+    if raw is .Error(_) {
+        return raw
+    }
+    let crit = parse_criterion(raw)
+    let count: u64 = 0
+    let row: u32 = r.start.row
+    let row_end: u32 = r.end.row
+    let col_start: u32 = r.start.col
+    let col_end: u32 = r.end.col
+    while row <= row_end {
+        let col: u32 = col_start
+        while col <= col_end {
+            let v = ctx.lookup.get_value(cell_addr_of(col, row))
+            if v is .Error(_) {
+                return v
+            }
+            if criterion_matches(crit, v) {
+                count += 1
+            }
+            col += 1
+        }
+        row += 1
+    }
+    model.Value.Number(count.to_f64())
+}
+
+priv fn fn_sumif<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let r = match arg_range(args, 0) {
+        .Ok(r) => r
+        .Err(e) => return model.Value.Error(e)
+    }
+    let raw = match arg_scalar(args, 1) {
+        .Ok(v) => v
+        .Err(e) => return model.Value.Error(e)
+    }
+    if raw is .Error(_) {
+        return raw
+    }
+    let crit = parse_criterion(raw)
+    let use_sum_range = args.len() >= 3
+    let sum_range = if use_sum_range {
+        match arg_range(args, 2) {
+            .Ok(r) => r
+            .Err(e) => return model.Value.Error(e)
+        }
+    } else {
+        r
+    }
+    let sum_weight = range_width(sum_range)
+    let sum_height = range_height(sum_range)
+    let total: f64 = 0.0
+    let row: u32 = r.start.row
+    let row_end: u32 = r.end.row
+    let col_start: u32 = r.start.col
+    let col_end: u32 = r.end.col
+    let off_r: u32 = 0
+    while row <= row_end {
+        let off_c: u32 = 0
+        let col: u32 = col_start
+        while col <= col_end {
+            let v = ctx.lookup.get_value(cell_addr_of(col, row))
+            if v is .Error(_) {
+                return v
+            }
+            if criterion_matches(crit, v) {
+                if !use_sum_range {
+                    match v {
+                        model.Value.Number(n) => total += n
+                        _ => {}
+                    }
+                } else if off_c < sum_weight && off_r < sum_height {
+                    let saddr = cell_addr_of((sum_range.start.col + off_c), (sum_range.start.row + off_r))
+                    let sv = ctx.lookup.get_value(saddr)
+                    if sv is .Error(_) {
+                        return sv
+                    }
+                    match sv {
+                        model.Value.Number(n) => total += n
+                        _ => {}
+                    }
+                }
+            }
+            off_c += 1
+            col += 1
+        }
+        off_r += 1
+        row += 1
+    }
+    model.Value.Number(total)
+}
+
+// ---------------------------------------------------------------------------
+// Logic
+// ---------------------------------------------------------------------------
+
+priv fn fn_if<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let cond = match arg_bool(args, 0) {
+        .Ok(b) => b
+        .Err(e) => return model.Value.Error(e)
+    }
+    if cond {
+        match arg_scalar(args, 1) {
+            .Ok(v) => v
+            .Err(e) => model.Value.Error(e)
+        }
+    } else if args.len() < 3 {
+        model.Value.Bool(false)
+    } else {
+        match arg_scalar(args, 2) {
+            .Ok(v) => v
+            .Err(e) => model.Value.Error(e)
+        }
+    }
+}
+
+priv fn fn_iferror<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let first = match arg_scalar(args, 0) {
+        .Ok(v) => v
+        .Err(e) => return model.Value.Error(e)
+    }
+    if first is .Error(_) {
+        match arg_scalar(args, 1) {
+            .Ok(v) => v
+            .Err(e) => model.Value.Error(e)
+        }
+    } else {
+        first
+    }
+}
+
+priv fn logic_reduce<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>, is_and: bool) -> model.Value {
+    let result = is_and
+    let seen: u64 = 0
+    for arg in move args {
+        match arg {
+            .Scalar(v) => {
+                if v is .Empty {
+                    // ignore blank
+                } else if v is .Error(_) {
+                    return v
+                } else {
+                    match to_bool(v) {
+                        .Ok(b) => {
+                            if is_and {
+                                if !b {
+                                    result = false
+                                }
+                            } else if b {
+                                result = true
+                            }
+                            seen += 1
+                        }
+                        .Err(e) => return model.Value.Error(e)
+                    }
+                }
+            }
+            .Range(r) => {
+                let row: u32 = r.start.row
+                let row_end: u32 = r.end.row
+                let col_start: u32 = r.start.col
+                let col_end: u32 = r.end.col
+                while row <= row_end {
+                    let col: u32 = col_start
+                    while col <= col_end {
+                        let v = ctx.lookup.get_value(cell_addr_of(col, row))
+                        if v is .Error(_) {
+                            return v
+                        }
+                        match v {
+                            model.Value.Bool(b) => {
+                                if is_and {
+                                    if !b {
+                                        result = false
+                                    }
+                                } else if b {
+                                    result = true
+                                }
+                                seen += 1
+                            }
+                            model.Value.Number(n) => {
+                                let b = n != 0.0
+                                if is_and {
+                                    if !b {
+                                        result = false
+                                    }
+                                } else if b {
+                                    result = true
+                                }
+                                seen += 1
+                            }
+                            _ => {}
+                        }
+                        col += 1
+                    }
+                    row += 1
+                }
+            }
+        }
+    }
+    if seen == 0 {
+        value_error_value()
+    } else {
+        model.Value.Bool(result)
+    }
+}
+
+priv fn fn_and<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    logic_reduce(move args, ctx, true)
+}
+
+priv fn fn_or<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    logic_reduce(move args, ctx, false)
+}
+
+priv fn fn_not<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    match arg_bool(args, 0) {
+        .Ok(b) => model.Value.Bool(!b)
+        .Err(e) => model.Value.Error(e)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Arithmetic
+// ---------------------------------------------------------------------------
+
+priv fn fn_abs<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    match arg_number(args, 0) {
+        .Ok(n) => model.Value.Number(std.f64.abs(n))
+        .Err(e) => model.Value.Error(e)
+    }
+}
+
+priv fn pow10(n: u64) -> f64 {
+    let result: f64 = 1.0
+    let i: u64 = 0
+    while i < n {
+        result *= 10.0
+        i += 1
+    }
+    result
+}
+
+priv fn fn_round<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let n = match arg_number(args, 0) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    let digits_n = match arg_number(args, 1) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    let d_f = std.f64.trunc(digits_n)
+    let digits = if d_f > 15.0 {
+        15
+    } else if d_f < -15.0 {
+        -15
+    } else {
+        d_f.to_i64()
+    }
+    if digits >= 0 {
+        let factor = pow10(digits.to_u64())
+        let scaled = n * factor
+        if !std.f64.is_finite(scaled) {
+            return model.Value.Number(n)
+        }
+        let out = std.f64.round(scaled) / factor
+        if !std.f64.is_finite(out) {
+            return num_error_value()
+        }
+        model.Value.Number(out)
+    } else {
+        let factor = pow10((-digits).to_u64())
+        let scaled = n / factor
+        let out = std.f64.round(scaled) * factor
+        if !std.f64.is_finite(out) {
+            return num_error_value()
+        }
+        model.Value.Number(out)
+    }
+}
+
+priv fn fn_int<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    match arg_number(args, 0) {
+        .Ok(n) => model.Value.Number(std.f64.floor(n))
+        .Err(e) => model.Value.Error(e)
+    }
+}
+
+priv fn fn_mod<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let n = match arg_number(args, 0) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    let d = match arg_number(args, 1) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    if d == 0.0 {
+        return div0_value()
+    }
+    let q = std.f64.floor(n / d)
+    let out = n - d * q
+    if !std.f64.is_finite(out) {
+        return num_error_value()
+    }
+    if out == 0.0 {
+        model.Value.Number(0.0)
+    } else {
+        model.Value.Number(out)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Text
+// ---------------------------------------------------------------------------
+
+priv fn fn_len<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let s = match arg_text(args, 0) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    model.Value.Number(count_chars(s).to_f64())
+}
+
+priv fn fn_left<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let s = match arg_text(args, 0) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    let count_n: f64 = if args.len() >= 2 {
+        match arg_number(args, 1) {
+            .Ok(x) => x
+            .Err(e) => return model.Value.Error(e)
+        }
+    } else {
+        1.0
+    }
+    let count = match text_count_of(count_n) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    let chars = chars_of(s)
+    let out: str = ""
+    push_chars(mut out, chars, 0, count)
+    model.Value.Text(out)
+}
+
+priv fn fn_right<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let s = match arg_text(args, 0) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    let count_n: f64 = if args.len() >= 2 {
+        match arg_number(args, 1) {
+            .Ok(x) => x
+            .Err(e) => return model.Value.Error(e)
+        }
+    } else {
+        1.0
+    }
+    let count = match text_count_of(count_n) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    let chars = chars_of(s)
+    let len = chars.len()
+    let start = if count >= len { 0 } else { len - count }
+    let out: str = ""
+    push_chars(mut out, chars, start, len - start)
+    model.Value.Text(out)
+}
+
+priv fn fn_mid<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let s = match arg_text(args, 0) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    let start_n = match arg_number(args, 1) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    let count_n = match arg_number(args, 2) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    let start = match text_start_of(start_n) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    let count = match text_count_of(count_n) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    let chars = chars_of(s)
+    let len = chars.len()
+    let start0 = start - 1
+    if start0 >= len || count == 0 {
+        return model.Value.Text("")
+    }
+    let avail = len - start0
+    let take = if count < avail { count } else { avail }
+    let out: str = ""
+    push_chars(mut out, chars, start0, take)
+    model.Value.Text(out)
+}
+
+priv fn fn_trim<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let s = match arg_text(args, 0) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    model.Value.Text(trim_ascii_spaces(s))
+}
+
+priv fn fn_concat<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let out: str = ""
+    for arg in move args {
+        match arg {
+            .Scalar(v) => match value_to_text(v) {
+                .Ok(t) => std.text.push(mut out, t)
+                .Err(e) => return model.Value.Error(e)
+            }
+            .Range(r) => {
+                let row: u32 = r.start.row
+                let row_end: u32 = r.end.row
+                let col_start: u32 = r.start.col
+                let col_end: u32 = r.end.col
+                while row <= row_end {
+                    let col: u32 = col_start
+                    while col <= col_end {
+                        let v = ctx.lookup.get_value(cell_addr_of(col, row))
+                        match value_to_text(v) {
+                            .Ok(t) => std.text.push(mut out, t)
+                            .Err(e) => return model.Value.Error(e)
+                        }
+                        col += 1
+                    }
+                    row += 1
+                }
+            }
+        }
+    }
+    model.Value.Text(out)
+}
+
+priv fn fn_upper<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    match arg_text(args, 0) {
+        .Ok(s) => model.Value.Text(ascii_upper(s))
+        .Err(e) => model.Value.Error(e)
+    }
+}
+
+priv fn fn_lower<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    match arg_text(args, 0) {
+        .Ok(s) => model.Value.Text(ascii_lower(s))
+        .Err(e) => model.Value.Error(e)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lookup (VLOOKUP exact-match only)
+// ---------------------------------------------------------------------------
+
+priv fn vlookup_equal(lookup_val: model.Value, cell_val: model.Value) -> bool {
+    match lookup_val {
+        model.Value.Number(a) => match cell_val {
+            model.Value.Number(b) => a == b
+            _ => false
+        }
+        model.Value.Text(a) => match cell_val {
+            model.Value.Text(b) => text_match_ci(a, b)
+            _ => false
+        }
+        model.Value.Bool(a) => match cell_val {
+            model.Value.Bool(b) => a == b
+            _ => false
+        }
+        model.Value.Empty => cell_val is .Empty
+        model.Value.Error(_) => false
+    }
+}
+
+priv fn fn_vlookup<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let lookup_val = match arg_scalar(args, 0) {
+        .Ok(v) => v
+        .Err(e) => return model.Value.Error(e)
+    }
+    if lookup_val is .Error(_) {
+        return lookup_val
+    }
+    let table = match arg_range(args, 1) {
+        .Ok(r) => r
+        .Err(e) => return model.Value.Error(e)
+    }
+    let col_n = match arg_number(args, 2) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    let col_t = std.f64.trunc(col_n)
+    if col_t < 1.0 {
+        return value_error_value()
+    }
+    let width = range_width(table)
+    if col_t > width.to_f64() {
+        return ref_error_value()
+    }
+    let col_index = col_t.to_u32()
+    // Approximate match (TRUE or omitted) is deliberately unsupported in MVP.
+    if args.len() < 4 {
+        return value_error_value()
+    }
+    let use_exact = match arg_bool(args, 3) {
+        .Ok(b) => !b
+        .Err(e) => return model.Value.Error(e)
+    }
+    if !use_exact {
+        return value_error_value()
+    }
+    let row: u32 = table.start.row
+    let row_end: u32 = table.end.row
+    let first_col: u32 = table.start.col
+    let target_offset: u32 = col_index - 1
+    while row <= row_end {
+        let cell = ctx.lookup.get_value(cell_addr_of(first_col, row))
+        if cell is .Error(_) {
+            return cell
+        }
+        if vlookup_equal(lookup_val, cell) {
+            let target = cell_addr_of(first_col + target_offset, row)
+            return ctx.lookup.get_value(target)
+        }
+        row += 1
+    }
+    na_error_value()
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch
+// ---------------------------------------------------------------------------
+
+priv fn invoke_function<L: ValueLookup>(
+    id: FunctionId,
+    move args: Vec<EvalArg>,
+    ctx: EvalContext<L>,
+) -> model.Value {
+    match id {
+        .Sum => fn_sum(move args, ctx)
+        .Average => fn_average(move args, ctx)
+        .Min => fn_min(move args, ctx)
+        .Max => fn_max(move args, ctx)
+        .Count => fn_count(move args, ctx)
+        .Counta => fn_counta(move args, ctx)
+        .SumIf => fn_sumif(move args, ctx)
+        .CountIf => fn_countif(move args, ctx)
+        .If => fn_if(move args, ctx)
+        .IfError => fn_iferror(move args, ctx)
+        .And => fn_and(move args, ctx)
+        .Or => fn_or(move args, ctx)
+        .Not => fn_not(move args, ctx)
+        .Abs => fn_abs(move args, ctx)
+        .Round => fn_round(move args, ctx)
+        .Int => fn_int(move args, ctx)
+        .Mod => fn_mod(move args, ctx)
+        .Len => fn_len(move args, ctx)
+        .Left => fn_left(move args, ctx)
+        .Right => fn_right(move args, ctx)
+        .Mid => fn_mid(move args, ctx)
+        .Trim => fn_trim(move args, ctx)
+        .Concat => fn_concat(move args, ctx)
+        .Upper => fn_upper(move args, ctx)
+        .Lower => fn_lower(move args, ctx)
+        .Vlookup => fn_vlookup(move args, ctx)
+    }
+}
+
+// Public function-call entry point. Checks arity from the registry table and
+// dispatches to the uniform function implementation.
+pub fn call_function<L: ValueLookup>(
+    id: FunctionId,
+    move args: Vec<EvalArg>,
+    ctx: EvalContext<L>,
+) -> model.Value {
+    let found = false
+    let min_args: u64 = 0
+    let max_args: Option<u64> = .None
+    for spec in function_specs() {
+        if spec.id == id {
+            found = true
+            min_args = spec.min_args
+            max_args = spec.max_args
+        }
+    }
+    if !found {
+        return model.Value.Error(model.ErrorCode.Name)
+    }
+    if args.len() < min_args {
+        return value_error_value()
+    }
+    match max_args {
+        .Some(m) => {
+            if args.len() > m {
+                return value_error_value()
+            }
+        }
+        .None => {}
+    }
+    invoke_function(id, move args, ctx)
+}

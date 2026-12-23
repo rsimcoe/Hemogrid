@@ -1,0 +1,506 @@
+namespace formula
+
+// Tests for the P1A formula lexer, parser, reference extraction and translator.
+
+priv fn ok_expr(source: str) -> model.Expr {
+    match parse_formula(source) {
+        .Ok(e) => e
+        .Err(_) => {
+            assert false
+            model.Expr.Number(0.0)
+        }
+    }
+}
+
+priv fn parse_error_code(source: str) -> str {
+    match parse_formula(source) {
+        .Ok(_) => ""
+        .Err(d) => d.code
+    }
+}
+
+priv fn parse_error_bounds(source: str) -> (u64, u64) {
+    match parse_formula(source) {
+        .Ok(_) => (0, 0)
+        .Err(d) => match d.span {
+            .Some(s) => s
+            .None => (0, 0)
+        }
+    }
+}
+
+priv fn parse_error_has_span(source: str) -> bool {
+    match parse_formula(source) {
+        .Ok(_) => false
+        .Err(d) => d.span.is_some()
+    }
+}
+
+priv fn translated(source: str, d_col: i32, d_row: i32) -> str {
+    match translate_formula(source, d_col, d_row) {
+        .Ok(s) => s
+        .Err(_) => ""
+    }
+}
+
+priv fn translate_error_code(source: str, d_col: i32, d_row: i32) -> str {
+    match translate_formula(source, d_col, d_row) {
+        .Ok(_) => ""
+        .Err(d) => d.code
+    }
+}
+
+priv fn cref(col: u32, row: u32, abs_col: bool, abs_row: bool) -> model.Expr {
+    let zero_col: model.Col = 0
+    let zero_row: model.Row = 0
+    let c: model.Col = match model.Col.check(col) {
+        .Some(v) => v
+        .None => zero_col
+    }
+    let r: model.Row = match model.Row.check(row) {
+        .Some(v) => v
+        .None => zero_row
+    }
+    model.Expr.CellRef(model.CellRef { col: c, row: r, abs_col: abs_col, abs_row: abs_row })
+}
+
+priv fn range_expr(c1: u32, r1: u32, c2: u32, r2: u32) -> model.Expr {
+    let zero_col: model.Col = 0
+    let zero_row: model.Row = 0
+    let a: model.Col = match model.Col.check(c1) {
+        .Some(v) => v
+        .None => zero_col
+    }
+    let b: model.Col = match model.Col.check(c2) {
+        .Some(v) => v
+        .None => zero_col
+    }
+    let x: model.Row = match model.Row.check(r1) {
+        .Some(v) => v
+        .None => zero_row
+    }
+    let y: model.Row = match model.Row.check(r2) {
+        .Some(v) => v
+        .None => zero_row
+    }
+    let start = model.CellRef { col: a, row: x, abs_col: false, abs_row: false }
+    let end = model.CellRef { col: b, row: y, abs_col: false, abs_row: false }
+    model.Expr.RangeRef(start, end)
+}
+
+test "lexer tokenizes literals, references and operators" {
+    let toks = match tokenize("=SUM($$a1:B2, 3.5, \"x\"\"y\", TRUE)") {
+        .Ok(t) => t
+        .Err(_) => []
+    }
+    assert toks.len() == 14
+    assert toks[0].start == 0 && toks[0].end == 1
+    match toks[0].kind.clone() {
+        .Eq => {}
+        _ => assert false
+    }
+    match toks[1].kind.clone() {
+        .Ident(name) => assert name == "SUM"
+        _ => assert false
+    }
+    match toks[3].kind.clone() {
+        .CellRef(r) => {
+            assert r.col == 0 && r.row == 0 && r.abs_col && !r.abs_row
+        }
+        _ => assert false
+    }
+    match toks[4].kind.clone() {
+        .Colon => {}
+        _ => assert false
+    }
+    match toks[7].kind.clone() {
+        .Number(n) => assert n == 3.5
+        _ => assert false
+    }
+    match toks[9].kind.clone() {
+        .Text(s) => assert s == "x\"y"
+        _ => assert false
+    }
+    match toks[11].kind.clone() {
+        .Bool(b) => assert b
+        _ => assert false
+    }
+    match toks[13].kind.clone() {
+        .Eof => {}
+        _ => assert false
+    }
+}
+
+test "arithmetic precedence and associativity" {
+    assert ok_expr("=1+2*3") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Add
+        left: model.Expr.Number(1.0)
+        right: model.Expr.BinaryOp {
+            op: model.BinaryOp.Mul
+            left: model.Expr.Number(2.0)
+            right: model.Expr.Number(3.0)
+        }
+    }
+    assert ok_expr("=2*3+4") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Add
+        left: model.Expr.BinaryOp {
+            op: model.BinaryOp.Mul
+            left: model.Expr.Number(2.0)
+            right: model.Expr.Number(3.0)
+        }
+        right: model.Expr.Number(4.0)
+    }
+    assert ok_expr("=(1+2)*3") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Mul
+        left: model.Expr.BinaryOp {
+            op: model.BinaryOp.Add
+            left: model.Expr.Number(1.0)
+            right: model.Expr.Number(2.0)
+        }
+        right: model.Expr.Number(3.0)
+    }
+    assert ok_expr("=10-2-3") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Sub
+        left: model.Expr.BinaryOp {
+            op: model.BinaryOp.Sub
+            left: model.Expr.Number(10.0)
+            right: model.Expr.Number(2.0)
+        }
+        right: model.Expr.Number(3.0)
+    }
+    assert ok_expr("=8/4/2") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Div
+        left: model.Expr.BinaryOp {
+            op: model.BinaryOp.Div
+            left: model.Expr.Number(8.0)
+            right: model.Expr.Number(4.0)
+        }
+        right: model.Expr.Number(2.0)
+    }
+    assert ok_expr("=1-2+3") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Add
+        left: model.Expr.BinaryOp {
+            op: model.BinaryOp.Sub
+            left: model.Expr.Number(1.0)
+            right: model.Expr.Number(2.0)
+        }
+        right: model.Expr.Number(3.0)
+    }
+    assert ok_expr("=12.25") == model.Expr.Number(12.25)
+    assert ok_expr("=0.5") == model.Expr.Number(0.5)
+    assert ok_expr("=42") == model.Expr.Number(42.0)
+}
+
+test "unary minus and plus" {
+    assert ok_expr("=-5") == model.Expr.UnaryOp { op: model.UnaryOp.Neg, expr: model.Expr.Number(5.0) }
+    assert ok_expr("=+5") == model.Expr.UnaryOp { op: model.UnaryOp.Pos, expr: model.Expr.Number(5.0) }
+    assert ok_expr("=--5") == model.Expr.UnaryOp {
+        op: model.UnaryOp.Neg
+        expr: model.Expr.UnaryOp { op: model.UnaryOp.Neg, expr: model.Expr.Number(5.0) }
+    }
+    // Unary binds tighter than multiplication.
+    assert ok_expr("=-2*3") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Mul
+        left: model.Expr.UnaryOp { op: model.UnaryOp.Neg, expr: model.Expr.Number(2.0) }
+        right: model.Expr.Number(3.0)
+    }
+    assert ok_expr("=2*-3") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Mul
+        left: model.Expr.Number(2.0)
+        right: model.Expr.UnaryOp { op: model.UnaryOp.Neg, expr: model.Expr.Number(3.0) }
+    }
+    assert ok_expr("=-(1+2)") == model.Expr.UnaryOp {
+        op: model.UnaryOp.Neg
+        expr: model.Expr.BinaryOp {
+            op: model.BinaryOp.Add
+            left: model.Expr.Number(1.0)
+            right: model.Expr.Number(2.0)
+        }
+    }
+}
+
+test "comparison and concatenation operators" {
+    let cases: Vec<(str, model.BinaryOp)> = [
+        ("=1=2", .Eq)
+        ("=1<>2", .Neq)
+        ("=1<2", .Lt)
+        ("=1<=2", .Lte)
+        ("=1>2", .Gt)
+        ("=1>=2", .Gte)
+    ]
+    let i: u64 = 0
+    while i < cases.len() {
+        let item = cases[i]
+        let got = ok_expr(item.0)
+        let want = model.Expr.BinaryOp {
+            op: item.1
+            left: model.Expr.Number(1.0)
+            right: model.Expr.Number(2.0)
+        }
+        assert got == want
+        i += 1
+    }
+    // Comparisons bind loosest.
+    assert ok_expr("=1+2=3") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Eq
+        left: model.Expr.BinaryOp {
+            op: model.BinaryOp.Add
+            left: model.Expr.Number(1.0)
+            right: model.Expr.Number(2.0)
+        }
+        right: model.Expr.Number(3.0)
+    }
+    // Concatenation is lower precedence than arithmetic.
+    assert ok_expr("=1+2&3") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Concat
+        left: model.Expr.BinaryOp {
+            op: model.BinaryOp.Add
+            left: model.Expr.Number(1.0)
+            right: model.Expr.Number(2.0)
+        }
+        right: model.Expr.Number(3.0)
+    }
+    assert ok_expr("=1&2+3") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Concat
+        left: model.Expr.Number(1.0)
+        right: model.Expr.BinaryOp {
+            op: model.BinaryOp.Add
+            left: model.Expr.Number(2.0)
+            right: model.Expr.Number(3.0)
+        }
+    }
+    assert ok_expr("=\"a\"&\"b\"&\"c\"") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Concat
+        left: model.Expr.BinaryOp {
+            op: model.BinaryOp.Concat
+            left: model.Expr.Text("a")
+            right: model.Expr.Text("b")
+        }
+        right: model.Expr.Text("c")
+    }
+}
+
+test "strings, booleans and case-insensitive literals" {
+    assert ok_expr("=\"say \"\"hi\"\"\"") == model.Expr.Text("say \"hi\"")
+    assert ok_expr("=\"\"") == model.Expr.Text("")
+    assert ok_expr("=TRUE") == model.Expr.Bool(true)
+    assert ok_expr("=false") == model.Expr.Bool(false)
+    assert ok_expr("=TrUe") == model.Expr.Bool(true)
+}
+
+test "cell references, absolute markers and ranges" {
+    assert ok_expr("=A1") == cref(0, 0, false, false)
+    assert ok_expr("=aa10") == cref(26, 9, false, false)
+    assert ok_expr("=$$A1") == cref(0, 0, true, false)
+    assert ok_expr("=A$$1") == cref(0, 0, false, true)
+    assert ok_expr("=$$a$$1") == cref(0, 0, true, true)
+    assert ok_expr("=$$B$$3") == cref(1, 2, true, true)
+    assert ok_expr("=A1:B2") == range_expr(0, 0, 1, 1)
+    assert ok_expr("=sum(a1:b2)") == model.Expr.FuncCall {
+        name: "SUM"
+        args: [range_expr(0, 0, 1, 1)]
+    }
+}
+
+test "nested function calls and uppercase canonical names" {
+    let expected = model.Expr.FuncCall {
+        name: "SUM"
+        args: [
+            model.Expr.FuncCall {
+                name: "IF"
+                args: [
+                    model.Expr.BinaryOp {
+                        op: model.BinaryOp.Gt
+                        left: cref(0, 0, false, false)
+                        right: model.Expr.Number(0.0)
+                    }
+                    model.Expr.FuncCall { name: "MAX", args: [range_expr(1, 0, 1, 2)] }
+                    model.Expr.UnaryOp { op: model.UnaryOp.Neg, expr: cref(0, 1, false, false) }
+                ]
+            }
+            model.Expr.FuncCall {
+                name: "ABS"
+                args: [model.Expr.UnaryOp { op: model.UnaryOp.Neg, expr: model.Expr.Number(5.0) }]
+            }
+        ]
+    }
+    assert ok_expr("=sum(if(A1>0, max(B1:B3), -A2), abs(-5))") == expected
+    // Zero-argument call parses (evaluation decides whether the name is supported).
+    assert ok_expr("=foo()") == model.Expr.FuncCall { name: "FOO", args: [] }
+}
+
+test "syntax and lexer errors produce structured diagnostics" {
+    let bad: Vec<str> = [
+        ""
+        "1+2"
+        "=1+"
+        "=1 2"
+        "=(1+2"
+        "=SUM(1,)"
+        "=SUM(1 2)"
+        "=\"abc"
+        "=A1:"
+        "=1;"
+        "=SUM"
+        "=1.2.3"
+        "=1."
+        "=XFE1"
+        "=$$"
+    ]
+    let i: u64 = 0
+    while i < bad.len() {
+        assert parse_error_code(bad[i]).len() > 0
+        assert parse_error_has_span(bad[i])
+        i += 1
+    }
+    assert parse_error_code("=1+") == "E_FORMULA_SYNTAX"
+    assert parse_error_bounds("=1+") == (3, 3)
+    assert parse_error_code("=XFE1") == "E_INVALID_REF"
+    assert parse_error_bounds("=XFE1") == (1, 5)
+    assert parse_error_code("1+2") == "E_FORMULA_SYNTAX"
+}
+
+test "depth limit rejects deeply nested formulas" {
+    // Parentheses.
+    let deep: str = "="
+    let k: u64 = 0
+    while k < 80 {
+        std.text.push(mut deep, "(")
+        k += 1
+    }
+    std.text.push(mut deep, "1")
+    k = 0
+    while k < 80 {
+        std.text.push(mut deep, ")")
+        k += 1
+    }
+    assert parse_error_code(deep) == "E_FORMULA_DEPTH"
+
+    // Unary chain.
+    let signs: str = "="
+    k = 0
+    while k < 80 {
+        std.text.push(mut signs, "-")
+        k += 1
+    }
+    std.text.push(mut signs, "1")
+    assert parse_error_code(signs) == "E_FORMULA_DEPTH"
+
+    // Nested calls.
+    let calls: str = "="
+    k = 0
+    while k < 80 {
+        std.text.push(mut calls, "SUM(")
+        k += 1
+    }
+    std.text.push(mut calls, "1")
+    k = 0
+    while k < 80 {
+        std.text.push(mut calls, ")")
+        k += 1
+    }
+    assert parse_error_code(calls) == "E_FORMULA_DEPTH"
+
+    // Modest nesting is accepted.
+    let shallow: str = "="
+    k = 0
+    while k < 10 {
+        std.text.push(mut shallow, "(")
+        k += 1
+    }
+    std.text.push(mut shallow, "1")
+    k = 0
+    while k < 10 {
+        std.text.push(mut shallow, ")")
+        k += 1
+    }
+    assert parse_formula(shallow).is_ok()
+}
+
+test "extract_refs separates direct refs and normalized ranges" {
+    let ast = ok_expr("=A1+B2*SUM(C3:D4)")
+    let (addrs, ranges) = extract_refs(ast)
+    assert addrs.len() == 2
+    assert addrs[0] == model.CellAddr { col: 0, row: 0 }
+    assert addrs[1] == model.CellAddr { col: 1, row: 1 }
+    assert ranges.len() == 1
+    assert ranges[0] == model.Range {
+        start: model.CellAddr { col: 2, row: 2 }
+        end: model.CellAddr { col: 3, row: 3 }
+    }
+
+    let nested = ok_expr("=if(A1>0, sum(B1:B3), C2)")
+    let (a2, r2) = extract_refs(nested)
+    assert a2.len() == 2
+    assert a2[0] == model.CellAddr { col: 0, row: 0 }
+    assert a2[1] == model.CellAddr { col: 2, row: 1 }
+    assert r2.len() == 1
+    assert r2[0] == model.Range {
+        start: model.CellAddr { col: 1, row: 0 }
+        end: model.CellAddr { col: 1, row: 2 }
+    }
+
+    let reversed = ok_expr("=SUM(D4:B2)")
+    let (a3, r3) = extract_refs(reversed)
+    assert a3.len() == 0
+    assert r3.len() == 1
+    assert r3[0] == model.Range {
+        start: model.CellAddr { col: 1, row: 1 }
+        end: model.CellAddr { col: 3, row: 3 }
+    }
+
+    let abs_ast = ok_expr("=$$A$$1+B$$2+$$C3")
+    let (a4, r4) = extract_refs(abs_ast)
+    assert a4.len() == 3
+    assert a4[0] == model.CellAddr { col: 0, row: 0 }
+    assert a4[1] == model.CellAddr { col: 1, row: 1 }
+    assert a4[2] == model.CellAddr { col: 2, row: 2 }
+    assert r4.len() == 0
+
+    let (a5, r5) = extract_refs(ok_expr("=1+2"))
+    assert a5.len() == 0 && r5.len() == 0
+}
+
+test "translate_formula shifts relative and mixed references" {
+    let cases: Vec<(str, i32, i32, str)> = [
+        ("=A1", 1, 2, "=B3")
+        ("=A1", 0, 0, "=A1")
+        ("=$$A1", 1, 2, "=$$A3")
+        ("=A$$1", 1, 2, "=B$$1")
+        ("=$$A$$1", 5, 5, "=$$A$$1")
+        ("=SUM(A1:B2)", 1, 1, "=SUM(B2:C3)")
+        ("=A1+B2", 2, 3, "=C4+D5")
+        ("=sum(a1:b2)", 1, 1, "=sum(B2:C3)")
+        ("=IF(A1>0, \"A1\", B1)", 1, 0, "=IF(B1>0, \"A1\", C1)")
+        ("=$$A$$1*2", -5, -5, "=$$A$$1*2")
+    ]
+    let i: u64 = 0
+    assert cases.len() == 10
+    while i < cases.len() {
+        let item = cases[i]
+        assert translated(item.0, item.1, item.2) == item.3
+        i += 1
+    }
+}
+
+test "translate_formula replaces out-of-bounds references with #REF!" {
+    let cases: Vec<(str, i32, i32, str)> = [
+        ("=A1", -1, 0, "=#REF!")
+        ("=A1", 0, -1, "=#REF!")
+        ("=B2", -5, 0, "=#REF!")
+        ("=B2", 0, -5, "=#REF!")
+        ("=$$A$$1", -100, -100, "=$$A$$1")
+        ("=$$A1", 0, -1, "=#REF!")
+        ("=A1", 17000, 0, "=#REF!")
+        ("=A1", 0, 1100000, "=#REF!")
+        ("=XFD1", 1, 0, "=#REF!")
+        ("=SUM(A1:B2)", -1, 0, "=SUM(#REF!:A2)")
+    ]
+    let i: u64 = 0
+    while i < cases.len() {
+        let item = cases[i]
+        assert translated(item.0, item.1, item.2) == item.3
+        i += 1
+    }
+    assert translate_error_code("=SUM(", 1, 0) == "E_FORMULA_SYNTAX"
+}

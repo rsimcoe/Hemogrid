@@ -1,0 +1,279 @@
+namespace eval
+
+// Unit tests for the pure formula evaluator (Task P1C).
+
+priv fn t_col(c: u32) -> model.Col {
+    let zero: model.Col = 0
+    match model.Col.check(c) {
+        .Some(x) => x
+        .None => zero
+    }
+}
+
+priv fn t_row(r: u32) -> model.Row {
+    let zero: model.Row = 0
+    match model.Row.check(r) {
+        .Some(x) => x
+        .None => zero
+    }
+}
+
+priv fn t_addr(c: u32, r: u32) -> model.CellAddr {
+    model.CellAddr { col: t_col(c), row: t_row(r) }
+}
+
+priv fn t_ref(c: u32, r: u32) -> model.CellRef {
+    model.CellRef { col: t_col(c), row: t_row(r), abs_col: false, abs_row: false }
+}
+
+priv fn t_range(c1: u32, r1: u32, c2: u32, r2: u32) -> model.Expr {
+    model.Expr.RangeRef(t_ref(c1, r1), t_ref(c2, r2))
+}
+
+priv fn t_call(name: str, args: Vec<model.Expr>) -> model.Expr {
+    model.Expr.FuncCall { name: name.clone(), args: args.clone() }
+}
+
+priv fn t_bin(op: model.BinaryOp, left: model.Expr, right: model.Expr) -> model.Expr {
+    model.Expr.BinaryOp { op: op, left: left.clone(), right: right.clone() }
+}
+
+priv fn t_un(op: model.UnaryOp, inner: model.Expr) -> model.Expr {
+    model.Expr.UnaryOp { op: op, expr: inner.clone() }
+}
+
+priv fn t_num(n: f64) -> model.Expr {
+    model.Expr.Number(n)
+}
+
+priv fn t_text(s: str) -> model.Expr {
+    model.Expr.Text(s.clone())
+}
+
+priv fn t_bool(b: bool) -> model.Expr {
+    model.Expr.Bool(b)
+}
+
+priv fn t_cell(c: u32, r: u32) -> model.Expr {
+    model.Expr.CellRef(t_ref(c, r))
+}
+
+priv fn t_eval_empty(expr: model.Expr) -> model.Value {
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    let ctx = EvalContext.new(MapLookup { cells: cells })
+    eval_expr(expr, ctx)
+}
+
+priv fn t_approx(v: model.Value, want: f64) -> bool {
+    match v {
+        model.Value.Number(n) => std.f64.abs(n - want) <= 0.000000001
+        _ => false
+    }
+}
+
+priv fn t_err(v: model.Value, code: model.ErrorCode) -> bool {
+    match v {
+        model.Value.Error(e) => e == code
+        _ => false
+    }
+}
+
+priv struct FixedLookup {
+    pub a1: model.Value
+}
+
+impl ValueLookup for FixedLookup {
+    fn get_value(lookup: Self, addr: model.CellAddr) -> model.Value {
+        let c: u32 = addr.col
+        let r: u32 = addr.row
+        if c == 0 && r == 0 {
+            lookup.a1.clone()
+        } else {
+            model.Value.Empty
+        }
+    }
+}
+
+test "ValueLookup trait and map lookup blanks" {
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    cells.insert(t_addr(0, 0), model.Value.Number(8.0))
+    let lookup = MapLookup { cells: cells }
+    assert lookup.get_value(t_addr(0, 0)) == model.Value.Number(8.0)
+    assert lookup.get_value(t_addr(1, 1)) == model.Value.Empty
+
+    let ctx = EvalContext.new(MapLookup { cells: Map.new() })
+    assert eval_expr(t_cell(0, 0), ctx) == model.Value.Empty
+    assert eval_expr(t_call("SUM", [t_cell(0, 0), t_num(5.0)]), ctx) == model.Value.Number(5.0)
+
+    let fixed_ctx = EvalContext.new(FixedLookup { a1: model.Value.Text("hi") })
+    assert eval_expr(t_cell(0, 0), fixed_ctx) == model.Value.Text("hi")
+    assert eval_expr(t_cell(0, 1), fixed_ctx) == model.Value.Empty
+}
+
+test "arithmetic operators and coercion" {
+    assert t_eval_empty(t_bin(.Add, t_num(1.0), t_num(2.0))) == model.Value.Number(3.0)
+    assert t_eval_empty(t_bin(.Add, t_num(1.0), t_bin(.Mul, t_num(2.0), t_num(3.0)))) == model.Value.Number(7.0)
+    assert t_eval_empty(t_bin(.Sub, t_num(1.0), t_num(4.0))) == model.Value.Number(-3.0)
+    assert t_eval_empty(t_bin(.Mul, t_num(3.0), t_num(4.0))) == model.Value.Number(12.0)
+    assert t_eval_empty(t_bin(.Div, t_num(1.0), t_num(4.0))) == model.Value.Number(0.25)
+    assert t_eval_empty(t_un(.Neg, t_num(5.0))) == model.Value.Number(-5.0)
+    assert t_eval_empty(t_un(.Pos, t_num(5.0))) == model.Value.Number(5.0)
+
+    // Numeric text, booleans and blanks coerce in arithmetic contexts.
+    assert t_eval_empty(t_bin(.Add, t_text("2.5"), t_num(1.0))) == model.Value.Number(3.5)
+    assert t_eval_empty(t_bin(.Mul, t_text("2"), t_text("3"))) == model.Value.Number(6.0)
+    assert t_eval_empty(t_bin(.Add, t_bool(true), t_num(1.0))) == model.Value.Number(2.0)
+    assert t_eval_empty(t_bin(.Add, t_text(" 4 "), t_num(1.0))) == model.Value.Number(5.0)
+
+    // Empty cells coerce to 0 in arithmetic.
+    assert t_eval_empty(t_bin(.Add, t_cell(0, 0), t_num(2.0))) == model.Value.Number(2.0)
+    assert t_eval_empty(t_bin(.Mul, t_cell(0, 0), t_num(5.0))) == model.Value.Number(0.0)
+    assert t_eval_empty(t_un(.Neg, t_cell(0, 0))) == model.Value.Number(0.0)
+
+    // Invalid text and division by zero produce error values.
+    assert t_err(t_eval_empty(t_bin(.Add, t_text("abc"), t_num(1.0))), model.ErrorCode.Value)
+    assert t_err(t_eval_empty(t_bin(.Div, t_num(1.0), t_num(0.0))), model.ErrorCode.Div0)
+    assert t_err(t_eval_empty(t_bin(.Div, t_num(0.0), t_num(0.0))), model.ErrorCode.Div0)
+    assert t_err(t_eval_empty(t_bin(.Div, t_num(1.0), t_cell(0, 0))), model.ErrorCode.Div0)
+
+    // Errors propagate through arithmetic and unary operators.
+    let div0 = t_bin(.Div, t_num(1.0), t_num(0.0))
+    assert t_err(t_eval_empty(t_bin(.Add, div0, t_num(5.0))), model.ErrorCode.Div0)
+    assert t_err(t_eval_empty(t_bin(.Mul, t_num(5.0), div0)), model.ErrorCode.Div0)
+    assert t_err(t_eval_empty(t_un(.Neg, div0)), model.ErrorCode.Div0)
+    assert t_err(t_eval_empty(t_bin(.Div, t_num(1.0), t_text("x"))), model.ErrorCode.Value)
+
+    // Numeric overflow yields #NUM!.
+    let huge = t_bin(.Mul, t_num(1.0e308), t_num(10.0))
+    assert t_err(t_eval_empty(huge), model.ErrorCode.Num)
+}
+
+test "text concatenation coercion" {
+    assert t_eval_empty(t_bin(.Concat, t_text("a"), t_text("b"))) == model.Value.Text("ab")
+    assert t_eval_empty(t_bin(.Concat, t_num(1.0), t_num(2.0))) == model.Value.Text("12")
+    assert t_eval_empty(t_bin(.Concat, t_bool(true), t_text("!"))) == model.Value.Text("TRUE!")
+    assert t_eval_empty(t_bin(.Concat, t_bool(false), t_text(""))) == model.Value.Text("FALSE")
+    assert t_eval_empty(t_bin(.Concat, t_num(1.5), t_text(""))) == model.Value.Text("1.5")
+    assert t_eval_empty(t_bin(.Concat, t_num(2.0), t_text(""))) == model.Value.Text("2")
+    assert t_eval_empty(t_bin(.Concat, t_cell(0, 0), t_text("x"))) == model.Value.Text("x")
+    assert t_eval_empty(t_bin(.Concat, t_text("x"), t_cell(0, 0))) == model.Value.Text("x")
+    assert t_eval_empty(t_bin(.Concat, t_text(""), t_num(0.0))) == model.Value.Text("0")
+
+    let div0 = t_bin(.Div, t_num(1.0), t_num(0.0))
+    assert t_err(t_eval_empty(t_bin(.Concat, t_text("x"), div0)), model.ErrorCode.Div0)
+}
+
+test "comparison operators and type ordering" {
+    assert t_eval_empty(t_bin(.Eq, t_num(1.0), t_num(1.0))) == model.Value.Bool(true)
+    assert t_eval_empty(t_bin(.Neq, t_num(1.0), t_num(2.0))) == model.Value.Bool(true)
+    assert t_eval_empty(t_bin(.Lt, t_num(1.0), t_num(2.0))) == model.Value.Bool(true)
+    assert t_eval_empty(t_bin(.Lte, t_num(2.0), t_num(2.0))) == model.Value.Bool(true)
+    assert t_eval_empty(t_bin(.Gt, t_num(3.0), t_num(2.0))) == model.Value.Bool(true)
+    assert t_eval_empty(t_bin(.Gte, t_num(3.0), t_num(4.0))) == model.Value.Bool(false)
+
+    // Text comparison is case-insensitive.
+    assert t_eval_empty(t_bin(.Eq, t_text("abc"), t_text("ABC"))) == model.Value.Bool(true)
+    assert t_eval_empty(t_bin(.Lt, t_text("a"), t_text("B"))) == model.Value.Bool(true)
+
+    // Type ordering: number < text < boolean.
+    assert t_eval_empty(t_bin(.Lt, t_num(1.0), t_text("1"))) == model.Value.Bool(true)
+    assert t_eval_empty(t_bin(.Eq, t_num(1.0), t_text("1"))) == model.Value.Bool(false)
+    assert t_eval_empty(t_bin(.Lt, t_text("1"), t_bool(false))) == model.Value.Bool(true)
+    assert t_eval_empty(t_bin(.Lt, t_bool(false), t_bool(true))) == model.Value.Bool(true)
+    assert t_eval_empty(t_bin(.Eq, t_num(1.0), t_bool(true))) == model.Value.Bool(false)
+
+    // Blank coerces to the other operand's zero.
+    assert t_eval_empty(t_bin(.Eq, t_cell(0, 0), t_num(0.0))) == model.Value.Bool(true)
+    assert t_eval_empty(t_bin(.Eq, t_cell(0, 0), t_text(""))) == model.Value.Bool(true)
+    assert t_eval_empty(t_bin(.Eq, t_cell(0, 0), t_bool(false))) == model.Value.Bool(true)
+    assert t_eval_empty(t_bin(.Eq, t_cell(0, 0), t_cell(1, 1))) == model.Value.Bool(true)
+    assert t_eval_empty(t_bin(.Lt, t_cell(0, 0), t_num(1.0))) == model.Value.Bool(true)
+
+    let div0 = t_bin(.Div, t_num(1.0), t_num(0.0))
+    assert t_err(t_eval_empty(t_bin(.Eq, div0, t_num(1.0))), model.ErrorCode.Div0)
+    assert t_err(t_eval_empty(t_bin(.Lt, t_num(1.0), div0)), model.ErrorCode.Div0)
+}
+
+test "IF and IFERROR are lazy and catch errors" {
+    let one = t_num(1.0)
+    let two = t_num(2.0)
+    let div0 = t_bin(.Div, t_num(1.0), t_num(0.0))
+
+    assert t_eval_empty(t_call("IF", [t_bool(true), one.clone(), two.clone()])) == model.Value.Number(1.0)
+    assert t_eval_empty(t_call("IF", [t_bool(false), one.clone(), two.clone()])) == model.Value.Number(2.0)
+    assert t_eval_empty(t_call("IF", [t_num(2.0), t_text("yes"), t_text("no")])) == model.Value.Text("yes")
+    assert t_eval_empty(t_call("IF", [t_num(0.0), t_text("yes"), t_text("no")])) == model.Value.Text("no")
+    assert t_eval_empty(t_call("IF", [t_bool(false), t_text("yes")])) == model.Value.Bool(false)
+    assert t_eval_empty(t_call("IF", [t_cell(0, 0), t_text("yes"), t_text("no")])) == model.Value.Text("no")
+    assert t_eval_empty(t_call("IF", [t_text("TRUE"), one.clone(), two.clone()])) == model.Value.Number(1.0)
+
+    // The untaken branch is never evaluated.
+    assert t_eval_empty(t_call("IF", [t_bool(true), t_num(5.0), div0.clone()])) == model.Value.Number(5.0)
+    assert t_eval_empty(t_call("IF", [t_bool(false), div0.clone(), t_num(7.0)])) == model.Value.Number(7.0)
+    assert t_err(t_eval_empty(t_call("IF", [div0.clone(), one.clone(), two.clone()])), model.ErrorCode.Div0)
+    assert t_err(t_eval_empty(t_call("IF", [t_text("bad"), one.clone(), two.clone()])), model.ErrorCode.Value)
+
+    assert t_eval_empty(t_call("IFERROR", [div0.clone(), t_num(42.0)])) == model.Value.Number(42.0)
+    assert t_eval_empty(t_call("IFERROR", [t_num(5.0), div0.clone()])) == model.Value.Number(5.0)
+    assert t_eval_empty(t_call("IFERROR", [t_text("ok"), t_num(9.0)])) == model.Value.Text("ok")
+    assert t_err(t_eval_empty(t_call("IFERROR", [div0.clone(), div0.clone()])), model.ErrorCode.Div0)
+    assert t_eval_empty(t_call("IFERROR", [t_call("RAND", []), t_text("fallback")])) == model.Value.Text("fallback")
+}
+
+test "function registry is case-insensitive and table-driven" {
+    assert function_count() == 26
+    assert lookup_function("SUM") == .Some(.Sum)
+    assert lookup_function("sum") == .Some(.Sum)
+    assert lookup_function("SuM") == .Some(.Sum)
+    assert lookup_function("vLookUp") == .Some(.Vlookup)
+    assert lookup_function("rand") == .None
+    assert lookup_function("") == .None
+    match find_function("average") {
+        .Some(spec) => {
+            assert spec.name == "AVERAGE"
+            assert spec.id == .Average
+        }
+        .None => assert false
+    }
+
+    assert t_eval_empty(t_call("sUm", [t_num(1.0), t_num(2.0)])) == model.Value.Number(3.0)
+    assert t_eval_empty(t_call("average", [t_num(2.0), t_num(4.0)])) == model.Value.Number(3.0)
+    assert t_err(t_eval_empty(t_call("RAND", [])), model.ErrorCode.Name)
+    assert t_err(t_eval_empty(t_call("NOW", [])), model.ErrorCode.Name)
+    assert t_err(t_eval_empty(t_call("FOO", [t_num(1.0)])), model.ErrorCode.Name)
+    assert t_err(t_eval_empty(t_call("INDIRECT", [t_text("A1")])), model.ErrorCode.Name)
+
+    // Registry arity checks report #VALUE! before dispatching.
+    assert t_err(t_eval_empty(t_call("SUM", [])), model.ErrorCode.Value)
+    assert t_err(t_eval_empty(t_call("ABS", [t_num(1.0), t_num(2.0)])), model.ErrorCode.Value)
+    assert t_err(t_eval_empty(t_call("IF", [t_bool(true)])), model.ErrorCode.Value)
+    assert t_err(t_eval_empty(t_call("ROUND", [t_num(1.0)])), model.ErrorCode.Value)
+    assert t_err(t_eval_empty(t_call("MID", [t_text("a"), t_num(1.0)])), model.ErrorCode.Value)
+}
+
+test "direct uniform function call with EvalArg values" {
+    let ctx = EvalContext.new(MapLookup { cells: Map.new() })
+    let scalar_args: Vec<EvalArg> = [
+        EvalArg.Scalar(model.Value.Number(2.0)),
+        EvalArg.Scalar(model.Value.Number(3.0)),
+    ]
+    let sum_id: FunctionId = match lookup_function("sum") {
+        .Some(id) => id
+        .None => .Sum
+    }
+    let sum_result = call_function(sum_id, scalar_args, ctx)
+    assert sum_result == model.Value.Number(5.0)
+
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    cells.insert(t_addr(0, 0), model.Value.Number(4.0))
+    cells.insert(t_addr(0, 1), model.Value.Number(6.0))
+    let range = model.Range.normalize(t_addr(0, 0), t_addr(0, 1))
+    let range_args: Vec<EvalArg> = [EvalArg.Range(range)]
+    let ctx2 = EvalContext.new(MapLookup { cells: cells })
+    let sid: FunctionId = match lookup_function("SUM") {
+        .Some(id) => id
+        .None => .Sum
+    }
+    let range_result = call_function(sid, range_args, ctx2)
+    assert range_result == model.Value.Number(10.0)
+}

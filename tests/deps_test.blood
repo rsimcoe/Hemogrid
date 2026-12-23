@@ -1,0 +1,285 @@
+namespace deps
+
+// Tests for the dependency graph, range subscriptions, dirty plans and cycle detection (Task P1B).
+
+priv fn t_addr(col: u64, row: u64) -> model.CellAddr {
+    let zero_col: model.Col = 0
+    let zero_row: model.Row = 0
+    let c: model.Col = model.Col.check(col.to_u32()) ?? zero_col
+    let r: model.Row = model.Row.check(row.to_u32()) ?? zero_row
+    model.CellAddr { col: c, row: r }
+}
+
+priv fn t_key(sheet: model.SheetId, col: u64, row: u64) -> model.CellKey {
+    model.CellKey { sheet: sheet, addr: t_addr(col, row) }
+}
+
+priv fn t_range(c1: u64, r1: u64, c2: u64, r2: u64) -> model.Range {
+    model.Range.normalize(t_addr(c1, r1), t_addr(c2, r2))
+}
+
+test "direct chain propagates in topological order" {
+    let g = DepGraph.new()
+    assert g.is_empty()
+    let a1 = t_key(0, 0, 0)
+    let b1 = t_key(0, 1, 0)
+    let c1 = t_key(0, 2, 0)
+    g.set_dependencies(b1, [t_addr(0, 0)], [])
+    g.set_dependencies(c1, [t_addr(1, 0)], [])
+    assert g.direct_edge_count() == 2
+    assert g.range_subscription_count() == 0
+
+    let (eval_order, circular) = g.recalc_plan([a1])
+    assert circular.len() == 0
+    assert eval_order.len() == 3
+    assert eval_order[0] == a1
+    assert eval_order[1] == b1
+    assert eval_order[2] == c1
+
+    let (p_addrs, p_ranges) = g.precedents(b1)
+    assert p_addrs.len() == 1 && p_addrs[0] == t_addr(0, 0)
+    assert p_ranges.len() == 0
+    let deps_a = g.dependents(a1)
+    assert deps_a.len() == 1 && deps_a[0] == b1
+    let deps_b = g.dependents(b1)
+    assert deps_b.len() == 1 && deps_b[0] == c1
+    assert g.dependents(c1).len() == 0
+}
+
+test "diamond dependencies evaluate the join last" {
+    let g = DepGraph.new()
+    let a1 = t_key(0, 0, 0)
+    let b1 = t_key(0, 1, 0)
+    let c1 = t_key(0, 2, 0)
+    let d1 = t_key(0, 3, 0)
+    g.set_dependencies(b1, [t_addr(0, 0)], [])
+    g.set_dependencies(c1, [t_addr(0, 0)], [])
+    g.set_dependencies(d1, [t_addr(1, 0), t_addr(2, 0)], [])
+    assert g.direct_edge_count() == 4
+
+    let (eval_order, circular) = g.recalc_plan([a1])
+    assert circular.len() == 0
+    assert eval_order.len() == 4
+    assert eval_order[0] == a1
+    assert eval_order[3] == d1
+    assert t_pos(eval_order, b1) < t_pos(eval_order, d1)
+    assert t_pos(eval_order, c1) < t_pos(eval_order, d1)
+}
+
+test "100000-row range subscription triggers without materializing edges" {
+    let g = DepGraph.new()
+    let b1 = t_key(0, 1, 0)
+    let big = t_range(0, 0, 0, 99999)
+    g.set_dependencies(b1, [], [big])
+    assert g.direct_edge_count() == 0
+    assert g.range_subscription_count() == 1
+
+    let (p_addrs, p_ranges) = g.precedents(b1)
+    assert p_addrs.len() == 0
+    assert p_ranges.len() == 1
+    assert p_ranges[0].start == t_addr(0, 0)
+    assert p_ranges[0].end == t_addr(0, 99999)
+
+    let mid = t_key(0, 0, 49999)
+    let deps_mid = g.dependents(mid)
+    assert deps_mid.len() == 1 && deps_mid[0] == b1
+    let outside = t_key(0, 0, 100000)
+    assert g.dependents(outside).len() == 0
+
+    let (eval_order, circular) = g.recalc_plan([mid])
+    assert circular.len() == 0
+    assert eval_order.len() == 2
+    assert eval_order[0] == mid
+    assert eval_order[1] == b1
+
+    let last = t_key(0, 0, 99999)
+    let (eval2, circ2) = g.recalc_plan([mid, last])
+    assert circ2.len() == 0
+    assert eval2.len() == 3
+    assert eval2[0] == mid
+    assert eval2[1] == last
+    assert eval2[2] == b1
+
+    // Planning never expands subscriptions into direct edges.
+    assert g.direct_edge_count() == 0
+    assert g.range_subscription_count() == 1
+}
+
+test "range subscriptions are sheet-scoped" {
+    let g = DepGraph.new()
+    let b1 = t_key(0, 1, 0)
+    g.set_dependencies(b1, [], [t_range(0, 0, 0, 4)])
+    let other_sheet_a1 = t_key(1, 0, 0)
+    assert g.dependents(other_sheet_a1).len() == 0
+    let (eval1, circ1) = g.recalc_plan([other_sheet_a1])
+    assert circ1.len() == 0
+    assert eval1.len() == 1 && eval1[0] == other_sheet_a1
+
+    let a1 = t_key(0, 0, 0)
+    let deps = g.dependents(a1)
+    assert deps.len() == 1 && deps[0] == b1
+}
+
+test "formula replacement cleans old direct and range dependencies" {
+    let g = DepGraph.new()
+    let b1 = t_key(0, 1, 0)
+    let a1 = t_key(0, 0, 0)
+    let c5 = t_key(0, 2, 4)
+    let d1 = t_key(0, 3, 0)
+    let e3 = t_key(0, 4, 2)
+
+    g.set_dependencies(b1, [a1.addr], [t_range(2, 0, 2, 9)])
+    assert g.direct_edge_count() == 1
+    assert g.range_subscription_count() == 1
+    assert g.dependents(a1).len() == 1
+    assert g.dependents(c5).len() == 1
+
+    g.set_dependencies(b1, [d1.addr], [t_range(4, 0, 4, 4)])
+    assert g.direct_edge_count() == 1
+    assert g.range_subscription_count() == 1
+    let (p_addrs, p_ranges) = g.precedents(b1)
+    assert p_addrs.len() == 1 && p_addrs[0] == d1.addr
+    assert p_ranges.len() == 1 && p_ranges[0] == t_range(4, 0, 4, 4)
+    assert g.dependents(a1).len() == 0
+    assert g.dependents(c5).len() == 0
+    assert g.dependents(d1).len() == 1
+    assert g.dependents(e3).len() == 1
+
+    let (eval_a, circ_a) = g.recalc_plan([a1])
+    assert circ_a.len() == 0
+    assert eval_a.len() == 1 && eval_a[0] == a1
+    let (eval_d, circ_d) = g.recalc_plan([d1])
+    assert circ_d.len() == 0
+    assert eval_d.len() == 2 && eval_d[0] == d1 && eval_d[1] == b1
+
+    g.set_dependencies(b1, [], [])
+    assert g.is_empty()
+    assert g.direct_edge_count() == 0
+    assert g.range_subscription_count() == 0
+    assert g.dependents(d1).len() == 0
+    assert g.dependents(e3).len() == 0
+    let (p_addrs2, p_ranges2) = g.precedents(b1)
+    assert p_addrs2.len() == 0 && p_ranges2.len() == 0
+
+    // Duplicate refs/ranges are stored once, and reversed ranges normalize.
+    g.set_dependencies(b1, [d1.addr, d1.addr], [t_range(4, 4, 4, 0), t_range(4, 0, 4, 4)])
+    assert g.direct_edge_count() == 1
+    assert g.range_subscription_count() == 1
+    let (p_addrs3, p_ranges3) = g.precedents(b1)
+    assert p_addrs3.len() == 1 && p_addrs3[0] == d1.addr
+    assert p_ranges3.len() == 1 && p_ranges3[0] == t_range(4, 0, 4, 4)
+}
+
+test "inspection lists sorted unique precedents and ranges" {
+    let g = DepGraph.new()
+    let b2 = t_key(0, 1, 1)
+    g.set_dependencies(b2, [t_addr(2, 2), t_addr(0, 0), t_addr(2, 2)], [t_range(1, 1, 2, 2), t_range(0, 0, 1, 1)])
+    let (addrs, ranges) = g.precedents(b2)
+    assert addrs.len() == 2
+    assert addrs[0] == t_addr(0, 0)
+    assert addrs[1] == t_addr(2, 2)
+    assert ranges.len() == 2
+    assert ranges[0] == t_range(0, 0, 1, 1)
+    assert ranges[1] == t_range(1, 1, 2, 2)
+}
+
+test "direct and range references to the same cell are reported once" {
+    let g = DepGraph.new()
+    let a1 = t_key(0, 0, 0)
+    let b1 = t_key(0, 1, 0)
+    g.set_dependencies(b1, [a1.addr], [t_range(0, 0, 0, 4)])
+    let deps = g.dependents(a1)
+    assert deps.len() == 1 && deps[0] == b1
+    let (p_addrs, p_ranges) = g.precedents(b1)
+    assert p_addrs.len() == 1
+    assert p_ranges.len() == 1
+    let (eval_order, circular) = g.recalc_plan([a1])
+    assert circular.len() == 0
+    assert eval_order.len() == 2
+    assert eval_order[0] == a1 && eval_order[1] == b1
+}
+
+test "self cycle is reported circular" {
+    let g = DepGraph.new()
+    let a1 = t_key(0, 0, 0)
+    g.set_dependencies(a1, [a1.addr], [])
+    let (eval_order, circular) = g.recalc_plan([a1])
+    assert eval_order.len() == 0
+    assert circular.len() == 1
+    assert circular.contains(a1)
+
+    let g2 = DepGraph.new()
+    let a1r = t_key(0, 0, 0)
+    g2.set_dependencies(a1r, [], [t_range(0, 0, 0, 1)])
+    let (eval2, circ2) = g2.recalc_plan([a1r])
+    assert eval2.len() == 0
+    assert circ2.len() == 1
+    assert circ2.contains(a1r)
+}
+
+test "multi-cell cycles mark cycle members and keep downstream in eval order" {
+    let g = DepGraph.new()
+    let a1 = t_key(0, 0, 0)
+    let b1 = t_key(0, 1, 0)
+    let c1 = t_key(0, 2, 0)
+    g.set_dependencies(b1, [a1.addr], [])
+    g.set_dependencies(a1, [b1.addr], [])
+    g.set_dependencies(c1, [b1.addr], [])
+
+    let (eval_order, circular) = g.recalc_plan([a1])
+    assert circular.len() == 2
+    assert circular.contains(a1)
+    assert circular.contains(b1)
+    assert !circular.contains(c1)
+    assert eval_order.len() == 1
+    assert eval_order[0] == c1
+
+    // Cycle closed through a range subscription: A1 = SUM(B1:B2), B1 = A1.
+    let g2 = DepGraph.new()
+    let a1b = t_key(0, 0, 0)
+    let b1b = t_key(0, 1, 0)
+    g2.set_dependencies(a1b, [], [t_range(1, 0, 1, 1)])
+    g2.set_dependencies(b1b, [a1b.addr], [])
+    let (eval2, circ2) = g2.recalc_plan([a1b])
+    assert circ2.len() == 2
+    assert circ2.contains(a1b)
+    assert circ2.contains(b1b)
+    assert eval2.len() == 0
+}
+
+test "2000-cell deep chain recalculates iteratively without stack overflow" {
+    let g = DepGraph.new()
+    let n: u64 = 2000
+    let i = 1
+    while i < n {
+        let current = t_key(0, 0, i)
+        g.set_dependencies(current, [t_addr(0, i - 1)], [])
+        i += 1
+    }
+    assert g.direct_edge_count() == n - 1
+
+    let first = t_key(0, 0, 0)
+    let (eval_order, circular) = g.recalc_plan([first])
+    assert circular.len() == 0
+    assert eval_order.len() == n
+    let ordered = true
+    let j = 0
+    while j < n {
+        if eval_order[j] != t_key(0, 0, j) {
+            ordered = false
+        }
+        j += 1
+    }
+    assert ordered
+}
+
+priv fn t_pos(xs: Vec<model.CellKey>, key: model.CellKey) -> u64 {
+    let i = 0
+    while i < xs.len() {
+        if xs[i] == key {
+            return i
+        }
+        i += 1
+    }
+    999999
+}

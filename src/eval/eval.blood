@@ -1,0 +1,308 @@
+namespace eval
+
+// Hemogrid formula evaluator (Task P1C).
+// Pure code: no host effects, no I/O, no clock, no stdio.
+// Depends only on the frozen model in src/model/.
+
+// Read-only cell value lookup interface. src/eval/ never depends on src/engine/.
+pub trait ValueLookup {
+    fn get_value(lookup: Self, addr: model.CellAddr) -> model.Value
+}
+
+// Simple map-backed lookup used by tests and small callers.
+// Missing addresses read as blank (Value.Empty).
+pub struct MapLookup {
+    pub cells: Map<model.CellAddr, model.Value>
+}
+
+impl ValueLookup for MapLookup {
+    fn get_value(lookup: Self, addr: model.CellAddr) -> model.Value {
+        match lookup.cells.lookup(addr) {
+            .Some(v) => v
+            .None => model.Value.Empty
+        }
+    }
+}
+
+// Evaluated function argument: scalar value or a rectangular range that
+// aggregation/lookup functions walk directly through ctx.lookup.
+@derive(Eq)
+pub enum EvalArg {
+    Scalar(model.Value)
+    Range(model.Range)
+}
+
+// Evaluation context carries the value lookup.
+@derive(Copy)
+pub struct EvalContext<L: ValueLookup> {
+    pub lookup: L
+}
+
+pub fn EvalContext.new<L: ValueLookup>(move lookup: L) -> EvalContext<L> {
+    EvalContext { lookup: lookup }
+}
+
+pub const MAX_EVAL_DEPTH: u64 = 256
+
+// ---------------------------------------------------------------------------
+// Public evaluation entry point
+// ---------------------------------------------------------------------------
+
+/// Evaluate a parsed formula AST against the context's read-only cell lookup.
+/// Returns a Value; errors are values (#DIV/0!, #VALUE!, #NAME?, ...).
+pub fn eval_expr<L: ValueLookup>(expr: model.Expr, ctx: EvalContext<L>) -> model.Value {
+    eval_expr_depth(expr, ctx, 0)
+}
+
+// ---------------------------------------------------------------------------
+// Operators
+// ---------------------------------------------------------------------------
+
+priv fn apply_unary(op: model.UnaryOp, v: model.Value) -> model.Value {
+    match op {
+        .Neg => match to_number(v) {
+            .Ok(n) => {
+                let out = -n
+                if std.f64.is_finite(out) {
+                    model.Value.Number(out)
+                } else {
+                    num_error_value()
+                }
+            }
+            .Err(e) => model.Value.Error(e)
+        }
+        .Pos => match to_number(v) {
+            .Ok(n) => model.Value.Number(n)
+            .Err(e) => model.Value.Error(e)
+        }
+    }
+}
+
+priv fn apply_arith(op: model.BinaryOp, left: model.Value, right: model.Value) -> model.Value {
+    let a = match to_number(left) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    let b = match to_number(right) {
+        .Ok(x) => x
+        .Err(e) => return model.Value.Error(e)
+    }
+    let out: f64 = match op {
+        .Add => a + b
+        .Sub => a - b
+        .Mul => a * b
+        .Div => {
+            if b == 0.0 {
+                return div0_value()
+            }
+            a / b
+        }
+        _ => return value_error_value()
+    }
+    if !std.f64.is_finite(out) {
+        return num_error_value()
+    }
+    model.Value.Number(out)
+}
+
+priv fn apply_concat(left: model.Value, right: model.Value) -> model.Value {
+    let a = match value_to_text(left) {
+        .Ok(s) => s
+        .Err(e) => return model.Value.Error(e)
+    }
+    let b = match value_to_text(right) {
+        .Ok(s) => s
+        .Err(e) => return model.Value.Error(e)
+    }
+    model.Value.Text(std.text.concat(a, b))
+}
+
+priv fn compare_nonempty(left: model.Value, right: model.Value) -> i64 {
+    match left {
+        model.Value.Number(a) => match right {
+            model.Value.Number(b) => cmp_f64(a, b)
+            model.Value.Text(_) => -1
+            model.Value.Bool(_) => -1
+            _ => 0
+        }
+        model.Value.Text(a) => match right {
+            model.Value.Number(_) => 1
+            model.Value.Text(b) => text_cmp_ci(a, b)
+            model.Value.Bool(_) => -1
+            _ => 0
+        }
+        model.Value.Bool(a) => match right {
+            model.Value.Number(_) => 1
+            model.Value.Text(_) => 1
+            model.Value.Bool(b) => {
+                let ai = if a { 1 } else { 0 }
+                let bi = if b { 1 } else { 0 }
+                ai - bi
+            }
+            _ => 0
+        }
+        _ => 0
+    }
+}
+
+// Spreadsheet type ordering: number < text < boolean. Blank coerces to
+// the other operand's zero (0, "", FALSE). Text compares case-insensitively.
+priv fn compare_values(left: model.Value, right: model.Value) -> i64 {
+    match left {
+        model.Value.Empty => match right {
+            model.Value.Empty => 0
+            model.Value.Number(_) => compare_values(model.Value.Number(0.0), right)
+            model.Value.Text(_) => compare_values(model.Value.Text(""), right)
+            model.Value.Bool(_) => compare_values(model.Value.Bool(false), right)
+            _ => 0
+        }
+        _ => match right {
+            model.Value.Empty => match left {
+                model.Value.Number(_) => compare_values(left, model.Value.Number(0.0))
+                model.Value.Text(_) => compare_values(left, model.Value.Text(""))
+                model.Value.Bool(_) => compare_values(left, model.Value.Bool(false))
+                _ => 0
+            }
+            _ => compare_nonempty(left, right)
+        }
+    }
+}
+
+priv fn apply_compare(op: model.BinaryOp, left: model.Value, right: model.Value) -> model.Value {
+    if left is .Error(e) {
+        return model.Value.Error(e)
+    }
+    if right is .Error(e) {
+        return model.Value.Error(e)
+    }
+    let ord = compare_values(left, right)
+    let result = match op {
+        .Eq => ord == 0
+        .Neq => ord != 0
+        .Lt => ord < 0
+        .Lte => ord <= 0
+        .Gt => ord > 0
+        .Gte => ord >= 0
+        _ => false
+    }
+    model.Value.Bool(result)
+}
+
+priv fn apply_binary(op: model.BinaryOp, left: model.Value, right: model.Value) -> model.Value {
+    match op {
+        .Add => apply_arith(op, left, right)
+        .Sub => apply_arith(op, left, right)
+        .Mul => apply_arith(op, left, right)
+        .Div => apply_arith(op, left, right)
+        .Concat => apply_concat(left, right)
+        .Eq => apply_compare(op, left, right)
+        .Neq => apply_compare(op, left, right)
+        .Lt => apply_compare(op, left, right)
+        .Lte => apply_compare(op, left, right)
+        .Gt => apply_compare(op, left, right)
+        .Gte => apply_compare(op, left, right)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AST evaluation
+// ---------------------------------------------------------------------------
+
+priv fn eval_arg<L: ValueLookup>(arg: model.Expr, ctx: EvalContext<L>, depth: u64) -> EvalArg {
+    match arg {
+        model.Expr.RangeRef(a, b) => {
+            let addr_a = model.CellAddr { col: a.col, row: a.row }
+            let addr_b = model.CellAddr { col: b.col, row: b.row }
+            EvalArg.Range(model.Range.normalize(addr_a, addr_b))
+        }
+        _ => EvalArg.Scalar(eval_expr_depth(arg, ctx, depth))
+    }
+}
+
+priv fn eval_func_call<L: ValueLookup>(
+    name: str,
+    args: Vec<model.Expr>,
+    ctx: EvalContext<L>,
+    depth: u64,
+) -> model.Value {
+    let up = ascii_upper(name)
+    // IF and IFERROR are lazy: only the selected branch / fallback is evaluated.
+    if up == "IF" {
+        if args.len() < 2 || args.len() > 3 {
+            return value_error_value()
+        }
+        let cond_val = eval_expr_depth(args[0], ctx, depth)
+        let cond = match to_bool(cond_val) {
+            .Ok(b) => b
+            .Err(e) => return model.Value.Error(e)
+        }
+        if cond {
+            return eval_expr_depth(args[1], ctx, depth)
+        } else if args.len() == 3 {
+            return eval_expr_depth(args[2], ctx, depth)
+        } else {
+            return model.Value.Bool(false)
+        }
+    }
+    if up == "IFERROR" {
+        if args.len() != 2 {
+            return value_error_value()
+        }
+        let first = eval_expr_depth(args[0], ctx, depth)
+        if first is .Error(_) {
+            return eval_expr_depth(args[1], ctx, depth)
+        }
+        return first
+    }
+    let spec = match find_function(name) {
+        .Some(s) => s
+        .None => return model.Value.Error(model.ErrorCode.Name)
+    }
+    let n_args = args.len()
+    if n_args < spec.min_args {
+        return value_error_value()
+    }
+    match spec.max_args {
+        .Some(m) => {
+            if n_args > m {
+                return value_error_value()
+            }
+        }
+        .None => {}
+    }
+    let evaled: Vec<EvalArg> = []
+    for a in args {
+        evaled.push(eval_arg(a, ctx, depth))
+    }
+    call_function(spec.id, move evaled, ctx)
+}
+
+priv fn eval_expr_depth<L: ValueLookup>(
+    expr: model.Expr,
+    ctx: EvalContext<L>,
+    depth: u64,
+) -> model.Value {
+    if depth > MAX_EVAL_DEPTH {
+        return value_error_value()
+    }
+    match expr {
+        model.Expr.Number(n) => model.Value.Number(n)
+        model.Expr.Text(s) => model.Value.Text(s.clone())
+        model.Expr.Bool(b) => model.Value.Bool(b)
+        model.Expr.CellRef(r) => {
+            let addr = model.CellAddr { col: r.col, row: r.row }
+            ctx.lookup.get_value(addr)
+        }
+        model.Expr.RangeRef(_, _) => value_error_value()
+        model.Expr.UnaryOp { op, expr: inner } => {
+            let v = eval_expr_depth(inner, ctx, depth + 1)
+            apply_unary(op, v)
+        }
+        model.Expr.BinaryOp { op, left, right } => {
+            let lv = eval_expr_depth(left, ctx, depth + 1)
+            let rv = eval_expr_depth(right, ctx, depth + 1)
+            apply_binary(op, lv, rv)
+        }
+        model.Expr.FuncCall { name, args } => eval_func_call(name, args, ctx, depth + 1)
+    }
+}

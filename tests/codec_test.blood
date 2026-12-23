@@ -1,0 +1,413 @@
+namespace codec
+
+// Unit tests for src/codec/ (Task P1D): .hemo 1 parser/writer, CSV and TSV.
+
+priv fn ct_addr(a1: str) -> model.CellAddr {
+    match model.parse_cell_addr(a1) {
+        .Ok(a) => a
+        .Err(_) => {
+            assert false
+            model.CellAddr { col: 0, row: 0 }
+        }
+    }
+}
+
+priv fn ct_parse_ok(src: str) -> model.Workbook {
+    match parse_hemo(src) {
+        .Ok(wb) => wb
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+}
+
+priv fn ct_parse_err(src: str) -> Vec<model.Diagnostic> {
+    match parse_hemo(src) {
+        .Ok(_) => {
+            assert false
+            let empty: Vec<model.Diagnostic> = []
+            empty
+        }
+        .Err(ds) => ds
+    }
+}
+
+priv fn ct_input(wb: model.Workbook, a1: str) -> model.CellInput {
+    let addr = ct_addr(a1)
+    match wb.sheets[0].inputs.get_cloned(addr) {
+        .Some(v) => v
+        .None => model.CellInput.Empty
+    }
+}
+
+priv fn ct_expect_input(wb: model.Workbook, a1: str, want: model.CellInput) {
+    assert ct_input(wb, a1) == want
+}
+
+priv fn ct_expect_line(ds: Vec<model.Diagnostic>, code: str, line: u64) {
+    assert ds.len() > 0
+    assert ds[0].code == code
+    assert ds[0].line == .Some(line)
+}
+
+// ---------------------------------------------------------------------------
+// .hemo 1 positive round trips and canonical output
+// ---------------------------------------------------------------------------
+
+test "codec: product guide example canonical output and round trip" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].name = "Budget"
+    wb.sheets[0].inputs.insert(ct_addr("A1"), model.CellInput.Text("Monthly budget"))
+    wb.sheets[0].inputs.insert(ct_addr("A2"), model.CellInput.Text("Rent"))
+    wb.sheets[0].inputs.insert(ct_addr("B2"), model.CellInput.Number(1200.0))
+    wb.sheets[0].inputs.insert(ct_addr("B3"), model.CellInput.Formula("=SUM(B2:B2)"))
+    let currency = model.Style { num_fmt: model.NumberFormat.Currency, bold: false, fill: .None, align: model.Alignment.Auto }
+    let cid = wb.intern_style(currency)
+    wb.sheets[0].styles.insert(ct_addr("B2"), cid)
+    wb.sheets[0].styles.insert(ct_addr("B3"), cid)
+    wb.sheets[0].col_widths.insert(ct_addr("A1").col, 24)
+
+    let expected = "hemo 1\nsheet \"Budget\"\n\nA1: text \"Monthly budget\"\nA2: text \"Rent\"\nB2: number 1200\nB3: formula \"=SUM(B2:B2)\"\nformat B2 currency\nformat B3 currency\nwidth A 24\n"
+    assert write_hemo(wb) == expected
+    let parsed = ct_parse_ok(expected)
+    assert parsed == wb
+    assert write_hemo(parsed) == expected
+}
+
+test "codec: escapes round-trip verbatim" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].name = "Escapes"
+    let tricky = "quote \" backslash \\ tab\t nl\n cr\r unicode"
+    wb.sheets[0].inputs.insert(ct_addr("A1"), model.CellInput.Text(tricky.clone()))
+    wb.sheets[0].inputs.insert(ct_addr("B1"), model.CellInput.Formula("=\"a\"&\"b\""))
+    wb.sheets[0].inputs.insert(ct_addr("C1"), model.CellInput.Bool(true))
+    wb.sheets[0].inputs.insert(ct_addr("D1"), model.CellInput.Bool(false))
+    wb.sheets[0].inputs.insert(ct_addr("E1"), model.CellInput.Number(-3.25))
+
+    let written = write_hemo(wb)
+    assert written.contains("quote \\\" backslash \\\\ tab\\t nl\\n cr\\r unicode")
+    let parsed = ct_parse_ok(written)
+    assert parsed == wb
+    assert ct_input(parsed, "A1") == model.CellInput.Text(tricky)
+    assert ct_input(parsed, "B1") == model.CellInput.Formula("=\"a\"&\"b\"")
+}
+
+test "codec: out-of-order declarations canonicalize byte-identically" {
+    let src = "hemo 1\r\nsheet \"Data\"\r\n\r\n# comment\r\nformat B2 bold\r\nheight 1 30\r\nB2: number 5\r\nformat A1:B1 bold\r\nwidth C 12\r\nA1: text \"x\"\r\nA2: formula \"=B2*2\"\r\nheight 2 20\r\nwidth A 24\r\n"
+    let expected = "hemo 1\nsheet \"Data\"\n\nA1: text \"x\"\nA2: formula \"=B2*2\"\nB2: number 5\nformat A1 bold\nformat B1 bold\nformat B2 bold\nwidth A 24\nwidth C 12\nheight 1 30\nheight 2 20\n"
+    let wb = ct_parse_ok(src)
+    assert write_hemo(wb) == expected
+    let wb2 = ct_parse_ok(expected)
+    assert wb2 == wb
+
+    // A second pass over shuffled equivalent declarations is byte-identical.
+    let shuffled = "hemo 1\nsheet \"Data\"\nheight 2 20\nwidth A 24\nA2: formula \"=B2*2\"\nformat A1:B1 bold\nB2: number 5\nwidth C 12\nformat B2 bold\nA1: text \"x\"\nheight 1 30\n"
+    assert write_hemo(ct_parse_ok(shuffled)) == expected
+}
+
+test "codec: format properties compose and serialize deterministically" {
+    let src = "hemo 1\nsheet \"S\"\nformat A1 fill:#FF0000\nformat A1 align:center\nformat A1 bold\nformat A1 percent\nformat B2:B2 fill:#00ff00\n"
+    let canon = write_hemo(ct_parse_ok(src))
+    let expected = "hemo 1\nsheet \"S\"\n\nformat A1 percent\nformat A1 bold\nformat A1 align:center\nformat A1 fill:#FF0000\nformat B2 fill:#00ff00\n"
+    assert canon == expected
+
+    let wb = ct_parse_ok(expected)
+    let style_a1 = wb.style_table[1]
+    assert style_a1.num_fmt == model.NumberFormat.Percent
+    assert style_a1.bold
+    assert style_a1.align == model.Alignment.Center
+    assert style_a1.fill == .Some("#FF0000")
+}
+
+test "codec: number format decimals and all number formats round-trip" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].name = "Fmts"
+    let s1 = model.Style { num_fmt: model.NumberFormat.Number(2), bold: false, fill: .None, align: model.Alignment.Right }
+    let s2 = model.Style { num_fmt: model.NumberFormat.Number(0), bold: true, fill: .Some("#abcdef"), align: model.Alignment.Left }
+    let s3 = model.Style { num_fmt: model.NumberFormat.General, bold: false, fill: .None, align: model.Alignment.Auto }
+    let id1 = wb.intern_style(s1)
+    let id2 = wb.intern_style(s2)
+    let _ = wb.intern_style(s3)
+    wb.sheets[0].styles.insert(ct_addr("A1"), id1)
+    wb.sheets[0].styles.insert(ct_addr("B1"), id2)
+    let written = write_hemo(wb)
+    assert written.contains("format A1 number:2\n")
+    assert written.contains("format B1 number\n")
+    let parsed = ct_parse_ok(written)
+    // Unused style s3 is not representable in the file and is dropped.
+    assert parsed.style_table.len() == 3
+    assert parsed.sheets[0].styles.lookup(ct_addr("A1")) == .Some(id1)
+    assert parsed.sheets[0].styles.lookup(ct_addr("B1")) == .Some(id2)
+}
+
+test "codec: explicit default style entry round-trips" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].name = "Def"
+    let zero: model.StyleId = 0
+    wb.sheets[0].styles.insert(ct_addr("A1"), zero)
+    let written = write_hemo(wb)
+    assert written == "hemo 1\nsheet \"Def\"\n\nformat A1 general\n"
+    let parsed = ct_parse_ok(written)
+    assert parsed == wb
+}
+
+test "codec: number literals round-trip exactly" {    let wb = model.Workbook.new()
+    wb.sheets[0].name = "Nums"
+    let vals: Vec<f64> = [0.1, 1.5, 1200.0, -3.25, 10000000000000000.0, 0.00000015]
+    let i: u64 = 0
+    while i < vals.len() {
+        let addr = model.CellAddr { col: 0, row: row_i(i) }
+        wb.sheets[0].inputs.insert(addr, model.CellInput.Number(vals[i]))
+        i += 1
+    }
+    let written = write_hemo(wb)
+    let parsed = ct_parse_ok(written)
+    assert parsed == wb
+}
+
+priv fn row_i(i: u64) -> model.Row {
+    match model.Row.check(i.to_u32()) {
+        .Some(r) => r
+        .None => {
+            let z: model.Row = 0
+            z
+        }
+    }
+}
+
+test "codec: comments, blank lines and CRLF are accepted" {
+    let src = "\n\nhemo 1\r\n\r\n# a comment\r\nsheet \"S\"\r\n# another\r\nA1: number 1\r\n\r\n"
+    let wb = ct_parse_ok(src)
+    assert wb.sheets[0].name == "S"
+    assert ct_input(wb, "A1") == model.CellInput.Number(1.0)
+}
+
+// ---------------------------------------------------------------------------
+// .hemo 1 negative diagnostics with line numbers
+// ---------------------------------------------------------------------------
+
+test "codec: unsupported version fails with accurate line" {
+    let ds = ct_parse_err("hemo 2\nsheet \"X\"\n")
+    ct_expect_line(ds, "E_UNSUPPORTED_VERSION", 1)
+
+    let ds2 = ct_parse_err("\n\nhemo 2\nsheet \"X\"\n")
+    ct_expect_line(ds2, "E_UNSUPPORTED_VERSION", 3)
+
+    let ds3 = ct_parse_err("sheet \"X\"\n")
+    ct_expect_line(ds3, "E_UNSUPPORTED_VERSION", 1)
+
+    let ds4 = ct_parse_err("")
+    ct_expect_line(ds4, "E_UNSUPPORTED_VERSION", 1)
+
+    let ds5 = ct_parse_err("hemo 1 extra\nsheet \"X\"\n")
+    ct_expect_line(ds5, "E_SYNTAX", 1)
+}
+
+test "codec: unknown declarations fail with accurate line" {
+    let ds = ct_parse_err("hemo 1\nsheet \"S\"\nA1: number 1\n# c\n\nbogus thing\n")
+    ct_expect_line(ds, "E_UNKNOWN_DECL", 6)
+
+    let ds2 = ct_parse_err("hemo 1\nsheet \"S\"\nA1: widget 1\n")
+    ct_expect_line(ds2, "E_SYNTAX", 3)
+}
+
+test "codec: broken quotes and escapes fail with accurate line" {
+    let ds = ct_parse_err("hemo 1\nsheet \"S\"\nA1: text \"unterminated\nB2: number 2\n")
+    ct_expect_line(ds, "E_SYNTAX", 3)
+
+    let ds2 = ct_parse_err("hemo 1\nsheet \"S\"\nA1: text \"bad \\x\"\n")
+    ct_expect_line(ds2, "E_SYNTAX", 3)
+
+    let ds3 = ct_parse_err("hemo 1\nsheet \"S\"\nA1: text \"ok\" extra\n")
+    ct_expect_line(ds3, "E_SYNTAX", 3)
+
+    let ds4 = ct_parse_err("hemo 1\nsheet \"Bad\n")
+    ct_expect_line(ds4, "E_SYNTAX", 2)
+}
+
+test "codec: malformed addresses, literals and declarations fail loudly" {
+    let ds = ct_parse_err("hemo 1\nsheet \"S\"\na1: number 1\n")
+    ct_expect_line(ds, "E_INVALID_ADDRESS", 3)
+
+    let ds2 = ct_parse_err("hemo 1\nsheet \"S\"\nA0: number 1\n")
+    ct_expect_line(ds2, "E_INVALID_ADDRESS", 3)
+
+    let ds3 = ct_parse_err("hemo 1\nsheet \"S\"\nA1: formula \"SUM(A1:A2)\"\n")
+    ct_expect_line(ds3, "E_SYNTAX", 3)
+
+    let ds4 = ct_parse_err("hemo 1\nsheet \"S\"\nA1: number abc\n")
+    ct_expect_line(ds4, "E_SYNTAX", 3)
+
+    let ds5 = ct_parse_err("hemo 1\nsheet \"S\"\nA1: number 5 extra\n")
+    ct_expect_line(ds5, "E_SYNTAX", 3)
+
+    let ds6 = ct_parse_err("hemo 1\nsheet \"S\"\nA1: bool yes\n")
+    ct_expect_line(ds6, "E_SYNTAX", 3)
+
+    let ds7 = ct_parse_err("hemo 1\nsheet \"S\"\nformat A1 wat\n")
+    ct_expect_line(ds7, "E_SYNTAX", 3)
+
+    let ds8 = ct_parse_err("hemo 1\nsheet \"S\"\nformat A1 fill:#GGGGGG\n")
+    ct_expect_line(ds8, "E_SYNTAX", 3)
+
+    let ds9 = ct_parse_err("hemo 1\nsheet \"S\"\nformat a1 bold\n")
+    ct_expect_line(ds9, "E_INVALID_ADDRESS", 3)
+
+    let ds10 = ct_parse_err("hemo 1\nsheet \"S\"\nwidth a 20\n")
+    ct_expect_line(ds10, "E_INVALID_COL", 3)
+
+    let ds11 = ct_parse_err("hemo 1\nsheet \"S\"\nwidth A 99999\n")
+    ct_expect_line(ds11, "E_SYNTAX", 3)
+
+    let ds12 = ct_parse_err("hemo 1\nsheet \"S\"\nheight 0 20\n")
+    ct_expect_line(ds12, "E_INVALID_ROW", 3)
+}
+
+test "codec: sheet declaration is required and unique" {
+    let ds = ct_parse_err("hemo 1\nA1: number 1\n")
+    ct_expect_line(ds, "E_SYNTAX", 1)
+
+    let ds2 = ct_parse_err("hemo 1\nsheet \"A\"\nsheet \"B\"\n")
+    ct_expect_line(ds2, "E_SYNTAX", 3)
+}
+
+// ---------------------------------------------------------------------------
+// CSV interchange
+// ---------------------------------------------------------------------------
+
+test "codec: CSV import handles quoted commas, embedded quotes and multiline fields" {
+    let src = "name,desc\r\n\"a,b\",\"say \"\"hi\"\"\"\r\n\"line1\nline2\",x\r\n"
+    let wb = match import_csv(src) {
+        .Ok(w) => w
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    ct_expect_input(wb, "A1", model.CellInput.Text("name"))
+    ct_expect_input(wb, "B1", model.CellInput.Text("desc"))
+    ct_expect_input(wb, "A2", model.CellInput.Text("a,b"))
+    ct_expect_input(wb, "B2", model.CellInput.Text("say \"hi\""))
+    ct_expect_input(wb, "A3", model.CellInput.Text("line1\nline2"))
+    ct_expect_input(wb, "B3", model.CellInput.Text("x"))
+}
+
+test "codec: CSV import infers numbers and booleans, leaves formulas as text" {
+    let src = "42,-3.5,false,true,hello,=SUM(A1:A2)\n,,7\n"
+    let wb = match import_csv(src) {
+        .Ok(w) => w
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    ct_expect_input(wb, "A1", model.CellInput.Number(42.0))
+    ct_expect_input(wb, "B1", model.CellInput.Number(-3.5))
+    ct_expect_input(wb, "C1", model.CellInput.Bool(false))
+    ct_expect_input(wb, "D1", model.CellInput.Bool(true))
+    ct_expect_input(wb, "E1", model.CellInput.Text("hello"))
+    ct_expect_input(wb, "F1", model.CellInput.Text("=SUM(A1:A2)"))
+    assert ct_input(wb, "A2") == model.CellInput.Empty
+    assert ct_input(wb, "B2") == model.CellInput.Empty
+    ct_expect_input(wb, "C2", model.CellInput.Number(7.0))
+}
+
+test "codec: CSV malformed input returns diagnostics" {
+    match import_csv("\"unterminated,field") {
+        .Ok(_) => assert false
+        .Err(d) => {
+            assert d.code == "E_SYNTAX"
+            assert d.line == .Some(1)
+        }
+    }
+    match import_csv("a,\"b\"x\n") {
+        .Ok(_) => assert false
+        .Err(d) => assert d.code == "E_SYNTAX"
+    }
+    match import_csv("a,\"b\"\"c\n") {
+        .Ok(_) => assert false
+        .Err(d) => assert d.code == "E_SYNTAX"
+    }
+}
+
+test "codec: CSV export quotes commas, quotes and newlines (RFC-4180)" {
+    let wb = model.Workbook.new()
+    let vals: Map<model.CellAddr, model.Value> = Map.new()
+    vals.insert(ct_addr("A1"), model.Value.Text("a,b"))
+    vals.insert(ct_addr("B1"), model.Value.Text("say \"hi\""))
+    vals.insert(ct_addr("A2"), model.Value.Number(42.0))
+    vals.insert(ct_addr("B2"), model.Value.Text("line1\nline2"))
+    let out = export_csv(wb.sheets[0], vals)
+    let expected = "\"a,b\",\"say \"\"hi\"\"\"\r\n42,\"line1\nline2\"\r\n"
+    assert out == expected
+    let back = match import_csv(out) {
+        .Ok(w) => w
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    ct_expect_input(back, "A1", model.CellInput.Text("a,b"))
+    ct_expect_input(back, "B1", model.CellInput.Text("say \"hi\""))
+    ct_expect_input(back, "A2", model.CellInput.Number(42.0))
+    ct_expect_input(back, "B2", model.CellInput.Text("line1\nline2"))
+}
+
+test "codec: CSV export uses sheet extent and exports errors as values" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].inputs.insert(ct_addr("A1"), model.CellInput.Text("x"))
+    wb.sheets[0].inputs.insert(ct_addr("C2"), model.CellInput.Number(1.0))
+    let vals: Map<model.CellAddr, model.Value> = Map.new()
+    vals.insert(ct_addr("A1"), model.Value.Text("x"))
+    vals.insert(ct_addr("C2"), model.Value.Error(model.ErrorCode.Div0))
+    let out = export_csv(wb.sheets[0], vals)
+    assert out == "x,,\r\n,,#DIV/0!\r\n"
+}
+
+// ---------------------------------------------------------------------------
+// TSV clipboard
+// ---------------------------------------------------------------------------
+
+test "codec: TSV parse handles tabs, quotes and multiline fields" {
+    let src = "\"a\tb\"\tc\n\"say \"\"hi\"\"\"\t\"line1\nline2\""
+    let grid = parse_tsv(src)
+    assert grid.len() == 2
+    assert grid[0].len() == 2
+    assert grid[0][0] == "a\tb"
+    assert grid[0][1] == "c"
+    assert grid[1].len() == 2
+    assert grid[1][0] == "say \"hi\""
+    assert grid[1][1] == "line1\nline2"
+}
+
+test "codec: TSV format and round trip" {
+    let grid: Vec<Vec<str>> = []
+    let row0: Vec<str> = []
+    row0.push("a\tb")
+    row0.push("c")
+    let row1: Vec<str> = []
+    row1.push("say \"hi\"")
+    row1.push("line1\nline2")
+    grid.push(row0)
+    grid.push(row1)
+    let text = format_tsv(grid)
+    let expected = "\"a\tb\"\tc\n\"say \"\"hi\"\"\"\t\"line1\nline2\""
+    assert text == expected
+    let back = parse_tsv(text)
+    assert back == grid
+}
+
+test "codec: TSV simple grid round trip has no unnecessary quoting" {
+    let grid: Vec<Vec<str>> = []
+    let row0: Vec<str> = []
+    row0.push("a")
+    row0.push("b")
+    let row1: Vec<str> = []
+    row1.push("c")
+    row1.push("d")
+    grid.push(row0)
+    grid.push(row1)
+    assert format_tsv(grid) == "a\tb\nc\td"
+    assert parse_tsv("a\tb\nc\td") == grid
+}
