@@ -165,3 +165,80 @@ Each agent MUST append an entry here before ending its session.
   - Digit-containing identifiers are recognized as function identifiers only when they contain no `$`/`.` and the next non-whitespace byte is `(`; otherwise cell-reference parsing is unchanged (`=A1+1`, `=SUM(A1:B2)` still work).
   - `parse_number_literal` now rejects all non-finite `f64` values, which also causes CSV import to keep `NaN`/`Infinity`/`inf` fields as `Text`.
   - No contract questions blocking Phase 2 remain from this task; docs/CONTRACTS.md was updated in place per explicit user authorization.
+
+## [P2B] - Effect Boundary, Atomic File I/O & In-Memory Mocks
+- **Date / Agent:** 2026-12-22 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P2B - `src/effects/`
+- **Files Created / Modified:**
+  - `src/effects/types.blood` (`FileRevision`, `LoadedText`, diagnostic code constants, `content_revision`, `effect_diagnostic`, `revision_conflict`)
+  - `src/effects/fs.blood` (`FileSystem` service, `RealFileSystem` layer, `load_text`/`read_text`/`stat_revision`/`exists`/`write_atomic`/`write_force`/`write_if_unchanged`/`has_external_change`)
+  - `src/effects/clock.blood` (`Clock` service, `RealClock` layer, `epoch_ms`/`monotonic_ms`)
+  - `src/effects/stdio.blood` (`Stdio` service, `RealStdio` layer, stdout/stderr/stdin/exit-code helpers)
+  - `src/effects/mock.blood` (`MockFs` + `MockFsControl`, `MockClock` + `MockClockControl`, `MockStdio` + `MockStdioControl` and control helpers)
+  - `tests/effects_test.blood` (12 tests)
+  - `HANDOFF_LOG.md`
+- **Tests Run:**
+  - Scoped: `blood check src/effects tests/effects_test.blood` -> `ok: check`
+  - Scoped: `blood lint src/effects tests/effects_test.blood` -> `ok: 0 lint findings`
+  - Scoped: `blood test tests/effects_test.blood` -> `listed=0 picked=12 executed=11 passed=12 failed=0 skipped=0 refused=0 cached=1` (12/12 passed)
+  - Package-wide at handoff: `blood check` -> `ok: check`; `blood lint` -> rc 0 (only two existing advice findings in `tests/engine_test.blood`, none in `src/effects/` or `tests/effects_test.blood`); `blood test` -> `listed=0 picked=120 executed=11 passed=120 failed=0 skipped=0 refused=0 cached=109`; `blood build` -> `ok: built cli.main -> cli`.
+  - Real-FS smoke tests passed under WSL Ubuntu using `std.test.TempDir` with deferred cleanup (atomic write, revision match, external-change conflict, forced overwrite, no temp leftovers).
+- **Public API for P3B CLI / UI:**
+  - Services default to real layers: `effects.FileSystem = effects.RealFileSystem`, `effects.Clock = effects.RealClock`, `effects.Stdio = effects.RealStdio`. A root `main` using them must declare `needs { effects.FileSystem, effects.Clock, effects.Stdio }`; tests should explicitly `provide { effects.MockFs, effects.MockClock, effects.MockStdio }`. Real-FS tests used `provide { std.sys.Host, effects.RealFileSystem }`.
+  - `FileRevision { content_hash: u64, size: u64, mtime_ns: i64 }`, `matches(a,b) -> bool` compares all three; `LoadedText { content: str, revision: FileRevision }`.
+  - Free functions (all `needs { FileSystem }` except pure types): `load_text(path) -> Result<LoadedText, Diagnostic>`, `read_text(path)`, `stat_revision(path)`, `exists(path)`, `write_atomic(path, content) -> Result<FileRevision, Diagnostic>`, `write_force(path, content) -> Result<FileRevision, Diagnostic>`, `write_if_unchanged(path, content, expected_rev) -> Result<FileRevision, Diagnostic>`, `has_external_change(path, expected_rev) -> Result<bool, Diagnostic>`.
+  - `FileSystem` service ops: `read_text`, `write_atomic`, `stat_revision`, `exists` (all return `Result<..., model.Diagnostic>`).
+  - Conflict diagnostic: code `E_REVISION_CONFLICT` (map to CLI exit 3), `file: .Some(path)`; other codes `E_FILE_NOT_FOUND`, `E_IO`, `E_UTF8`. Missing/removed file on `write_if_unchanged` is reported as `E_REVISION_CONFLICT`; `has_external_change` returns `Ok(true)` when missing. CLI exit-code mapping suggestion: any diagnostics from these effects map to exit 3.
+  - Atomic real write: exclusive sibling temp via `std.sys.Fs.open(..., CreateNew)` using `temp_seed`, `write_all`, `sync(Stable)`, `close_quiet` before rename, `rename(tmp, path)`, cleanup on failure; returns `stat_revision` of the target.
+  - `Clock` ops `epoch_ms() -> u64`, `monotonic_ms() -> u64`; helpers `effects.epoch_ms()`, `effects.monotonic_ms()`. `Stdio` ops `write_stdout(text)`, `write_stderr(text)`, `read_stdin()`, `report_exit_code(code) -> u8` (helpers same names); `read_stdin` drains input.
+  - `MockFsControl` helpers via top-level functions: `MockFs.seed(path, content)`, `MockFs.external_write(path, content)`, `MockFs.external_remove(path)`, `MockFs.fail_reads(on)`, `MockFs.fail_writes(on)`, `MockFs.fail_after_temp(on)`, `MockFs.fail_rename(on)`, `MockFs.reset()`, `MockFs.file_count()`, `MockFs.has_file(path)`, `MockFs.temp_count()`, `MockFs.atomic_write_count()`. `MockClock` helpers: `set(epoch_ms, monotonic_ms)`, `advance(delta_ms)`, `read_epoch_ms()`, `read_monotonic_ms()`, `reset()`. `MockStdio` helpers: `feed_stdin(text)`, `reset()`, `clear_stdout()`, `clear_stderr()`, `stdout_text()`, `stderr_text()`, `stdin_left()`, `exit_code() -> Option<u8>`.
+- **Assumptions / Contract Questions:**
+  - `FileRevision.matches` compares content hash + size + mtime (touch/metadata change also counts as an external change; safe/strict).
+  - `write_if_unchanged` uses a check-then-atomic-write sequence (no OS file lock cross-process race guarantee beyond the revision check); sufficient for single-process CLI transactions and requested behavior.
+  - Transient test/cache contention was observed while concurrent P2A worker edited `tests/engine_test.blood`; retried and final repo-wide check/lint/test/build passed.
+  - No contract guide edits were needed; TODO(P3B): map effect diagnostics (`E_REVISION_CONFLICT`, `E_IO`, `E_FILE_NOT_FOUND`, `E_UTF8`) to CLI exit status 3 as documented in `docs/CONTRACTS.md` Section 4.
+
+## [P2A] - Core Calculation Engine, Transactions & Undo/Redo
+- **Date / Agent:** 2026-12-22 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P2A - `src/engine/`
+- **Files Created / Modified:**
+  - `src/engine/engine.blood` (pure engine state, transactions over all four `PrimitiveMutation` kinds, undo/redo stacks, incremental/full recalculation, `format_value`, copy/paste with reference translation, `inspect`/`explain`)
+  - `tests/engine_test.blood` (16 tests)
+  - `HANDOFF_LOG.md`
+- **Tests Run:**
+  - Scoped: `blood check src/engine/engine.blood tests/engine_test.blood` -> `ok: check`
+  - Scoped: `blood lint src/engine/engine.blood tests/engine_test.blood` -> `ok: 0 lint findings`
+  - Scoped: `blood test tests/engine_test.blood` -> 16 passed, 0 failed, 0 skipped
+  - Package-wide at handoff: `blood check` -> `ok: check`; `blood lint` -> `ok: 0 lint findings`; `blood test` -> `ok picked=121 passed=121 failed=0 skipped=0 refused=0`; `blood build` -> `ok: built cli.main -> cli`
+- **Public API for P3A/P3B (`namespace engine`):**
+  - Constants: `MAX_EXPLAIN_STEPS = 256`, `MAX_EXPLAIN_DEPTH = 32`, `CURRENCY_DECIMALS = 2`, `PERCENT_DECIMALS = 2`.
+  - Data: `Engine { workbook, values: Map<CellAddr, Value>, asts: Map<CellAddr, Expr>, graph: deps.DepGraph, undo_stack: Vec<UndoEntry>, redo_stack: Vec<UndoEntry> }`, `UndoEntry { before, after }`, `TransactionResult { committed: bool, mutations_applied: u64, diagnostics: Vec<Diagnostic> }`, `FormatOp = General | Number(u8) | Currency | Percent | Bold | Align(Alignment) | Fill(str)`, `InspectResult`, `ExplainResult`, `ExplainStep`, `Clipboard`, `ClipCell`.
+  - Construction/recalc: `Engine.new(move wb) -> Engine`, `Engine.empty() -> Engine`, `Engine.from_workbook(move wb) -> (Engine, Vec<Diagnostic>)`, `Engine.recalc_all(mut e) -> Vec<Diagnostic>` (also free `recalc_all`).
+  - Atomic edits (one undo entry each; invalid formulas reject with no mutation): `Engine.commit(mut e, move mutations: Vec<PrimitiveMutation>) -> TransactionResult`, `set_input(mut e, addr, input)`, `clear_range(mut e, range)`, `set_range_style(mut e, range, style)`, `set_cell_style(mut e, addr, style)`, `apply_format(mut e, range, FormatOp)`, `set_col_width(mut e, col, Option<u16>)`, `set_row_height(mut e, row, Option<u16>)`; free aliases for all except `set_cell_style`/`apply_format`/`set_range_style` etc. are provided too (see bottom of `src/engine/engine.blood`).
+  - Undo/redo: `Engine.undo(mut e) -> bool`, `Engine.redo(mut e) -> bool`, `Engine.can_undo(e)`, `Engine.can_redo(e)` (free aliases).
+  - Copy/paste: `Engine.copy_range(e, range) -> Clipboard`, `Engine.paste_clipboard(mut e, clip, target)` and `Engine.paste(mut e, clip, target)`, `paste` free alias. Top-left target anchoring, `formula.translate_formula` deltas, `$` fixed, out-of-bounds -> `#REF!`, rectangular paste clears blank source offsets.
+  - Display/query: `format_value(value, style) -> str`; `Engine.inspect(e, addr) -> InspectResult`; `Engine.explain(e, addr) -> ExplainResult`; helpers `cell_input`, `cell_value`, `cell_display`, `resolved_style`, `raw_style_id`.
+- **Assumptions / Contract Questions:**
+  - Recalculation assigns `#CIRC!` to every circular cell before evaluating `eval_order`, so downstream dependents read `#CIRC!`. `recalc_all`/incremental return `E_CIRCULAR_REF` diagnostics per circular cell (`cell` set). Loaded formulas that fail parsing produce their parser diagnostic (with `cell` set) and evaluate to `#VALUE!`.
+  - `Workbook.style_table` is never re-sorted or rebuilt: edits only call `intern_style` (append/dedupe). `SetCellStyle { style: 0 }` removes the entry from `sheet.styles`, keeping sparse sheets; undo restores the prior `StyleId`.
+  - `format_value` canonical display choices: General = `push_f64_shortest_compact` (integral `0` for zero), Number(d) = fixed d decimals (clamped at 18 for f64 then zero-padded for d > 18), Currency = `-$12.50` / `$12.50` with 2 decimals (no thousands separators), Percent = value*100 with 2 decimals + `%`. Non-numeric values ignore number format (`TRUE`/`FALSE`, error codes, text, empty).
+  - Paste copies cell inputs (values/text/formulas) only; destination cell styles are not copied. Pasting outside grid bounds rejects atomically with diagnostic `E_PASTE_BOUNDS` at target.
+  - `explain` error origin traces first upstream precedent with the same error code (bounded depth); circular origins may resolve to a member of the cycle. Trace depth capped at 32, steps at 256, with `truncated: true`.
+  - No contract guide edits needed; no host effects in `src/engine/`.
+
+
+## [P2-Review] - Phase 2 Review Fixes (`src/effects/`, `src/engine/`)
+- **Date / Agent:** 2026-12-23 / Review Agent
+- **Files Created / Modified:**
+  - `src/effects/clock.blood` (fixed `RealClock.epoch_ms` and `RealClock.monotonic_ms` divisor from `1000` to `1000000` for nanoseconds -> milliseconds)
+  - `src/effects/fs.blood` (promoted `load_text` to a `FileSystem` service op so `RealFileSystem` reads+stats once; `real_write_atomic` stats without re-reading)
+  - `src/effects/mock.blood` (implemented `FileSystem.load_text` on `MockFs` under a single mutex lock)
+  - `src/engine/engine.blood` (aligned `capture_before` for `SetCellInput` and `SetCellStyle` to use `sheet_index(e, sheet)`)
+  - `tests/effects_test.blood` (added `RealClock` millisecond-range smoke test)
+  - `HANDOFF_LOG.md`
+- **Tests Run:**
+  - `blood check` -> `ok: check`
+  - `blood lint` -> `ok: 0 lint findings`
+  - `blood test` -> `122 passed, 0 failed, 0 skipped`
+  - `blood build` -> `ok: built cli.main -> cli`
+- **Assumptions / Contract Questions:** None. Phase 2 is ready to commit and kick off Phase 3 (P3A + P3B).

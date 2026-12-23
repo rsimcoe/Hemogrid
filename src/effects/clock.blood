@@ -1,0 +1,33 @@
+namespace effects
+
+// Clock effect: deterministic wall timestamp and monotonic counter (logs/metadata only).
+
+pub service Clock default RealClock {
+    /// Wall-clock milliseconds since the Unix epoch (clamped at 0 for pre-epoch clocks).
+    fn epoch_ms() -> u64
+    /// Monotonic milliseconds from an arbitrary fixed point.
+    fn monotonic_ms() -> u64
+}
+
+pub layer RealClock: Clock needs { std.sys.Clock } {
+    fn epoch_ms() -> u64 {
+        let ns: i64 = std.sys.Clock.wall().ns
+        if ns <= 0 {
+            0
+        } else {
+            ns.to_u64() / 1000000
+        }
+    }
+
+    fn monotonic_ms() -> u64 {
+        std.sys.Clock.now() / 1000000
+    }
+}
+
+pub fn epoch_ms() -> u64 needs { Clock } {
+    Clock.epoch_ms()
+}
+
+pub fn monotonic_ms() -> u64 needs { Clock } {
+    Clock.monotonic_ms()
+}

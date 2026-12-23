@@ -1,0 +1,238 @@
+namespace effects
+
+// FileSystem effect interface, real atomic provider, and revision-checked helpers.
+
+/// File access service. All operations report failures as structured diagnostics.
+pub service FileSystem default RealFileSystem {
+    /// Read a UTF-8 file at `path`.
+    fn read_text(path: str) -> Result<str, model.Diagnostic>
+    /// Read a UTF-8 file at `path` together with its revision token in one read+stat.
+    fn load_text(path: str) -> Result<LoadedText, model.Diagnostic>
+    /// Atomically replace `path` with UTF-8 `content` and return its new revision.
+    fn write_atomic(path: str, content: str) -> Result<FileRevision, model.Diagnostic>
+    /// Current revision token (hash + size + mtime) for `path`.
+    fn stat_revision(path: str) -> Result<FileRevision, model.Diagnostic>
+    /// Whether anything exists at `path`.
+    fn exists(path: str) -> Result<bool, model.Diagnostic>
+}
+
+// ---------------------------------------------------------------------------
+// Real provider (host std.sys.Fs)
+// ---------------------------------------------------------------------------
+
+priv fn io_diag(action: str, kind: std.sys.IoKind, error_path: str, fallback: str) -> model.Diagnostic {
+    let path: str = if error_path.is_empty() { fallback.clone() } else { error_path.clone() }
+    let code: str = if kind == std.sys.IoKind.NotFound {
+        E_FILE_NOT_FOUND.clone()
+    } else {
+        E_IO.clone()
+    }
+    let message: str = "I/O error while $action: ${std.text.show(kind)} at $path"
+    model.Diagnostic {
+        code: code
+        message: message
+        file: .Some(path)
+        line: .None
+        cell: .None
+        span: .None
+    }
+}
+
+priv fn real_read_text(file_path: str) -> Result<str, model.Diagnostic> needs { std.sys.Fs } {
+    let r: Result<str, model.Diagnostic> = try {
+        .Ok(std.sys.Fs.read_text(file_path)?)
+    } catch {
+        std.sys.IoError { kind, path } => .Err(io_diag("reading a file", kind, path, file_path))
+        std.Malformed { .. } => .Err(effect_diagnostic(E_UTF8, "File is not valid UTF-8: $file_path", file_path))
+    }
+    r
+}
+
+priv fn real_load_text(file_path: str) -> Result<LoadedText, model.Diagnostic> needs { std.sys.Fs } {
+    let r: Result<LoadedText, model.Diagnostic> = try {
+        let content: str = std.sys.Fs.read_text(file_path)?
+        let st: std.sys.Stat = std.sys.Fs.stat(file_path)?
+        let rev: FileRevision = content_revision(content, st.modified.ns)
+        .Ok(LoadedText { content: content, revision: rev })
+    } catch {
+        std.sys.IoError { kind, path } => .Err(io_diag("loading a file", kind, path, file_path))
+        std.Malformed { .. } => .Err(effect_diagnostic(E_UTF8, "File is not valid UTF-8: $file_path", file_path))
+    }
+    r
+}
+
+priv fn real_stat_revision(file_path: str) -> Result<FileRevision, model.Diagnostic> needs { std.sys.Fs } {
+    let r: Result<FileRevision, model.Diagnostic> = try {
+        let content: str = std.sys.Fs.read_text(file_path)?
+        let st: std.sys.Stat = std.sys.Fs.stat(file_path)?
+        .Ok(content_revision(content, st.modified.ns))
+    } catch {
+        std.sys.IoError { kind, path } => .Err(io_diag("reading file metadata", kind, path, file_path))
+        std.Malformed { .. } => .Err(effect_diagnostic(E_UTF8, "File is not valid UTF-8: $file_path", file_path))
+    }
+    r
+}
+
+priv fn real_stat_written_revision(file_path: str, content: str) -> Result<FileRevision, model.Diagnostic> needs { std.sys.Fs } {
+    let r: Result<FileRevision, model.Diagnostic> = try {
+        let st: std.sys.Stat = std.sys.Fs.stat(file_path)?
+        .Ok(content_revision(content, st.modified.ns))
+    } catch {
+        std.sys.IoError { kind, path } => .Err(io_diag("reading file metadata", kind, path, file_path))
+    }
+    r
+}
+
+priv fn real_exists(file_path: str) -> Result<bool, model.Diagnostic> needs { std.sys.Fs } {
+    let r: Result<bool, model.Diagnostic> = try {
+        .Ok(std.sys.Fs.exists(file_path)?)
+    } catch {
+        std.sys.IoError { kind, path } => .Err(io_diag("checking file existence", kind, path, file_path))
+    }
+    r
+}
+
+priv fn remove_quiet(file_path: str) -> bool needs { std.sys.Fs } {
+    let removed: bool = try {
+        std.sys.Fs.remove(file_path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    removed
+}
+
+priv fn temp_sibling_path(file_path: str) -> str needs { std.sys.Fs } {
+    let seed: (i32, u64) = std.sys.Fs.temp_seed(file_path)
+    "${file_path}.hemo_tmp.${seed.0}.${seed.1}"
+}
+
+priv fn write_temp_file(tmp_path: str, bytes: [u8]) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(tmp_path, std.sys.OpenHow.CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+    std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+}
+
+priv fn real_write_atomic(file_path: str, content: str) -> Result<FileRevision, model.Diagnostic> needs { std.sys.Fs } {
+    let tmp_path: str = temp_sibling_path(file_path)
+    let bytes: Vec<u8> = std.bytes.of_str(content)
+    let wrote: Result<(), model.Diagnostic> = try {
+        write_temp_file(tmp_path, bytes)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, path } => .Err(io_diag("writing a temporary file", kind, path, file_path))
+    }
+    match wrote {
+        .Err(d) => {
+            let _removed = remove_quiet(tmp_path)
+            .Err(d)
+        }
+        .Ok(_) => {
+            let renamed: Result<(), model.Diagnostic> = try {
+                std.sys.Fs.rename(tmp_path, file_path)?
+                .Ok(())
+            } catch {
+                std.sys.IoError { kind, path } => .Err(io_diag("replacing a file", kind, path, file_path))
+            }
+            match renamed {
+                .Err(d) => {
+                    let _removed = remove_quiet(tmp_path)
+                    .Err(d)
+                }
+                .Ok(_) => real_stat_written_revision(file_path, content)
+            }
+        }
+    }
+}
+
+/// Real host-backed FileSystem provider.
+/// Atomic writes create an exclusive temp file in the same directory, flush it,
+/// close it before rename, and atomically rename/replace the target.
+pub layer RealFileSystem: FileSystem needs { std.sys.Fs } {
+    fn read_text(path: str) -> Result<str, model.Diagnostic> {
+        real_read_text(path)
+    }
+
+    fn load_text(path: str) -> Result<LoadedText, model.Diagnostic> {
+        real_load_text(path)
+    }
+
+    fn write_atomic(path: str, content: str) -> Result<FileRevision, model.Diagnostic> {
+        real_write_atomic(path, content)
+    }
+
+    fn stat_revision(path: str) -> Result<FileRevision, model.Diagnostic> {
+        real_stat_revision(path)
+    }
+
+    fn exists(path: str) -> Result<bool, model.Diagnostic> {
+        real_exists(path)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public helpers used by the engine, UI state and CLI
+// ---------------------------------------------------------------------------
+
+/// Read UTF-8 text from `path`.
+pub fn read_text(path: str) -> Result<str, model.Diagnostic> needs { FileSystem } {
+    FileSystem.read_text(path)
+}
+
+/// Current revision token for `path`.
+pub fn stat_revision(path: str) -> Result<FileRevision, model.Diagnostic> needs { FileSystem } {
+    FileSystem.stat_revision(path)
+}
+
+/// Whether anything exists at `path`.
+pub fn exists(path: str) -> Result<bool, model.Diagnostic> needs { FileSystem } {
+    FileSystem.exists(path)
+}
+
+/// Read UTF-8 text together with the revision token it was loaded at.
+pub fn load_text(path: str) -> Result<LoadedText, model.Diagnostic> needs { FileSystem } {
+    FileSystem.load_text(path)
+}
+
+/// Atomically replace `path` with `content` and return the new revision.
+pub fn write_atomic(path: str, content: str) -> Result<FileRevision, model.Diagnostic> needs { FileSystem } {
+    FileSystem.write_atomic(path, content)
+}
+
+/// Unconditionally (but atomically) write `content` to `path`.
+pub fn write_force(path: str, content: str) -> Result<FileRevision, model.Diagnostic> needs { FileSystem } {
+    FileSystem.write_atomic(path, content)
+}
+
+/// Atomically write `content` to `path` only if the on-disk revision still matches `expected_rev`.
+/// Fails with code `E_REVISION_CONFLICT` when the file changed or disappeared externally.
+pub fn write_if_unchanged(path: str, content: str, expected_rev: FileRevision) -> Result<FileRevision, model.Diagnostic> needs { FileSystem } {
+    let current: FileRevision = match FileSystem.stat_revision(path) {
+        .Ok(r) => r
+        .Err(d) => {
+            if d.code == E_FILE_NOT_FOUND {
+                return .Err(revision_conflict(path, "Cannot save: file was removed externally"))
+            }
+            return .Err(d)
+        }
+    }
+    if !current.matches(expected_rev) {
+        return .Err(revision_conflict(path, "Cannot save: file changed on disk since it was loaded; reload or force"))
+    }
+    FileSystem.write_atomic(path, content)
+}
+
+/// Report whether `path` differs from `expected_rev` (including external removal).
+pub fn has_external_change(path: str, expected_rev: FileRevision) -> Result<bool, model.Diagnostic> needs { FileSystem } {
+    match FileSystem.stat_revision(path) {
+        .Ok(current) => .Ok(!current.matches(expected_rev))
+        .Err(d) => {
+            if d.code == E_FILE_NOT_FOUND {
+                .Ok(true)
+            } else {
+                .Err(d)
+            }
+        }
+    }
+}

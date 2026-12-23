@@ -1,0 +1,1192 @@
+namespace engine
+
+// Pure calculation engine, atomic transactions, undo/redo, display formatting
+// and inspection queries (Task P2A). No host effects, I/O, clock or stdio.
+
+pub const MAX_EXPLAIN_STEPS: u64 = 256
+pub const MAX_EXPLAIN_DEPTH: u64 = 32
+pub const CURRENCY_DECIMALS: u8 = 2
+pub const PERCENT_DECIMALS: u8 = 2
+
+pub struct UndoEntry {
+    pub before: Vec<model.PrimitiveMutation>
+    pub after: Vec<model.PrimitiveMutation>
+}
+
+pub struct Engine {
+    pub workbook: model.Workbook
+    pub values: Map<model.CellAddr, model.Value>
+    pub asts: Map<model.CellAddr, model.Expr>
+    pub graph: deps.DepGraph
+    pub undo_stack: Vec<UndoEntry>
+    pub redo_stack: Vec<UndoEntry>
+}
+
+pub struct TransactionResult {
+    pub committed: bool
+    pub mutations_applied: u64
+    pub diagnostics: Vec<model.Diagnostic>
+}
+
+pub enum FormatOp {
+    General
+    Number(u8)
+    Currency
+    Percent
+    Bold
+    Align(model.Alignment)
+    Fill(str)
+}
+
+pub struct ClipCell {
+    pub offset_col: model.Col
+    pub offset_row: model.Row
+    pub input: model.CellInput
+}
+
+pub struct Clipboard {
+    pub source_start: model.CellAddr
+    pub width: u32
+    pub height: u32
+    pub cells: Vec<ClipCell>
+}
+
+pub struct InspectResult {
+    pub addr: model.CellAddr
+    pub input: model.CellInput
+    pub value: model.Value
+    pub display: str
+    pub error: Option<model.ErrorCode>
+    pub precedents: Vec<model.CellAddr>
+    pub ranges: Vec<model.Range>
+    pub dependents: Vec<model.CellAddr>
+    pub style: model.Style
+    pub style_id: model.StyleId
+}
+
+pub struct ExplainStep {
+    pub addr: model.CellAddr
+    pub depth: u64
+    pub input: model.CellInput
+    pub value: model.Value
+    pub display: str
+    pub error: Option<model.ErrorCode>
+}
+
+pub struct ExplainResult {
+    pub addr: model.CellAddr
+    pub input: model.CellInput
+    pub value: model.Value
+    pub display: str
+    pub error: Option<model.ErrorCode>
+    pub error_origin: Option<model.CellAddr>
+    pub error_origin_code: Option<model.ErrorCode>
+    pub steps: Vec<ExplainStep>
+    pub truncated: bool
+}
+
+// ---------------------------------------------------------------------------
+// Small pure helpers
+// ---------------------------------------------------------------------------
+
+priv fn zero_col() -> model.Col {
+    let z: model.Col = 0
+    z
+}
+
+priv fn zero_row() -> model.Row {
+    let z: model.Row = 0
+    z
+}
+
+priv fn zero_style() -> model.StyleId {
+    let z: model.StyleId = 0
+    z
+}
+
+priv fn col_of(v: u32) -> model.Col {
+    match model.Col.check(v) {
+        .Some(c) => c
+        .None => zero_col()
+    }
+}
+
+priv fn row_of(v: u32) -> model.Row {
+    match model.Row.check(v) {
+        .Some(r) => r
+        .None => zero_row()
+    }
+}
+
+priv fn addr_of(col: u32, row: u32) -> model.CellAddr {
+    model.CellAddr { col: col_of(col), row: row_of(row) }
+}
+
+priv fn active_index(e: Engine) -> u64 {
+    let a = e.workbook.active_sheet.to_u64()
+    if a < e.workbook.sheets.len() {
+        a
+    } else {
+        0
+    }
+}
+
+priv fn sheet_index(e: Engine, sheet: model.SheetId) -> u64 {
+    let s = sheet.to_u64()
+    if s < e.workbook.sheets.len() {
+        s
+    } else {
+        active_index(e)
+    }
+}
+
+priv fn active_key(e: Engine, addr: model.CellAddr) -> model.CellKey {
+    model.CellKey { sheet: e.workbook.active_sheet, addr: addr }
+}
+
+priv fn cmp_addr(a: model.CellAddr, b: model.CellAddr) -> std.Ordering {
+    let ar: u32 = a.row
+    let br: u32 = b.row
+    if ar < br {
+        return .Less
+    }
+    if ar > br {
+        return .Greater
+    }
+    let ac: u32 = a.col
+    let bc: u32 = b.col
+    if ac < bc {
+        return .Less
+    }
+    if ac > bc {
+        return .Greater
+    }
+    .Equal
+}
+
+priv fn cmp_cell_key(a: model.CellKey, b: model.CellKey) -> std.Ordering {
+    if a.sheet != b.sheet {
+        if a.sheet < b.sheet {
+            return .Less
+        }
+        return .Greater
+    }
+    cmp_addr(a.addr, b.addr)
+}
+
+priv fn cmp_clip_cell(a: ClipCell, b: ClipCell) -> std.Ordering {
+    cmp_addr(model.CellAddr { col: a.offset_col, row: a.offset_row }, model.CellAddr { col: b.offset_col, row: b.offset_row })
+}
+
+priv fn sorted_unique_addrs(mut xs: Vec<model.CellAddr>) -> Vec<model.CellAddr> {
+    xs.sort_by { a, b => cmp_addr(a, b) }
+    let out: Vec<model.CellAddr> = []
+    for a in xs {
+        if out.len() == 0 || out[out.len() - 1] != a {
+            out.push(a)
+        }
+    }
+    out
+}
+
+priv fn with_cell(d: model.Diagnostic, addr: model.CellAddr) -> model.Diagnostic {
+    model.Diagnostic {
+        code: d.code.clone()
+        message: d.message.clone()
+        file: d.file.clone()
+        line: d.line
+        cell: .Some(addr)
+        span: d.span
+    }
+}
+
+priv fn cell_diag(code: str, message: str, addr: model.CellAddr) -> model.Diagnostic {
+    model.Diagnostic {
+        code: code.clone()
+        message: message.clone()
+        file: .None
+        line: .None
+        cell: .Some(addr)
+        span: .None
+    }
+}
+
+priv fn error_of(v: model.Value) -> Option<model.ErrorCode> {
+    match v {
+        .Error(e) => .Some(e)
+        .Empty => .None
+        .Number(_) => .None
+        .Text(_) => .None
+        .Bool(_) => .None
+    }
+}
+
+priv fn input_value(input: model.CellInput) -> model.Value {
+    match input {
+        .Empty => model.Value.Empty
+        .Text(s) => model.Value.Text(s.clone())
+        .Number(n) => model.Value.Number(n)
+        .Bool(b) => model.Value.Bool(b)
+        .Formula(_) => model.Value.Error(model.ErrorCode.Value)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Construction and cached reads
+// ---------------------------------------------------------------------------
+
+pub fn Engine.empty() -> Engine {
+    Engine.new(model.Workbook.new())
+}
+
+pub fn Engine.new(move wb: model.Workbook) -> Engine {
+    let loaded = Engine.from_workbook(move wb)
+    let e = loaded.0
+    e
+}
+
+pub fn Engine.from_workbook(move wb: model.Workbook) -> (Engine, Vec<model.Diagnostic>) {
+    let e = Engine {
+        workbook: wb
+        values: Map.new()
+        asts: Map.new()
+        graph: deps.DepGraph.new()
+        undo_stack: []
+        redo_stack: []
+    }
+    let diags = recalc_all(mut e)
+    (e, diags)
+}
+
+pub fn cell_input(e: Engine, addr: model.CellAddr) -> model.CellInput {
+    let idx = active_index(e)
+    match e.workbook.sheets[idx].inputs.get_cloned(addr) {
+        .Some(v) => v
+        .None => model.CellInput.Empty
+    }
+}
+
+pub fn cell_value(e: Engine, addr: model.CellAddr) -> model.Value {
+    match e.values.get_cloned(addr) {
+        .Some(v) => v
+        .None => input_value(cell_input(e, addr))
+    }
+}
+
+pub fn raw_style_id(e: Engine, addr: model.CellAddr) -> model.StyleId {
+    let idx = active_index(e)
+    match e.workbook.sheets[idx].styles.lookup(addr) {
+        .Some(sid) => sid
+        .None => zero_style()
+    }
+}
+
+pub fn resolved_style(e: Engine, addr: model.CellAddr) -> model.Style {
+    let sid = raw_style_id(e, addr)
+    let si = sid.to_u64()
+    if si < e.workbook.style_table.len() {
+        match e.workbook.style_table.get_cloned(si) {
+            .Some(st) => st
+            .None => model.Style.default()
+        }
+    } else {
+        model.Style.default()
+    }
+}
+
+pub fn cell_display(e: Engine, addr: model.CellAddr) -> str {
+    format_value(cell_value(e, addr), resolved_style(e, addr))
+}
+
+// ---------------------------------------------------------------------------
+// Display formatting (single shared implementation)
+// ---------------------------------------------------------------------------
+
+priv fn push_fixed_decimals(mut out: str, n: f64, decimals: u8) {
+    if decimals <= 18 {
+        std.text.push_f64(mut out, n, decimals)
+    } else {
+        std.text.push_f64(mut out, n, 18)
+        let extra: u8 = decimals - 18
+        let i: u8 = 0
+        while i < extra {
+            std.text.push(mut out, "0")
+            i += 1
+        }
+    }
+}
+
+priv fn format_general_number(n: f64) -> str {
+    if n == 0.0 {
+        return "0"
+    }
+    let out: str = ""
+    std.text.push_f64_shortest_compact(mut out, n)
+    out
+}
+
+pub fn format_value(value: model.Value, style: model.Style) -> str {
+    match value {
+        .Empty => ""
+        .Text(s) => s.clone()
+        .Bool(b) => if b { "TRUE" } else { "FALSE" }
+        .Error(e) => e.as_str()
+        .Number(n) => {
+            if !std.f64.is_finite(n) {
+                return "#NUM!"
+            }
+            match style.num_fmt {
+                .General => format_general_number(n)
+                .Number(decimals) => {
+                    let v = if n == 0.0 { 0.0 } else { n }
+                    let out: str = ""
+                    push_fixed_decimals(mut out, v, decimals)
+                    out
+                }
+                .Currency => {
+                    let absn = std.f64.abs(n)
+                    let num: str = ""
+                    push_fixed_decimals(mut num, absn, CURRENCY_DECIMALS)
+                    let out: str = ""
+                    if n < 0.0 {
+                        std.text.push(mut out, "-")
+                    }
+                    std.text.push(mut out, "$")
+                    std.text.push(mut out, num)
+                    out
+                }
+                .Percent => {
+                    let pct = n * 100.0
+                    if !std.f64.is_finite(pct) {
+                        return "#NUM!"
+                    }
+                    let v = if pct == 0.0 { 0.0 } else { pct }
+                    let out: str = ""
+                    push_fixed_decimals(mut out, v, PERCENT_DECIMALS)
+                    std.text.push(mut out, "%")
+                    out
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Evaluation helpers
+// ---------------------------------------------------------------------------
+
+priv fn eval_formula(e: Engine, addr: model.CellAddr, ast: model.Expr) -> model.Value {
+    let refs = formula.extract_refs(ast)
+    let direct = refs.0
+    let ranges = refs.1
+    let needed: Set<model.CellAddr> = Set.new()
+    for a in direct {
+        needed.insert(a)
+    }
+    if ranges.len() > 0 {
+        let idx = active_index(e)
+        for r in ranges {
+            for a in e.workbook.sheets[idx].inputs.keys_view() {
+                if model.Range.contains(r, a) {
+                    needed.insert(a)
+                }
+            }
+            for a in e.values.keys_view() {
+                if model.Range.contains(r, a) {
+                    needed.insert(a)
+                }
+            }
+        }
+    }
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    for a in needed.items() {
+        cells.insert(a, cell_value(e, a))
+    }
+    let ctx = eval.EvalContext.new(eval.MapLookup { cells: cells })
+    eval.eval_expr(ast, ctx)
+}
+
+priv fn cycle_diagnostics(mut e: Engine, eval_order: Vec<model.CellKey>, circular: Set<model.CellKey>) -> Vec<model.Diagnostic> {
+    let diags: Vec<model.Diagnostic> = []
+    let circ_keys = circular.items()
+    circ_keys.sort_by { a, b => cmp_cell_key(a, b) }
+    for key in circ_keys {
+        e.values.insert(key.addr, model.Value.Error(model.ErrorCode.Circ))
+        diags.push(cell_diag("E_CIRCULAR_REF", "Circular dependency detected", key.addr))
+    }
+    for key in eval_order {
+        match e.asts.get_cloned(key.addr) {
+            .Some(ast) => {
+                let v = eval_formula(e, key.addr, ast)
+                e.values.insert(key.addr, v)
+            }
+            .None => {
+                e.values.remove(key.addr)
+            }
+        }
+    }
+    diags
+}
+
+priv fn recalc_changed(mut e: Engine, move changed: Vec<model.CellAddr>) -> Vec<model.Diagnostic> {
+    if changed.len() == 0 {
+        let empty: Vec<model.Diagnostic> = []
+        return empty
+    }
+    let addrs = sorted_unique_addrs(mut changed)
+    let keys: Vec<model.CellKey> = []
+    for a in addrs {
+        keys.push(active_key(e, a))
+    }
+    let plan = e.graph.recalc_plan(keys)
+    cycle_diagnostics(mut e, plan.0, plan.1)
+}
+
+pub fn Engine.recalc_all(mut e: Engine) -> Vec<model.Diagnostic> {
+    e.graph.clear()
+    e.asts.clear()
+    e.values.clear()
+    let diags: Vec<model.Diagnostic> = []
+    let idx = active_index(e)
+    let input_addrs: Vec<model.CellAddr> = []
+    for a in e.workbook.sheets[idx].inputs.keys_view() {
+        input_addrs.push(a)
+    }
+    input_addrs.sort_by { a, b => cmp_addr(a, b) }
+    let formula_addrs: Vec<model.CellAddr> = []
+    for addr in input_addrs {
+        match e.workbook.sheets[idx].inputs.get_cloned(addr) {
+            .Some(input) => match input {
+                .Formula(src) => match formula.parse_formula(src) {
+                    .Ok(ast) => {
+                        let refs = formula.extract_refs(ast)
+                        e.asts.insert(addr, ast)
+                        e.graph.set_dependencies(active_key(e, addr), refs.0, refs.1)
+                        formula_addrs.push(addr)
+                    }
+                    .Err(d) => {
+                        diags.push(with_cell(d, addr))
+                        e.values.insert(addr, model.Value.Error(model.ErrorCode.Value))
+                    }
+                }
+                _ => {}
+            }
+            .None => {}
+        }
+    }
+    if formula_addrs.len() > 0 {
+        let keys: Vec<model.CellKey> = []
+        for a in formula_addrs {
+            keys.push(active_key(e, a))
+        }
+        let plan = e.graph.recalc_plan(keys)
+        let cycle_diags = cycle_diagnostics(mut e, plan.0, plan.1)
+        for d in cycle_diags {
+            diags.push(d.clone())
+        }
+    }
+    diags
+}
+
+// ---------------------------------------------------------------------------
+// Transaction primitives
+// ---------------------------------------------------------------------------
+
+priv fn capture_before(e: Engine, m: model.PrimitiveMutation) -> model.PrimitiveMutation {
+    match m {
+        .SetCellInput { sheet, addr, input: _ } => {
+            let idx = sheet_index(e, sheet)
+            let old = match e.workbook.sheets[idx].inputs.get_cloned(addr) {
+                .Some(v) => v
+                .None => model.CellInput.Empty
+            }
+            model.PrimitiveMutation.SetCellInput { sheet: sheet, addr: addr, input: old }
+        }
+        .SetCellStyle { sheet, addr, style: _ } => {
+            let idx = sheet_index(e, sheet)
+            let old = match e.workbook.sheets[idx].styles.lookup(addr) {
+                .Some(sid) => sid
+                .None => zero_style()
+            }
+            model.PrimitiveMutation.SetCellStyle { sheet: sheet, addr: addr, style: old }
+        }
+        .SetColWidth { sheet, col, width: _ } => {
+            let idx = sheet_index(e, sheet)
+            let old = e.workbook.sheets[idx].col_widths.lookup(col)
+            model.PrimitiveMutation.SetColWidth { sheet: sheet, col: col, width: old }
+        }
+        .SetRowHeight { sheet, row, height: _ } => {
+            let idx = sheet_index(e, sheet)
+            let old = e.workbook.sheets[idx].row_heights.lookup(row)
+            model.PrimitiveMutation.SetRowHeight { sheet: sheet, row: row, height: old }
+        }
+    }
+}
+
+priv fn validate_mutation(m: model.PrimitiveMutation, mut diags: Vec<model.Diagnostic>) {
+    match m {
+        .SetCellInput { sheet: _, addr, input } => {
+            match input {
+                .Formula(src) => {
+                    match formula.parse_formula(src) {
+                        .Ok(_) => {}
+                        .Err(d) => diags.push(with_cell(d, addr))
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn apply_one(mut e: Engine, m: model.PrimitiveMutation) -> Option<model.CellAddr> {
+    match m {
+        .SetCellInput { sheet, addr, input } => {
+            let idx = sheet_index(e, sheet)
+            let key = model.CellKey { sheet: sheet, addr: addr }
+            match input {
+                .Empty => {
+                    e.workbook.sheets[idx].inputs.remove(addr)
+                    e.asts.remove(addr)
+                    e.values.remove(addr)
+                    let direct: Vec<model.CellAddr> = []
+                    let ranges: Vec<model.Range> = []
+                    e.graph.set_dependencies(key, direct, ranges)
+                }
+                .Formula(src) => {
+                    e.workbook.sheets[idx].inputs.insert(addr, model.CellInput.Formula(src.clone()))
+                    e.values.remove(addr)
+                    match formula.parse_formula(src) {
+                        .Ok(ast) => {
+                            let refs = formula.extract_refs(ast)
+                            e.asts.insert(addr, ast)
+                            e.graph.set_dependencies(key, refs.0, refs.1)
+                        }
+                        .Err(_) => {
+                            e.asts.remove(addr)
+                            e.values.insert(addr, model.Value.Error(model.ErrorCode.Value))
+                            let direct: Vec<model.CellAddr> = []
+                            let ranges: Vec<model.Range> = []
+                            e.graph.set_dependencies(key, direct, ranges)
+                        }
+                    }
+                }
+                _ => {
+                    e.workbook.sheets[idx].inputs.insert(addr, input.clone())
+                    e.asts.remove(addr)
+                    e.values.remove(addr)
+                    let direct: Vec<model.CellAddr> = []
+                    let ranges: Vec<model.Range> = []
+                    e.graph.set_dependencies(key, direct, ranges)
+                }
+            }
+            .Some(addr)
+        }
+        .SetCellStyle { sheet, addr, style } => {
+            let idx = sheet_index(e, sheet)
+            if style == zero_style() {
+                e.workbook.sheets[idx].styles.remove(addr)
+            } else {
+                e.workbook.sheets[idx].styles.insert(addr, style)
+            }
+            .None
+        }
+        .SetColWidth { sheet, col, width } => {
+            let idx = sheet_index(e, sheet)
+            match width {
+                .Some(w) => e.workbook.sheets[idx].col_widths.insert(col, w)
+                .None => e.workbook.sheets[idx].col_widths.remove(col)
+            }
+            .None
+        }
+        .SetRowHeight { sheet, row, height } => {
+            let idx = sheet_index(e, sheet)
+            match height {
+                .Some(h) => e.workbook.sheets[idx].row_heights.insert(row, h)
+                .None => e.workbook.sheets[idx].row_heights.remove(row)
+            }
+            .None
+        }
+    }
+}
+
+pub fn Engine.commit(mut e: Engine, move mutations: Vec<model.PrimitiveMutation>) -> TransactionResult {
+    let diagnostics: Vec<model.Diagnostic> = []
+    let i: u64 = 0
+    while i < mutations.len() {
+        let m = mutations[i].clone()
+        validate_mutation(m, mut diagnostics)
+        i += 1
+    }
+    if diagnostics.len() > 0 {
+        return TransactionResult { committed: false, mutations_applied: 0, diagnostics: diagnostics }
+    }
+    let before: Vec<model.PrimitiveMutation> = []
+    let after: Vec<model.PrimitiveMutation> = []
+    let changed: Vec<model.CellAddr> = []
+    let j: u64 = 0
+    while j < mutations.len() {
+        let requested = mutations[j].clone()
+        let prev = capture_before(e, requested)
+        if prev != requested {
+            match apply_one(mut e, requested) {
+                .Some(addr) => changed.push(addr)
+                .None => {}
+            }
+            before.push(prev)
+            after.push(requested)
+        }
+        j += 1
+    }
+    if after.len() == 0 {
+        let empty_diags: Vec<model.Diagnostic> = []
+        return TransactionResult { committed: true, mutations_applied: 0, diagnostics: empty_diags }
+    }
+    let recalc_diags = recalc_changed(mut e, changed)
+    let entry = UndoEntry { before: before.clone(), after: after.clone() }
+    e.undo_stack.push(entry)
+    e.redo_stack.clear()
+    TransactionResult { committed: true, mutations_applied: after.len(), diagnostics: recalc_diags }
+}
+
+pub fn Engine.set_input(mut e: Engine, addr: model.CellAddr, input: model.CellInput) -> TransactionResult {
+    let mutations: Vec<model.PrimitiveMutation> = [
+        model.PrimitiveMutation.SetCellInput { sheet: e.workbook.active_sheet, addr: addr, input: input.clone() },
+    ]
+    e.commit(mutations)
+}
+
+pub fn Engine.clear_range(mut e: Engine, range: model.Range) -> TransactionResult {
+    let r = model.Range.normalize(range.start, range.end)
+    let idx = active_index(e)
+    let sheet = e.workbook.active_sheet
+    let mutations: Vec<model.PrimitiveMutation> = []
+    let addrs: Vec<model.CellAddr> = []
+    for a in e.workbook.sheets[idx].inputs.keys_view() {
+        if model.Range.contains(r, a) {
+            addrs.push(a)
+        }
+    }
+    addrs.sort_by { a, b => cmp_addr(a, b) }
+    for a in addrs {
+        mutations.push(model.PrimitiveMutation.SetCellInput { sheet: sheet, addr: a, input: model.CellInput.Empty })
+    }
+    e.commit(mutations)
+}
+
+pub fn Engine.set_range_style(mut e: Engine, range: model.Range, style: model.Style) -> TransactionResult {
+    let r = model.Range.normalize(range.start, range.end)
+    let sheet = e.workbook.active_sheet
+    let targets: Vec<model.CellAddr> = []
+    let rr_start: u32 = r.start.row
+    let rr_end: u32 = r.end.row
+    let cc_start: u32 = r.start.col
+    let cc_end: u32 = r.end.col
+    let rr: u32 = rr_start
+    while rr <= rr_end {
+        let cc: u32 = cc_start
+        while cc <= cc_end {
+            let a = addr_of(cc, rr)
+            let cur = resolved_style(e, a)
+            if cur != style {
+                targets.push(a)
+            }
+            cc += 1
+        }
+        rr += 1
+    }
+    if targets.len() == 0 {
+        let empty_diags: Vec<model.Diagnostic> = []
+        return TransactionResult { committed: true, mutations_applied: 0, diagnostics: empty_diags }
+    }
+    let sid = e.workbook.intern_style(style)
+    let mutations: Vec<model.PrimitiveMutation> = []
+    for a in targets {
+        mutations.push(model.PrimitiveMutation.SetCellStyle { sheet: sheet, addr: a, style: sid })
+    }
+    e.commit(mutations)
+}
+
+pub fn Engine.set_cell_style(mut e: Engine, addr: model.CellAddr, style: model.Style) -> TransactionResult {
+    let range = model.Range.normalize(addr, addr)
+    e.set_range_style(range, style)
+}
+
+priv fn apply_format_op(style: model.Style, op: FormatOp) -> model.Style {
+    let out = style.clone()
+    match op {
+        .General => {
+            out.num_fmt = model.NumberFormat.General
+        }
+        .Number(decimals) => {
+            out.num_fmt = model.NumberFormat.Number(decimals)
+        }
+        .Currency => {
+            out.num_fmt = model.NumberFormat.Currency
+        }
+        .Percent => {
+            out.num_fmt = model.NumberFormat.Percent
+        }
+        .Bold => {
+            out.bold = true
+        }
+        .Align(a) => {
+            out.align = a
+        }
+        .Fill(color) => {
+            out.fill = .Some(color.clone())
+        }
+    }
+    out
+}
+
+pub fn Engine.apply_format(mut e: Engine, range: model.Range, op: FormatOp) -> TransactionResult {
+    let r = model.Range.normalize(range.start, range.end)
+    let sheet = e.workbook.active_sheet
+    let targets: Vec<model.CellAddr> = []
+    let new_styles: Vec<model.Style> = []
+    let rr_start: u32 = r.start.row
+    let rr_end: u32 = r.end.row
+    let cc_start: u32 = r.start.col
+    let cc_end: u32 = r.end.col
+    let rr: u32 = rr_start
+    while rr <= rr_end {
+        let cc: u32 = cc_start
+        while cc <= cc_end {
+            let a = addr_of(cc, rr)
+            let cur = resolved_style(e, a)
+            let next = apply_format_op(cur, op)
+            if next != cur {
+                targets.push(a)
+                new_styles.push(next)
+            }
+            cc += 1
+        }
+        rr += 1
+    }
+    if targets.len() == 0 {
+        let empty_diags: Vec<model.Diagnostic> = []
+        return TransactionResult { committed: true, mutations_applied: 0, diagnostics: empty_diags }
+    }
+    let mutations: Vec<model.PrimitiveMutation> = []
+    let i: u64 = 0
+    while i < targets.len() {
+        let sid = e.workbook.intern_style(new_styles[i].clone())
+        mutations.push(model.PrimitiveMutation.SetCellStyle { sheet: sheet, addr: targets[i], style: sid })
+        i += 1
+    }
+    e.commit(mutations)
+}
+
+pub fn Engine.set_col_width(mut e: Engine, col: model.Col, width: Option<u16>) -> TransactionResult {
+    let mutations: Vec<model.PrimitiveMutation> = [
+        model.PrimitiveMutation.SetColWidth { sheet: e.workbook.active_sheet, col: col, width: width },
+    ]
+    e.commit(mutations)
+}
+
+pub fn Engine.set_row_height(mut e: Engine, row: model.Row, height: Option<u16>) -> TransactionResult {
+    let mutations: Vec<model.PrimitiveMutation> = [
+        model.PrimitiveMutation.SetRowHeight { sheet: e.workbook.active_sheet, row: row, height: height },
+    ]
+    e.commit(mutations)
+}
+
+// ---------------------------------------------------------------------------
+// Undo / redo
+// ---------------------------------------------------------------------------
+
+pub fn Engine.can_undo(e: Engine) -> bool {
+    e.undo_stack.len() > 0
+}
+
+pub fn Engine.can_redo(e: Engine) -> bool {
+    e.redo_stack.len() > 0
+}
+
+pub fn Engine.undo(mut e: Engine) -> bool {
+    if e.undo_stack.len() == 0 {
+        return false
+    }
+    let entry = e.undo_stack.pop() ?? UndoEntry { before: [], after: [] }
+    let changed: Vec<model.CellAddr> = []
+    let i = entry.before.len()
+    while i > 0 {
+        i -= 1
+        match apply_one(mut e, entry.before[i].clone()) {
+            .Some(addr) => changed.push(addr)
+            .None => {}
+        }
+    }
+    let _ = recalc_changed(mut e, changed)
+    e.redo_stack.push(entry)
+    true
+}
+
+pub fn Engine.redo(mut e: Engine) -> bool {
+    if e.redo_stack.len() == 0 {
+        return false
+    }
+    let entry = e.redo_stack.pop() ?? UndoEntry { before: [], after: [] }
+    let changed: Vec<model.CellAddr> = []
+    let i: u64 = 0
+    while i < entry.after.len() {
+        match apply_one(mut e, entry.after[i].clone()) {
+            .Some(addr) => changed.push(addr)
+            .None => {}
+        }
+        i += 1
+    }
+    let _ = recalc_changed(mut e, changed)
+    e.undo_stack.push(entry)
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Copy / paste with reference translation
+// ---------------------------------------------------------------------------
+
+pub fn Engine.copy_range(e: Engine, range: model.Range) -> Clipboard {
+    let r = model.Range.normalize(range.start, range.end)
+    let idx = active_index(e)
+    let cells: Vec<ClipCell> = []
+    for addr in e.workbook.sheets[idx].inputs.keys_view() {
+        if model.Range.contains(r, addr) {
+            match e.workbook.sheets[idx].inputs.get_cloned(addr) {
+                .Some(inp) => {
+                    if !(inp is .Empty) {
+                        let oc = col_of(addr.col - r.start.col)
+                        let orow = row_of(addr.row - r.start.row)
+                        cells.push(ClipCell { offset_col: oc, offset_row: orow, input: inp })
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    cells.sort_by { a, b => cmp_clip_cell(a, b) }
+    Clipboard {
+        source_start: r.start
+        width: r.end.col - r.start.col + 1
+        height: r.end.row - r.start.row + 1
+        cells: cells
+    }
+}
+
+pub fn Engine.paste_clipboard(mut e: Engine, clip: Clipboard, target: model.CellAddr) -> TransactionResult {
+    if clip.width == 0 || clip.height == 0 {
+        let empty_diags: Vec<model.Diagnostic> = []
+        return TransactionResult { committed: true, mutations_applied: 0, diagnostics: empty_diags }
+    }
+    let max_col: u64 = 16383
+    let max_row: u64 = 1048575
+    let target_col = target.col.to_u64()
+    let target_row = target.row.to_u64()
+    if target_col + clip.width.to_u64() - 1 > max_col || target_row + clip.height.to_u64() - 1 > max_row {
+        let diags: Vec<model.Diagnostic> = [
+            cell_diag("E_PASTE_BOUNDS", "Pasted range exceeds grid bounds", target),
+        ]
+        return TransactionResult { committed: false, mutations_applied: 0, diagnostics: diags }
+    }
+    let d_col: i32 = (target.col.to_i64() - clip.source_start.col.to_i64()).to_i32()
+    let d_row: i32 = (target.row.to_i64() - clip.source_start.row.to_i64()).to_i32()
+    let source: Map<model.CellAddr, model.CellInput> = Map.new()
+    for c in clip.cells {
+        source.insert(model.CellAddr { col: c.offset_col, row: c.offset_row }, c.input.clone())
+    }
+    let sheet = e.workbook.active_sheet
+    let mutations: Vec<model.PrimitiveMutation> = []
+    let diags: Vec<model.Diagnostic> = []
+    let dy: u32 = 0
+    while dy < clip.height {
+        let dx: u32 = 0
+        while dx < clip.width {
+            let dest = addr_of(target.col + dx, target.row + dy)
+            let off = addr_of(dx, dy)
+            let raw = match source.get_cloned(off) {
+                .Some(v) => v
+                .None => model.CellInput.Empty
+            }
+            match raw {
+                .Formula(src) => match formula.translate_formula(src, d_col, d_row) {
+                    .Ok(translated) => {
+                        mutations.push(model.PrimitiveMutation.SetCellInput {
+                            sheet: sheet
+                            addr: dest
+                            input: model.CellInput.Formula(translated)
+                        })
+                    }
+                    .Err(d) => {
+                        diags.push(with_cell(d, dest))
+                    }
+                }
+                .Empty => {
+                    mutations.push(model.PrimitiveMutation.SetCellInput { sheet: sheet, addr: dest, input: model.CellInput.Empty })
+                }
+                .Text(s) => {
+                    mutations.push(model.PrimitiveMutation.SetCellInput { sheet: sheet, addr: dest, input: model.CellInput.Text(s) })
+                }
+                .Number(n) => {
+                    mutations.push(model.PrimitiveMutation.SetCellInput { sheet: sheet, addr: dest, input: model.CellInput.Number(n) })
+                }
+                .Bool(b) => {
+                    mutations.push(model.PrimitiveMutation.SetCellInput { sheet: sheet, addr: dest, input: model.CellInput.Bool(b) })
+                }
+            }
+            dx += 1
+        }
+        dy += 1
+    }
+    if diags.len() > 0 {
+        return TransactionResult { committed: false, mutations_applied: 0, diagnostics: diags }
+    }
+    e.commit(mutations)
+}
+
+pub fn Engine.paste(mut e: Engine, clip: Clipboard, target: model.CellAddr) -> TransactionResult {
+    e.paste_clipboard(clip, target)
+}
+
+// ---------------------------------------------------------------------------
+// Inspection and explanation queries
+// ---------------------------------------------------------------------------
+
+pub fn Engine.inspect(e: Engine, addr: model.CellAddr) -> InspectResult {
+    let input = cell_input(e, addr)
+    let value = cell_value(e, addr)
+    let style = resolved_style(e, addr)
+    let style_id = raw_style_id(e, addr)
+    let display = format_value(value, style)
+    let error = error_of(value)
+    let key = active_key(e, addr)
+    let pre = e.graph.precedents(key)
+    let dep_keys = e.graph.dependents(key)
+    let dependents: Vec<model.CellAddr> = []
+    for d in dep_keys {
+        dependents.push(d.addr)
+    }
+    InspectResult {
+        addr: addr
+        input: input
+        value: value
+        display: display
+        error: error
+        precedents: pre.0
+        ranges: pre.1
+        dependents: dependents
+        style: style
+        style_id: style_id
+    }
+}
+
+priv fn preceded_cells(e: Engine, addr: model.CellAddr) -> Vec<model.CellAddr> {
+    let key = active_key(e, addr)
+    let (direct, ranges) = e.graph.precedents(key)
+    let found: Set<model.CellAddr> = Set.new()
+    for a in direct {
+        found.insert(a)
+    }
+    if ranges.len() > 0 {
+        let idx = active_index(e)
+        for r in ranges {
+            for a in e.workbook.sheets[idx].inputs.keys_view() {
+                if model.Range.contains(r, a) {
+                    found.insert(a)
+                }
+            }
+            for a in e.values.keys_view() {
+                if model.Range.contains(r, a) {
+                    found.insert(a)
+                }
+            }
+        }
+    }
+    let out = found.items()
+    out.sort_by { a, b => cmp_addr(a, b) }
+    out
+}
+
+priv fn trace_explain(
+    e: Engine,
+    addr: model.CellAddr,
+    depth: u64,
+    mut steps: Vec<ExplainStep>,
+    mut visited: Set<model.CellAddr>,
+    mut truncated: bool,
+) {
+    if steps.len() >= MAX_EXPLAIN_STEPS || depth > MAX_EXPLAIN_DEPTH {
+        truncated = true
+        return
+    }
+    if visited.contains(addr) {
+        return
+    }
+    visited.insert(addr)
+    let input = cell_input(e, addr)
+    let is_formula = input is .Formula(_)
+    let value = cell_value(e, addr)
+    let style = resolved_style(e, addr)
+    let display = format_value(value, style)
+    let error = error_of(value)
+    steps.push(ExplainStep {
+        addr: addr
+        depth: depth
+        input: input
+        value: value
+        display: display
+        error: error
+    })
+    if is_formula {
+        let preds = preceded_cells(e, addr)
+        for p in preds {
+            if visited.contains(p) {
+                continue
+            }
+            if steps.len() >= MAX_EXPLAIN_STEPS {
+                truncated = true
+                return
+            }
+            trace_explain(e, p, depth + 1, mut steps, mut visited, mut truncated)
+        }
+    }
+}
+
+priv fn find_error_origin(
+    e: Engine,
+    addr: model.CellAddr,
+    code: model.ErrorCode,
+    depth: u64,
+    mut seen: Set<model.CellAddr>,
+) -> model.CellAddr {
+    if depth > MAX_EXPLAIN_DEPTH {
+        return addr
+    }
+    if seen.contains(addr) {
+        return addr
+    }
+    seen.insert(addr)
+    let preds = preceded_cells(e, addr)
+    for p in preds {
+        match cell_value(e, p) {
+            .Error(e2) => {
+                if e2 == code {
+                    return find_error_origin(e, p, code, depth + 1, mut seen)
+                }
+            }
+            _ => {}
+        }
+    }
+    addr
+}
+
+pub fn Engine.explain(e: Engine, addr: model.CellAddr) -> ExplainResult {
+    let input = cell_input(e, addr)
+    let value = cell_value(e, addr)
+    let style = resolved_style(e, addr)
+    let display = format_value(value, style)
+    let error_opt = error_of(value)
+    let error = error_opt
+    let error_origin: Option<model.CellAddr> = .None
+    let error_origin_code: Option<model.ErrorCode> = .None
+    match error_opt {
+        .Some(code) => {
+            let seen: Set<model.CellAddr> = Set.new()
+            let origin = find_error_origin(e, addr, code, 0, mut seen)
+            error_origin = .Some(origin)
+            error_origin_code = .Some(code)
+        }
+        .None => {}
+    }
+    let steps: Vec<ExplainStep> = []
+    let visited: Set<model.CellAddr> = Set.new()
+    let truncated = false
+    trace_explain(e, addr, 0, mut steps, mut visited, mut truncated)
+    ExplainResult {
+        addr: addr
+        input: input
+        value: value
+        display: display
+        error: error
+        error_origin: error_origin
+        error_origin_code: error_origin_code
+        steps: steps
+        truncated: truncated
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Free-function wrappers for callers that prefer the module form
+// ---------------------------------------------------------------------------
+
+pub fn recalc_all(mut e: Engine) -> Vec<model.Diagnostic> {
+    e.recalc_all()
+}
+
+pub fn commit(mut e: Engine, move mutations: Vec<model.PrimitiveMutation>) -> TransactionResult {
+    e.commit(mutations)
+}
+
+pub fn set_input(mut e: Engine, addr: model.CellAddr, input: model.CellInput) -> TransactionResult {
+    e.set_input(addr, input)
+}
+
+pub fn clear_range(mut e: Engine, range: model.Range) -> TransactionResult {
+    e.clear_range(range)
+}
+
+pub fn set_range_style(mut e: Engine, range: model.Range, style: model.Style) -> TransactionResult {
+    e.set_range_style(range, style)
+}
+
+pub fn set_cell_style(mut e: Engine, addr: model.CellAddr, style: model.Style) -> TransactionResult {
+    e.set_cell_style(addr, style)
+}
+
+pub fn apply_format(mut e: Engine, range: model.Range, op: FormatOp) -> TransactionResult {
+    e.apply_format(range, op)
+}
+
+pub fn set_col_width(mut e: Engine, col: model.Col, width: Option<u16>) -> TransactionResult {
+    e.set_col_width(col, width)
+}
+
+pub fn set_row_height(mut e: Engine, row: model.Row, height: Option<u16>) -> TransactionResult {
+    e.set_row_height(row, height)
+}
+
+pub fn can_undo(e: Engine) -> bool {
+    e.can_undo()
+}
+
+pub fn can_redo(e: Engine) -> bool {
+    e.can_redo()
+}
+
+pub fn undo(mut e: Engine) -> bool {
+    e.undo()
+}
+
+pub fn redo(mut e: Engine) -> bool {
+    e.redo()
+}
+
+pub fn copy_range(e: Engine, range: model.Range) -> Clipboard {
+    e.copy_range(range)
+}
+
+pub fn paste_clipboard(mut e: Engine, clip: Clipboard, target: model.CellAddr) -> TransactionResult {
+    e.paste_clipboard(clip, target)
+}
+
+pub fn paste(mut e: Engine, clip: Clipboard, target: model.CellAddr) -> TransactionResult {
+    e.paste_clipboard(clip, target)
+}
+
+pub fn inspect(e: Engine, addr: model.CellAddr) -> InspectResult {
+    e.inspect(addr)
+}
+
+pub fn explain(e: Engine, addr: model.CellAddr) -> ExplainResult {
+    e.explain(addr)
+}

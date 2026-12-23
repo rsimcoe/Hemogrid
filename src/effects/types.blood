@@ -1,0 +1,68 @@
+namespace effects
+
+// Shared data types for the host-effect boundary (Task P2B).
+// Pure data only: no host calls live in this file.
+
+pub const E_REVISION_CONFLICT: str = "E_REVISION_CONFLICT"
+pub const E_FILE_NOT_FOUND: str = "E_FILE_NOT_FOUND"
+pub const E_IO: str = "E_IO"
+pub const E_UTF8: str = "E_UTF8"
+
+/// Revision token for a file on disk: content hash plus size and mtime metadata.
+/// Returned by load (`LoadedText.revision`) and by write operations.
+@derive(Copy, Eq)
+pub struct FileRevision {
+    pub content_hash: u64
+    pub size: u64
+    pub mtime_ns: i64
+}
+
+/// Two revisions match when content hash, size and mtime metadata all agree.
+pub fn FileRevision.matches(a: FileRevision, b: FileRevision) -> bool {
+    a.content_hash == b.content_hash && a.size == b.size && a.mtime_ns == b.mtime_ns
+}
+
+/// Result of loading a UTF-8 file together with the revision it was read at.
+pub struct LoadedText {
+    pub content: str
+    pub revision: FileRevision
+}
+
+/// Deterministic content hash used for revision tokens.
+pub fn hash_text(content: str) -> u64 {
+    let bytes: Vec<u8> = std.bytes.of_str(content)
+    std.hash.xxh64(bytes, 0)
+}
+
+/// Build a revision token from loaded content and stat mtime metadata.
+pub fn content_revision(content: str, mtime_ns: i64) -> FileRevision {
+    FileRevision {
+        content_hash: hash_text(content)
+        size: content.len()
+        mtime_ns: mtime_ns
+    }
+}
+
+/// Structured revision-conflict diagnostic (CLI maps this code to exit status 3).
+pub fn revision_conflict(path: str, message: str) -> model.Diagnostic {
+    model.Diagnostic {
+        code: E_REVISION_CONFLICT.clone()
+        message: message.clone()
+        file: .Some(path.clone())
+        line: .None
+        cell: .None
+        span: .None
+    }
+}
+
+/// Structured diagnostic for general effect failures.
+pub fn effect_diagnostic(code: str, message: str, path: str) -> model.Diagnostic {
+    model.Diagnostic {
+        code: code.clone()
+        message: message.clone()
+        file: .Some(path.clone())
+        line: .None
+        cell: .None
+        span: .None
+    }
+}

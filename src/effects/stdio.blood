@@ -1,0 +1,72 @@
+namespace effects
+
+// Stdio effect: standard streams and process exit-code reporting.
+
+pub service Stdio default RealStdio {
+    fn write_stdout(text: str) -> Result<(), model.Diagnostic>
+    fn write_stderr(text: str) -> Result<(), model.Diagnostic>
+    fn read_stdin() -> Result<str, model.Diagnostic>
+    /// Record/return the process exit status (the CLI returns it from `main`).
+    fn report_exit_code(code: u8) -> u8
+}
+
+priv fn stdio_diag(stream: str, kind: std.sys.IoKind) -> model.Diagnostic {
+    let message: str = "I/O error on $stream: ${std.text.show(kind)}"
+    effect_diagnostic(E_IO, message, stream)
+}
+
+pub layer RealStdio: Stdio needs { std.sys.Stdio } {
+    fn write_stdout(text: str) -> Result<(), model.Diagnostic> {
+        let bytes: Vec<u8> = std.bytes.of_str(text)
+        let r: Result<(), model.Diagnostic> = try {
+            std.sys.Stdio.write_out(bytes)?
+            .Ok(())
+        } catch {
+            std.sys.IoError { kind, .. } => .Err(stdio_diag("stdout", kind))
+        }
+        r
+    }
+
+    fn write_stderr(text: str) -> Result<(), model.Diagnostic> {
+        let bytes: Vec<u8> = std.bytes.of_str(text)
+        let r: Result<(), model.Diagnostic> = try {
+            std.sys.Stdio.write_err_bytes(bytes)?
+            .Ok(())
+        } catch {
+            std.sys.IoError { kind, .. } => .Err(stdio_diag("stderr", kind))
+        }
+        r
+    }
+
+    fn read_stdin() -> Result<str, model.Diagnostic> {
+        let r: Result<str, model.Diagnostic> = try {
+            let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+            while std.sys.Stdio.read_in(mut buf)? > 0 {}
+            .Ok(buf.to_str()?)
+        } catch {
+            std.sys.IoError { kind, .. } => .Err(stdio_diag("stdin", kind))
+            std.Malformed { .. } => .Err(effect_diagnostic(E_UTF8, "stdin is not valid UTF-8", "stdin"))
+        }
+        r
+    }
+
+    fn report_exit_code(code: u8) -> u8 {
+        code
+    }
+}
+
+pub fn write_stdout(text: str) -> Result<(), model.Diagnostic> needs { Stdio } {
+    Stdio.write_stdout(text)
+}
+
+pub fn write_stderr(text: str) -> Result<(), model.Diagnostic> needs { Stdio } {
+    Stdio.write_stderr(text)
+}
+
+pub fn read_stdin() -> Result<str, model.Diagnostic> needs { Stdio } {
+    Stdio.read_stdin()
+}
+
+pub fn report_exit_code(code: u8) -> u8 needs { Stdio } {
+    Stdio.report_exit_code(code)
+}

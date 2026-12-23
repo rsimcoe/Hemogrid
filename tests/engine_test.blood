@@ -1,0 +1,680 @@
+namespace engine
+
+// Unit tests for the pure calculation engine, transactions, undo/redo,
+// display formatting, copy/paste and inspection/explanation queries (Task P2A).
+
+priv fn a1(c: u32, r: u32) -> model.CellAddr {
+    let zc: model.Col = 0
+    let zr: model.Row = 0
+    let c2: model.Col = match model.Col.check(c) {
+        .Some(v) => v
+        .None => zc
+    }
+    let r2: model.Row = match model.Row.check(r) {
+        .Some(v) => v
+        .None => zr
+    }
+    model.CellAddr { col: c2, row: r2 }
+}
+
+priv fn addr(s: str) -> model.CellAddr {
+    match model.parse_cell_addr(s) {
+        .Ok(a) => a
+        .Err(_) => {
+            assert false
+            model.CellAddr { col: 0, row: 0 }
+        }
+    }
+}
+
+priv fn rng(from: str, to: str) -> model.Range {
+    model.Range.normalize(addr(from), addr(to))
+}
+
+priv fn put_text(mut e: Engine, at: str, s: str) {
+    let res = e.set_input(addr(at), model.CellInput.Text(s.clone()))
+    assert res.committed
+}
+
+priv fn put_number(mut e: Engine, at: str, n: f64) {
+    let res = e.set_input(addr(at), model.CellInput.Number(n))
+    assert res.committed
+}
+
+priv fn put_bool(mut e: Engine, at: str, b: bool) {
+    let res = e.set_input(addr(at), model.CellInput.Bool(b))
+    assert res.committed
+}
+
+priv fn put_formula(mut e: Engine, at: str, src: str) {
+    let res = e.set_input(addr(at), model.CellInput.Formula(src.clone()))
+    assert res.committed
+}
+
+priv fn assert_number(e: Engine, at: str, want: f64) {
+    match cell_value(e, addr(at)) {
+        .Number(n) => assert std.f64.abs(n - want) <= 0.000000001
+        _ => assert false
+    }
+}
+
+priv fn assert_text(e: Engine, at: str, want: str) {
+    match cell_value(e, addr(at)) {
+        .Text(s) => assert s == want
+        _ => assert false
+    }
+}
+
+priv fn assert_bool(e: Engine, at: str, want: bool) {
+    match cell_value(e, addr(at)) {
+        .Bool(b) => assert b == want
+        _ => assert false
+    }
+}
+
+priv fn assert_error(e: Engine, at: str, want: model.ErrorCode) {
+    match cell_value(e, addr(at)) {
+        .Error(code) => assert code == want
+        _ => assert false
+    }
+}
+
+priv fn assert_empty(e: Engine, at: str) {
+    match cell_value(e, addr(at)) {
+        .Empty => assert true
+        _ => assert false
+    }
+}
+
+priv fn input_formula_str(e: Engine, at: str) -> str {
+    match cell_input(e, addr(at)) {
+        .Formula(s) => s
+        _ => ""
+    }
+}
+
+priv fn maps_equal<A: std.Eq + std.Hash, B: std.Eq>(a: Map<A, B>, b: Map<A, B>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for k in a.keys_view() {
+        let av = match a.get_view(k) {
+            .Some(v) => v
+            .None => return false
+        }
+        let bv = match b.get_view(k) {
+            .Some(v) => v
+            .None => return false
+        }
+        if av != bv {
+            return false
+        }
+    }
+    true
+}
+
+priv fn assert_same_state(a: Engine, b: Engine) {
+    assert a.workbook == b.workbook
+    assert maps_equal(a.values, b.values)
+}
+
+priv fn style_bold() -> model.Style {
+    model.Style { num_fmt: .General, bold: true, fill: .None, align: .Auto }
+}
+
+priv fn style_money() -> model.Style {
+    model.Style { num_fmt: .Currency, bold: false, fill: .None, align: .Right }
+}
+
+test "Engine loads workbook and computes formulas incrementally and fully" {
+    let wb = model.Workbook.new()
+    let e = Engine.new(wb)
+    assert cell_value(e, addr("A1")) == model.Value.Empty
+
+    put_number(mut e, "A1", 2.0)
+    put_number(mut e, "A2", 3.0)
+    put_formula(mut e, "A3", "=SUM(A1:A2)")
+    put_formula(mut e, "B1", "=A3*2+1")
+    put_text(mut e, "C1", "hello")
+    put_bool(mut e, "C2", true)
+
+    assert_number(e, "A3", 5.0)
+    assert_number(e, "B1", 11.0)
+    assert_text(e, "C1", "hello")
+    assert_bool(e, "C2", true)
+
+    // Incremental edits update the whole dependent chain.
+    put_number(mut e, "A1", 10.0)
+    assert_number(e, "A3", 13.0)
+    assert_number(e, "B1", 27.0)
+
+    // Full recalculation produces the exact same values.
+    let wb_copy = e.workbook.clone()
+    let full = Engine.new(wb_copy)
+    assert_same_state(e, full)
+    let diags = recalc_all(mut e)
+    assert diags.len() == 0
+    assert_same_state(e, full)
+}
+
+test "single and multi-cell transactions form one undo entry and exact redo" {
+    let e = Engine.new(model.Workbook.new())
+    put_number(mut e, "A1", 1.0)
+    put_number(mut e, "A2", 2.0)
+    put_formula(mut e, "B1", "=A1+A2")
+    assert_number(e, "B1", 3.0)
+
+    // Clear range as one transaction.
+    let depth_before = e.undo_stack.len()
+    let clear_res = e.clear_range(rng("A1", "B2"))
+    assert clear_res.committed
+    assert clear_res.mutations_applied == 3
+    assert e.undo_stack.len() == depth_before + 1
+    assert_empty(e, "A1")
+    assert_empty(e, "A2")
+    assert_empty(e, "B1")
+    assert maps_equal(e.values, Map.new())
+
+    // One undo restores all three cells and computed values.
+    assert e.undo()
+    assert_number(e, "A1", 1.0)
+    assert_number(e, "A2", 2.0)
+    assert_number(e, "B1", 3.0)
+    assert input_formula_str(e, "B1") == "=A1+A2"
+    assert e.can_redo()
+
+    // Redo clears again.
+    assert e.redo()
+    assert_empty(e, "A1")
+    assert_empty(e, "B1")
+
+    // Another transaction clears an available redo stack.
+    put_number(mut e, "C1", 9.0)
+    assert e.undo()
+    assert e.can_redo()
+    put_number(mut e, "D1", 4.0)
+    assert !e.can_redo()
+    assert_empty(e, "C1")
+    assert_number(e, "D1", 4.0)
+}
+
+test "all four primitive mutation kinds undo and redo exactly" {
+    let e = Engine.new(model.Workbook.new())
+    put_formula(mut e, "A1", "=1+2")
+    let r1 = e.set_range_style(rng("A1", "B1"), style_bold())
+    assert r1.committed
+    let col_a = a1(0, 0).col
+    let r2 = e.set_col_width(col_a, .Some(24))
+    assert r2.committed
+    let row1 = a1(0, 0).row
+    let r3 = e.set_row_height(row1, .Some(30))
+    assert r3.committed
+
+    let saved_wb = e.workbook.clone()
+    let saved_values = e.values.clone()
+
+    // Undo three separate transactions in reverse order.
+    assert e.undo() // height
+    assert match e.workbook.sheets[0].row_heights.lookup(row1) {
+        .Some(_) => false
+        .None => true
+    }
+    assert e.undo() // width
+    assert match e.workbook.sheets[0].col_widths.lookup(col_a) {
+        .Some(_) => false
+        .None => true
+    }
+    assert e.undo() // style range
+    assert e.workbook.style_table.len() >= 1
+    assert e.can_redo()
+
+    // Styles were removed from the sparse sheet map when undone.
+    assert e.workbook.sheets[0].styles.len() == 0
+    assert e.workbook.sheets[0].col_widths.len() == 0
+    assert e.workbook.sheets[0].row_heights.len() == 0
+
+    // Redo all three.
+    assert e.redo()
+    assert e.redo()
+    assert e.redo()
+    assert e.workbook == saved_wb
+    assert maps_equal(e.values, saved_values)
+    assert_number(e, "A1", 3.0)
+    assert resolved_style(e, addr("A1")).bold
+    assert resolved_style(e, addr("B1")).bold
+    assert match e.workbook.sheets[0].col_widths.lookup(col_a) {
+        .Some(w) => w == 24
+        .None => false
+    }
+    assert match e.workbook.sheets[0].row_heights.lookup(row1) {
+        .Some(h) => h == 30
+        .None => false
+    }
+}
+
+test "invalid formula is rejected without mutating or erasing the old input" {
+    let e = Engine.new(model.Workbook.new())
+    put_formula(mut e, "A1", "=1+2")
+    put_number(mut e, "B1", 7.0)
+    assert_number(e, "A1", 3.0)
+    let depth = e.undo_stack.len()
+    let wb_before = e.workbook.clone()
+    let values_before = e.values.clone()
+
+    let bad = e.set_input(addr("A1"), model.CellInput.Formula("=1+"))
+    assert !bad.committed
+    assert bad.mutations_applied == 0
+    assert bad.diagnostics.len() == 1
+    assert bad.diagnostics[0].code == "E_FORMULA_SYNTAX"
+    assert match bad.diagnostics[0].cell {
+        .Some(c) => c == addr("A1")
+        .None => false
+    }
+
+    // Workbook, values, undo stack and old formula are untouched.
+    assert e.workbook == wb_before
+    assert maps_equal(e.values, values_before)
+    assert e.undo_stack.len() == depth
+    assert input_formula_str(e, "A1") == "=1+2"
+    assert_number(e, "A1", 3.0)
+
+    // A rejected multi-cell transaction applies none of its mutations.
+    let mutations: Vec<model.PrimitiveMutation> = [
+        model.PrimitiveMutation.SetCellInput { sheet: 0, addr: addr("B1"), input: model.CellInput.Number(99.0) },
+        model.PrimitiveMutation.SetCellInput { sheet: 0, addr: addr("C1"), input: model.CellInput.Formula("=SUM(") },
+    ]
+    let multi = e.commit(mutations)
+    assert !multi.committed
+    assert multi.mutations_applied == 0
+    assert_number(e, "B1", 7.0)
+    assert e.workbook == wb_before
+}
+
+test "circular references get #CIRC! before evaluation and propagate downstream" {
+    let e = Engine.new(model.Workbook.new())
+    put_number(mut e, "A1", 1.0)
+    put_formula(mut e, "A2", "=A1+1")
+    assert_number(e, "A2", 2.0)
+
+    // Create a two-cell cycle A1 <-> A2, with downstream B1 and C1.
+    let res1 = e.set_input(addr("A1"), model.CellInput.Formula("=A2"))
+    assert res1.committed
+    let res2 = e.set_input(addr("A2"), model.CellInput.Formula("=A1+1"))
+    assert res2.committed
+    put_formula(mut e, "B1", "=A2+10")
+    put_formula(mut e, "C1", "=B1&\"!\"")
+
+    assert_error(e, "A1", model.ErrorCode.Circ)
+    assert_error(e, "A2", model.ErrorCode.Circ)
+    assert_error(e, "B1", model.ErrorCode.Circ)
+    assert_error(e, "C1", model.ErrorCode.Circ)
+
+    // Cycle diagnostics are reported with cell locations.
+    let wb_copy = e.workbook.clone()
+    let loaded = Engine.from_workbook(wb_copy)
+    let full_diags = loaded.1
+    assert full_diags.len() == 2
+    let saw_a1 = false
+    let saw_a2 = false
+    for d in full_diags {
+        if d.code == "E_CIRCULAR_REF" {
+            match d.cell {
+                .Some(c) => {
+                    if c == addr("A1") {
+                        saw_a1 = true
+                    }
+                    if c == addr("A2") {
+                        saw_a2 = true
+                    }
+                }
+                .None => assert false
+            }
+        }
+    }
+    assert saw_a1 && saw_a2
+    assert_same_state(e, loaded.0)
+
+    // Breaking the cycle restores finite values and clears stale #CIRC!.
+    put_number(mut e, "A1", 5.0)
+    assert_number(e, "A1", 5.0)
+    assert_number(e, "A2", 6.0)
+    assert_number(e, "B1", 16.0)
+    assert_text(e, "C1", "16!")
+
+    let full = Engine.new(e.workbook.clone())
+    assert_same_state(e, full)
+}
+
+test "self-reference through a range is detected circular" {
+    let e = Engine.new(model.Workbook.new())
+    put_number(mut e, "A1", 1.0)
+    put_formula(mut e, "A2", "=SUM(A1:A2)")
+    assert_error(e, "A2", model.ErrorCode.Circ)
+    put_formula(mut e, "B1", "=A2+1")
+    assert_error(e, "B1", model.ErrorCode.Circ)
+    let full = Engine.new(e.workbook.clone())
+    assert_same_state(e, full)
+}
+
+test "range formatting is one atomic transaction and style table is never reordered" {
+    let wb = model.Workbook.new()
+    // Seed a non-default ordering to verify edits only append.
+    let custom_first = style_money()
+    let custom_second = style_bold()
+    let id1 = wb.intern_style(custom_first)
+    let id2 = wb.intern_style(custom_second)
+    assert id1 == 1 && id2 == 2
+    let e = Engine.new(wb)
+    put_number(mut e, "A1", 12.5)
+    put_number(mut e, "B1", 3.0)
+
+    let depth = e.undo_stack.len()
+    let res = e.apply_format(rng("A1", "B1"), .Currency)
+    assert res.committed
+    assert res.mutations_applied == 2
+    assert e.undo_stack.len() == depth + 1
+    assert e.workbook.style_table.len() == 4
+    // Existing style table entries stay in their original positions.
+    assert e.workbook.style_table[0] == model.Style.default()
+    assert e.workbook.style_table[1] == custom_first
+    assert e.workbook.style_table[2] == custom_second
+    assert resolved_style(e, addr("A1")).num_fmt == model.NumberFormat.Currency
+    assert cell_display(e, addr("A1")) == "$$12.50"
+    assert cell_display(e, addr("B1")) == "$$3.00"
+
+    // Bold applied over the currency style composes rather than replaces.
+    let res2 = e.apply_format(rng("A1", "A1"), .Bold)
+    assert res2.committed
+    assert resolved_style(e, addr("A1")).num_fmt == model.NumberFormat.Currency
+    assert resolved_style(e, addr("A1")).bold
+    assert !resolved_style(e, addr("B1")).bold
+
+    // Reset to default style removes the sparse StyleId(0) entry.
+    let default_style = model.Style.default()
+    let res3 = e.set_cell_style(addr("A1"), default_style)
+    assert res3.committed
+    assert !e.workbook.sheets[0].styles.contains(addr("A1"))
+    assert e.workbook.style_table.len() >= 4
+    assert e.workbook.style_table[1] == custom_first
+    assert e.undo() // undo reset
+    assert resolved_style(e, addr("A1")).bold
+    assert e.workbook.sheets[0].styles.lookup(addr("A1")).is_some()
+}
+
+test "copy and paste translate formulas from the source top-left anchor" {
+    let e = Engine.new(model.Workbook.new())
+    put_number(mut e, "A1", 1.0)
+    put_formula(mut e, "B1", "=A1+$$A$$1+1")
+    assert_number(e, "B1", 3.0)
+
+    let clip = e.copy_range(rng("B1", "B1"))
+    assert clip.width == 1 && clip.height == 1
+    assert clip.cells.len() == 1
+
+    // Paste B1 at D3 (delta +2 cols, +2 rows): A1 -> C3, $A$1 fixed.
+    put_number(mut e, "C3", 4.0)
+    let res = e.paste(clip, addr("D3"))
+    assert res.committed
+    assert input_formula_str(e, "D3") == "=C3+$$A$$1+1"
+    assert_number(e, "D3", 4.0 + 1.0 + 1.0)
+
+    // Out-of-bounds reference becomes #REF! via translation.
+    put_formula(mut e, "B2", "=A1+1")
+    let clip2 = e.copy_range(rng("B2", "B2"))
+    let res2 = e.paste(clip2, addr("A1"))
+    assert res2.committed
+    assert input_formula_str(e, "A1") == "=#REF!+1"
+    assert_error(e, "A1", model.ErrorCode.Ref)
+    assert input_formula_str(e, "B2") == "=A1+1"
+
+    // Multi-cell paste is a single undo entry, anchored top-left at target.
+    put_number(mut e, "E1", 10.0)
+    put_formula(mut e, "E2", "=E1*2")
+    let clip3 = e.copy_range(rng("E1", "E2"))
+    let depth = e.undo_stack.len()
+    let res3 = e.paste(clip3, addr("F5"))
+    assert res3.committed
+    assert e.undo_stack.len() == depth + 1
+    assert_number(e, "F5", 10.0)
+    assert input_formula_str(e, "F6") == "=F5*2"
+    assert_number(e, "F6", 20.0)
+    assert e.undo()
+    assert_empty(e, "F5")
+    assert_empty(e, "F6")
+    assert e.redo()
+    assert_number(e, "F6", 20.0)
+
+    let full = Engine.new(e.workbook.clone())
+    assert_same_state(e, full)
+}
+
+test "paste clears blank cells in the pasted rectangle and rejects out-of-bounds targets" {
+    let e = Engine.new(model.Workbook.new())
+    put_number(mut e, "A1", 1.0)
+    // A2 is blank on purpose.
+    put_number(mut e, "C1", 9.0)
+    put_number(mut e, "C2", 8.0)
+
+    let clip = e.copy_range(rng("A1", "A2"))
+    let res = e.paste(clip, addr("C1"))
+    assert res.committed
+    assert_number(e, "C1", 1.0)
+    assert_empty(e, "C2")
+
+    let too_far = addr("XFD1048576")
+    let res2 = e.paste(clip, too_far)
+    assert !res2.committed
+    assert res2.diagnostics.len() == 1
+    assert res2.diagnostics[0].code == "E_PASTE_BOUNDS"
+}
+
+test "display formatting covers all number formats and value kinds" {
+    let general = model.Style.default()
+    let fixed2 = model.Style { num_fmt: .Number(2), bold: false, fill: .None, align: .Auto }
+    let fixed0 = model.Style { num_fmt: .Number(0), bold: false, fill: .None, align: .Auto }
+    let money = model.Style { num_fmt: .Currency, bold: false, fill: .None, align: .Auto }
+    let pct = model.Style { num_fmt: .Percent, bold: false, fill: .None, align: .Auto }
+    let wide = model.Style { num_fmt: .Number(20), bold: false, fill: .None, align: .Auto }
+
+    assert format_value(model.Value.Empty, general) == ""
+    assert format_value(model.Value.Text("abc"), general) == "abc"
+    assert format_value(model.Value.Bool(true), general) == "TRUE"
+    assert format_value(model.Value.Bool(false), fixed2) == "FALSE"
+    assert format_value(model.Value.Error(model.ErrorCode.Div0), money) == "#DIV/0!"
+    assert format_value(model.Value.Error(model.ErrorCode.Circ), pct) == "#CIRC!"
+
+    assert format_value(model.Value.Number(0.0), general) == "0"
+    assert format_value(model.Value.Number(1.5), general) == "1.5"
+    assert format_value(model.Value.Number(1234.5), general) == "1234.5"
+
+    assert format_value(model.Value.Number(3.14159), fixed2) == "3.14"
+    assert format_value(model.Value.Number(2.5), fixed0) == "3"
+    assert format_value(model.Value.Number(-0.004), fixed2) == "-0.00"
+    assert format_value(model.Value.Number(1.0), wide) == "1.00000000000000000000"
+
+    assert format_value(model.Value.Number(12.5), money) == "$$12.50"
+    assert format_value(model.Value.Number(-12.5), money) == "-$$12.50"
+    assert format_value(model.Value.Number(0.0), money) == "$$0.00"
+
+    assert format_value(model.Value.Number(0.25), pct) == "25.00%"
+    assert format_value(model.Value.Number(-0.125), pct) == "-12.50%"
+}
+
+test "inspect returns input, value, display, error, precedents and dependents" {
+    let e = Engine.new(model.Workbook.new())
+    put_number(mut e, "A1", 1.0)
+    put_number(mut e, "A2", 2.0)
+    put_formula(mut e, "B1", "=SUM(A1:A2)")
+    put_formula(mut e, "C1", "=B1+1")
+
+    let info = e.inspect(addr("B1"))
+    assert info.addr == addr("B1")
+    assert info.input == model.CellInput.Formula("=SUM(A1:A2)")
+    assert info.value == model.Value.Number(3.0)
+    assert info.display == "3"
+    assert info.error.is_none()
+    assert info.ranges.len() == 1
+    assert info.ranges[0] == rng("A1", "A2")
+    assert info.dependents.len() == 1 && info.dependents[0] == addr("C1")
+
+    let lit = e.inspect(addr("A1"))
+    assert lit.input == model.CellInput.Number(1.0)
+    assert lit.precedents.len() == 0
+    assert lit.dependents.len() == 1 && lit.dependents[0] == addr("B1")
+    assert lit.display == "1"
+
+    let pre = e.inspect(addr("C1"))
+    assert pre.precedents.len() == 1 && pre.precedents[0] == addr("B1")
+    assert pre.dependents.len() == 0
+
+    put_formula(mut e, "D1", "=1/0")
+    let err_info = e.inspect(addr("D1"))
+    assert err_info.display == "#DIV/0!"
+    assert match err_info.error {
+        .Some(code) => code == model.ErrorCode.Div0
+        .None => false
+    }
+}
+
+test "explain traces upstream dependencies and identifies error origin" {
+    let e = Engine.new(model.Workbook.new())
+    put_number(mut e, "A1", 10.0)
+    put_formula(mut e, "B1", "=A1+5")
+    put_formula(mut e, "C1", "=B1*2")
+
+    let ex = e.explain(addr("C1"))
+    assert ex.value == model.Value.Number(30.0)
+    assert ex.display == "30"
+    assert ex.steps.len() == 3
+    assert ex.steps[0].addr == addr("C1") && ex.steps[0].depth == 0
+    assert ex.steps[1].addr == addr("B1") && ex.steps[1].depth == 1
+    assert ex.steps[2].addr == addr("A1") && ex.steps[2].depth == 2
+    assert ex.error_origin.is_none()
+    assert !ex.truncated
+
+    put_formula(mut e, "D1", "=1/0")
+    put_formula(mut e, "E1", "=D1+1")
+    put_formula(mut e, "F1", "=E1*2")
+    let err_ex = e.explain(addr("F1"))
+    assert err_ex.error.is_some()
+    assert match err_ex.error_origin {
+        .Some(origin) => origin == addr("D1")
+        .None => false
+    }
+    assert match err_ex.error_origin_code {
+        .Some(code) => code == model.ErrorCode.Div0
+        .None => false
+    }
+    assert err_ex.steps.len() == 3
+    assert err_ex.steps[2].addr == addr("D1")
+
+    // Invalid formula is rejected on edit, but a loaded broken formula is reported.
+    let wb = model.Workbook.new()
+    wb.sheets[0].inputs.insert(addr("A1"), model.CellInput.Formula("=SUM("))
+    let (le, ldiags) = Engine.from_workbook(wb)
+    assert ldiags.len() == 1
+    let broken_explain = le.explain(addr("A1"))
+    assert match broken_explain.error {
+        .Some(code) => code == model.ErrorCode.Value
+        .None => false
+    }
+}
+
+test "explain truncates deep chains within bounded depth" {
+    let e = Engine.new(model.Workbook.new())
+    put_number(mut e, "A1", 1.0)
+    let i: u32 = 1
+    while i <= 60 {
+        let c = a1(0, i)
+        let prev = a1(0, i - 1)
+        let src: str = std.text.concat("=", model.format_cell_addr(prev))
+        let res = e.set_input(c, model.CellInput.Formula(src))
+        assert res.committed
+        i += 1
+    }
+    let ex = e.explain(a1(0, 60))
+    assert ex.truncated
+    assert ex.steps.len() <= MAX_EXPLAIN_STEPS
+    assert ex.steps.len() == MAX_EXPLAIN_DEPTH + 1
+    assert_number(e, model.format_cell_addr(a1(0, 60)), 1.0)
+}
+
+test "undo and redo trigger incremental recalculation matching full recalculation" {
+    let e = Engine.new(model.Workbook.new())
+    put_number(mut e, "A1", 2.0)
+    put_formula(mut e, "B1", "=A1*A1")
+    put_formula(mut e, "C1", "=B1+1")
+    assert_number(e, "C1", 5.0)
+
+    put_number(mut e, "A1", 3.0)
+    assert_number(e, "C1", 10.0)
+
+    let res = e.set_input(addr("B1"), model.CellInput.Formula("=A1*10"))
+    assert res.committed
+    assert_number(e, "B1", 30.0)
+    assert_number(e, "C1", 31.0)
+
+    assert e.undo()
+    assert_number(e, "B1", 9.0)
+    assert_number(e, "C1", 10.0)
+    assert_same_state(e, Engine.new(e.workbook.clone()))
+
+    assert e.redo()
+    assert_number(e, "C1", 31.0)
+    assert_same_state(e, Engine.new(e.workbook.clone()))
+
+    // Replacing a formula with a literal and back again.
+    let res2 = e.set_input(addr("B1"), model.CellInput.Number(4.0))
+    assert res2.committed
+    assert_number(e, "C1", 5.0)
+    assert_same_state(e, Engine.new(e.workbook.clone()))
+    assert e.undo()
+    assert_number(e, "B1", 30.0)
+    assert_number(e, "C1", 31.0)
+    assert_same_state(e, Engine.new(e.workbook.clone()))
+}
+
+test "commit applies duplicate targets sequentially and undo restores the original" {
+    let e = Engine.new(model.Workbook.new())
+    put_number(mut e, "A1", 1.0)
+    let depth = e.undo_stack.len()
+    let mutations: Vec<model.PrimitiveMutation> = [
+        model.PrimitiveMutation.SetCellInput { sheet: 0, addr: addr("A1"), input: model.CellInput.Number(2.0) },
+        model.PrimitiveMutation.SetCellInput { sheet: 0, addr: addr("A1"), input: model.CellInput.Number(3.0) },
+    ]
+    let res = e.commit(mutations)
+    assert res.committed
+    assert res.mutations_applied == 2
+    assert e.undo_stack.len() == depth + 1
+    assert_number(e, "A1", 3.0)
+    assert e.undo()
+    assert_number(e, "A1", 1.0)
+    assert e.redo()
+    assert_number(e, "A1", 3.0)
+}
+
+test "large sparse range subscription and row/column dimensions round-trip" {
+    let e = Engine.new(model.Workbook.new())
+    put_number(mut e, "A100000", 7.0)
+    put_formula(mut e, "B1", "=SUM(A1:A100000)")
+    assert_number(e, "B1", 7.0)
+    assert e.graph.range_subscription_count() == 1
+    put_number(mut e, "A50000", 5.0)
+    assert_number(e, "B1", 12.0)
+    assert e.graph.range_subscription_count() == 1
+
+    let col_a = a1(0, 0).col
+    let row_big = a1(0, 99999).row
+    assert e.set_col_width(col_a, .Some(18)).committed
+    assert e.set_row_height(row_big, .Some(42)).committed
+    assert e.set_col_width(col_a, .None).committed
+    assert match e.workbook.sheets[0].col_widths.lookup(col_a) {
+        .Some(_) => false
+        .None => true
+    }
+    assert e.undo()
+    assert match e.workbook.sheets[0].col_widths.lookup(col_a) {
+        .Some(w) => w == 18
+        .None => false
+    }
+}

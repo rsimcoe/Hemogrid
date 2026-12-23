@@ -1,0 +1,615 @@
+namespace effects
+
+// Deterministic in-memory providers for headless tests.
+
+// ===========================================================================
+// MockFs (FileSystem + MockFsControl)
+// ===========================================================================
+
+pub struct MockFsEntry {
+    pub content: str
+    pub mtime_ns: i64
+}
+
+pub struct MockFsState {
+    pub files: Map<str, MockFsEntry>
+    pub temp_files: Map<str, str>
+    pub fail_reads: bool
+    pub fail_writes: bool
+    pub fail_after_temp: bool
+    pub fail_rename: bool
+    pub atomic_writes: u64
+    pub clock_ns: i64
+}
+
+/// Control service for `MockFs`. Use `MockFs.<name>(...)` helpers.
+pub shareable service MockFsControl {
+    fn seed(path: str, content: str)
+    fn external_write(path: str, content: str)
+    fn external_remove(path: str)
+    fn fail_reads(on: bool)
+    fn fail_writes(on: bool)
+    fn fail_after_temp(on: bool)
+    fn fail_rename(on: bool)
+    fn reset()
+    fn file_count() -> u64
+    fn has_file(path: str) -> bool
+    fn temp_count() -> u64
+    fn atomic_write_count() -> u64
+}
+
+priv fn mfs_read(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, path: str) -> Result<str, model.Diagnostic> {
+    std.sync.Shared.with_mutex<MockFsState, Result<str, model.Diagnostic>>(state, |mut st: MockFsState| {
+        if st.fail_reads {
+            .Err(effect_diagnostic(E_IO, "MockFs: injected read failure", path))
+        } else {
+            match st.files.get_cloned(path) {
+                .Some(entry) => .Ok(entry.content)
+                .None => .Err(effect_diagnostic(E_FILE_NOT_FOUND, "File not found: $path", path))
+            }
+        }
+    })
+}
+
+priv fn mfs_load(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, path: str) -> Result<LoadedText, model.Diagnostic> {
+    std.sync.Shared.with_mutex<MockFsState, Result<LoadedText, model.Diagnostic>>(state, |mut st: MockFsState| {
+        if st.fail_reads {
+            .Err(effect_diagnostic(E_IO, "MockFs: injected read failure", path))
+        } else {
+            match st.files.get_cloned(path) {
+                .Some(entry) => {
+                    let rev: FileRevision = content_revision(entry.content, entry.mtime_ns)
+                    .Ok(LoadedText { content: entry.content, revision: rev })
+                }
+                .None => .Err(effect_diagnostic(E_FILE_NOT_FOUND, "File not found: $path", path))
+            }
+        }
+    })
+}
+
+priv fn mfs_stat(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, path: str) -> Result<FileRevision, model.Diagnostic> {
+    std.sync.Shared.with_mutex<MockFsState, Result<FileRevision, model.Diagnostic>>(state, |mut st: MockFsState| {
+        if st.fail_reads {
+            .Err(effect_diagnostic(E_IO, "MockFs: injected read failure", path))
+        } else {
+            match st.files.get_view(path) {
+                .Some(entry) => .Ok(content_revision(entry.content, entry.mtime_ns))
+                .None => .Err(effect_diagnostic(E_FILE_NOT_FOUND, "File not found: $path", path))
+            }
+        }
+    })
+}
+
+priv fn mfs_exists(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, path: str) -> Result<bool, model.Diagnostic> {
+    std.sync.Shared.with_mutex<MockFsState, Result<bool, model.Diagnostic>>(state, |mut st: MockFsState| {
+        .Ok(st.files.contains(path))
+    })
+}
+
+priv fn mfs_write_atomic(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, path: str, content: str) -> Result<FileRevision, model.Diagnostic> {
+    std.sync.Shared.with_mutex<MockFsState, Result<FileRevision, model.Diagnostic>>(state, |mut st: MockFsState| {
+        if st.fail_writes {
+            .Err(effect_diagnostic(E_IO, "MockFs: injected write failure", path))
+        } else {
+            let tmp_path: str = "$path.mocktmp"
+            st.temp_files.insert(tmp_path.clone(), content.clone())
+            if st.fail_after_temp {
+                let _dropped = st.temp_files.remove(tmp_path.clone())
+                .Err(effect_diagnostic(E_IO, "MockFs: injected failure after temp write", path))
+            } else if st.fail_rename {
+                let _dropped = st.temp_files.remove(tmp_path.clone())
+                .Err(effect_diagnostic(E_IO, "MockFs: injected rename failure", path))
+            } else {
+                let staged: str = match st.temp_files.remove(tmp_path.clone()) {
+                    .Some(s) => s
+                    .None => ""
+                }
+                st.clock_ns += 1000000
+                let rev: FileRevision = content_revision(content, st.clock_ns)
+                st.files.insert(path.clone(), MockFsEntry { content: staged, mtime_ns: st.clock_ns })
+                st.atomic_writes += 1
+                .Ok(rev)
+            }
+        }
+    })
+}
+
+priv fn mfs_seed(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, path: str, content: str) {
+    let _done: bool = std.sync.Shared.with_mutex<MockFsState, bool>(state, |mut st: MockFsState| {
+        st.clock_ns += 1000000
+        st.files.insert(path.clone(), MockFsEntry { content: content.clone(), mtime_ns: st.clock_ns })
+        true
+    })
+}
+
+priv fn mfs_external_remove(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, path: str) {
+    let _done: bool = std.sync.Shared.with_mutex<MockFsState, bool>(state, |mut st: MockFsState| {
+        st.clock_ns += 1000000
+        let _removed = st.files.remove(path.clone())
+        true
+    })
+}
+
+priv fn mfs_set_fail_reads(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, on: bool) {
+    let _done: bool = std.sync.Shared.with_mutex<MockFsState, bool>(state, |mut st: MockFsState| {
+        st.fail_reads = on
+        true
+    })
+}
+
+priv fn mfs_set_fail_writes(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, on: bool) {
+    let _done: bool = std.sync.Shared.with_mutex<MockFsState, bool>(state, |mut st: MockFsState| {
+        st.fail_writes = on
+        true
+    })
+}
+
+priv fn mfs_set_fail_after_temp(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, on: bool) {
+    let _done: bool = std.sync.Shared.with_mutex<MockFsState, bool>(state, |mut st: MockFsState| {
+        st.fail_after_temp = on
+        true
+    })
+}
+
+priv fn mfs_set_fail_rename(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, on: bool) {
+    let _done: bool = std.sync.Shared.with_mutex<MockFsState, bool>(state, |mut st: MockFsState| {
+        st.fail_rename = on
+        true
+    })
+}
+
+priv fn mfs_reset(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>) {
+    let _done: bool = std.sync.Shared.with_mutex<MockFsState, bool>(state, |mut st: MockFsState| {
+        st.files = Map.new()
+        st.temp_files = Map.new()
+        st.fail_reads = false
+        st.fail_writes = false
+        st.fail_after_temp = false
+        st.fail_rename = false
+        st.atomic_writes = 0
+        st.clock_ns = 0
+        true
+    })
+}
+
+priv fn mfs_file_count(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>) -> u64 {
+    std.sync.Shared.with_mutex<MockFsState, u64>(state, |mut st: MockFsState| st.files.len())
+}
+
+priv fn mfs_has_file(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, path: str) -> bool {
+    std.sync.Shared.with_mutex<MockFsState, bool>(state, |mut st: MockFsState| st.files.contains(path))
+}
+
+priv fn mfs_temp_count(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>) -> u64 {
+    std.sync.Shared.with_mutex<MockFsState, u64>(state, |mut st: MockFsState| st.temp_files.len())
+}
+
+priv fn mfs_atomic_write_count(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>) -> u64 {
+    std.sync.Shared.with_mutex<MockFsState, u64>(state, |mut st: MockFsState| st.atomic_writes)
+}
+
+/// Deterministic in-memory FileSystem provider with simulated external edits and faults.
+pub layer MockFs: FileSystem, MockFsControl {
+    let state: std.sync.Shared<std.sync.Mutex<MockFsState>> =
+        std.sync.Shared.new_mutex<MockFsState>(MockFsState {
+            files: Map.new()
+            temp_files: Map.new()
+            fail_reads: false
+            fail_writes: false
+            fail_after_temp: false
+            fail_rename: false
+            atomic_writes: 0
+            clock_ns: 0
+        })
+
+    fn read_text(path: str) -> Result<str, model.Diagnostic> {
+        mfs_read(state, path)
+    }
+
+    fn load_text(path: str) -> Result<LoadedText, model.Diagnostic> {
+        mfs_load(state, path)
+    }
+
+    fn write_atomic(path: str, content: str) -> Result<FileRevision, model.Diagnostic> {
+        mfs_write_atomic(state, path, content)
+    }
+
+    fn stat_revision(path: str) -> Result<FileRevision, model.Diagnostic> {
+        mfs_stat(state, path)
+    }
+
+    fn exists(path: str) -> Result<bool, model.Diagnostic> {
+        mfs_exists(state, path)
+    }
+
+    fn seed(path: str, content: str) {
+        mfs_seed(state, path, content)
+    }
+
+    fn external_write(path: str, content: str) {
+        mfs_seed(state, path, content)
+    }
+
+    fn external_remove(path: str) {
+        mfs_external_remove(state, path)
+    }
+
+    fn fail_reads(on: bool) {
+        mfs_set_fail_reads(state, on)
+    }
+
+    fn fail_writes(on: bool) {
+        mfs_set_fail_writes(state, on)
+    }
+
+    fn fail_after_temp(on: bool) {
+        mfs_set_fail_after_temp(state, on)
+    }
+
+    fn fail_rename(on: bool) {
+        mfs_set_fail_rename(state, on)
+    }
+
+    fn reset() {
+        mfs_reset(state)
+    }
+
+    fn file_count() -> u64 {
+        mfs_file_count(state)
+    }
+
+    fn has_file(path: str) -> bool {
+        mfs_has_file(state, path)
+    }
+
+    fn temp_count() -> u64 {
+        mfs_temp_count(state)
+    }
+
+    fn atomic_write_count() -> u64 {
+        mfs_atomic_write_count(state)
+    }
+}
+
+pub fn MockFs.seed(path: str, content: str) needs { MockFsControl } {
+    MockFsControl.seed(path, content)
+}
+
+pub fn MockFs.external_write(path: str, content: str) needs { MockFsControl } {
+    MockFsControl.external_write(path, content)
+}
+
+pub fn MockFs.external_remove(path: str) needs { MockFsControl } {
+    MockFsControl.external_remove(path)
+}
+
+pub fn MockFs.fail_reads(on: bool) needs { MockFsControl } {
+    MockFsControl.fail_reads(on)
+}
+
+pub fn MockFs.fail_writes(on: bool) needs { MockFsControl } {
+    MockFsControl.fail_writes(on)
+}
+
+pub fn MockFs.fail_after_temp(on: bool) needs { MockFsControl } {
+    MockFsControl.fail_after_temp(on)
+}
+
+pub fn MockFs.fail_rename(on: bool) needs { MockFsControl } {
+    MockFsControl.fail_rename(on)
+}
+
+pub fn MockFs.reset() needs { MockFsControl } {
+    MockFsControl.reset()
+}
+
+pub fn MockFs.file_count() -> u64 needs { MockFsControl } {
+    MockFsControl.file_count()
+}
+
+pub fn MockFs.has_file(path: str) -> bool needs { MockFsControl } {
+    MockFsControl.has_file(path)
+}
+
+pub fn MockFs.temp_count() -> u64 needs { MockFsControl } {
+    MockFsControl.temp_count()
+}
+
+pub fn MockFs.atomic_write_count() -> u64 needs { MockFsControl } {
+    MockFsControl.atomic_write_count()
+}
+
+// ===========================================================================
+// MockClock (Clock + MockClockControl)
+// ===========================================================================
+
+@derive(Copy)
+pub struct MockClockState {
+    pub epoch_ms: u64
+    pub monotonic_ms: u64
+}
+
+pub shareable service MockClockControl {
+    fn set(epoch_ms: u64, monotonic_ms: u64)
+    fn advance(delta_ms: u64)
+    fn read_epoch_ms() -> u64
+    fn read_monotonic_ms() -> u64
+    fn reset()
+}
+
+priv fn mclock_set(state: view std.sync.Shared<std.sync.Mutex<MockClockState>>, epoch_ms: u64, monotonic_ms: u64) {
+    let _done: bool = std.sync.Shared.with_mutex<MockClockState, bool>(state, |mut st: MockClockState| {
+        st.epoch_ms = epoch_ms
+        st.monotonic_ms = monotonic_ms
+        true
+    })
+}
+
+priv fn mclock_advance(state: view std.sync.Shared<std.sync.Mutex<MockClockState>>, delta_ms: u64) {
+    let _done: bool = std.sync.Shared.with_mutex<MockClockState, bool>(state, |mut st: MockClockState| {
+        st.epoch_ms += delta_ms
+        st.monotonic_ms += delta_ms
+        true
+    })
+}
+
+priv fn mclock_epoch(state: view std.sync.Shared<std.sync.Mutex<MockClockState>>) -> u64 {
+    std.sync.Shared.with_mutex<MockClockState, u64>(state, |mut st: MockClockState| st.epoch_ms)
+}
+
+priv fn mclock_monotonic(state: view std.sync.Shared<std.sync.Mutex<MockClockState>>) -> u64 {
+    std.sync.Shared.with_mutex<MockClockState, u64>(state, |mut st: MockClockState| st.monotonic_ms)
+}
+
+priv fn mclock_reset(state: view std.sync.Shared<std.sync.Mutex<MockClockState>>) {
+    let _done: bool = std.sync.Shared.with_mutex<MockClockState, bool>(state, |mut st: MockClockState| {
+        st.epoch_ms = 0
+        st.monotonic_ms = 0
+        true
+    })
+}
+
+pub layer MockClock: Clock, MockClockControl {
+    let state: std.sync.Shared<std.sync.Mutex<MockClockState>> =
+        std.sync.Shared.new_mutex<MockClockState>(MockClockState { epoch_ms: 0, monotonic_ms: 0 })
+
+    fn epoch_ms() -> u64 {
+        mclock_epoch(state)
+    }
+
+    fn monotonic_ms() -> u64 {
+        mclock_monotonic(state)
+    }
+
+    fn set(epoch_ms: u64, monotonic_ms: u64) {
+        mclock_set(state, epoch_ms, monotonic_ms)
+    }
+
+    fn advance(delta_ms: u64) {
+        mclock_advance(state, delta_ms)
+    }
+
+    fn read_epoch_ms() -> u64 {
+        mclock_epoch(state)
+    }
+
+    fn read_monotonic_ms() -> u64 {
+        mclock_monotonic(state)
+    }
+
+    fn reset() {
+        mclock_reset(state)
+    }
+}
+
+pub fn MockClock.set(epoch_ms: u64, monotonic_ms: u64) needs { MockClockControl } {
+    MockClockControl.set(epoch_ms, monotonic_ms)
+}
+
+pub fn MockClock.advance(delta_ms: u64) needs { MockClockControl } {
+    MockClockControl.advance(delta_ms)
+}
+
+pub fn MockClock.read_epoch_ms() -> u64 needs { MockClockControl } {
+    MockClockControl.read_epoch_ms()
+}
+
+pub fn MockClock.read_monotonic_ms() -> u64 needs { MockClockControl } {
+    MockClockControl.read_monotonic_ms()
+}
+
+pub fn MockClock.reset() needs { MockClockControl } {
+    MockClockControl.reset()
+}
+
+// ===========================================================================
+// MockStdio (Stdio + MockStdioControl)
+// ===========================================================================
+
+pub struct MockStdioState {
+    pub stdout: str
+    pub stderr: str
+    pub stdin: str
+    pub exit_code: Option<u8>
+}
+
+pub shareable service MockStdioControl {
+    fn feed_stdin(text: str)
+    fn reset()
+    fn clear_stdout()
+    fn clear_stderr()
+    fn stdout_text() -> str
+    fn stderr_text() -> str
+    fn stdin_left() -> u64
+    fn exit_code() -> Option<u8>
+}
+
+priv fn mstdio_write_stdout(state: view std.sync.Shared<std.sync.Mutex<MockStdioState>>, text: str) -> Result<(), model.Diagnostic> {
+    let _done: bool = std.sync.Shared.with_mutex<MockStdioState, bool>(state, |mut st: MockStdioState| {
+        std.text.push(mut st.stdout, text)
+        true
+    })
+    .Ok(())
+}
+
+priv fn mstdio_write_stderr(state: view std.sync.Shared<std.sync.Mutex<MockStdioState>>, text: str) -> Result<(), model.Diagnostic> {
+    let _done: bool = std.sync.Shared.with_mutex<MockStdioState, bool>(state, |mut st: MockStdioState| {
+        std.text.push(mut st.stderr, text)
+        true
+    })
+    .Ok(())
+}
+
+priv fn mstdio_read_stdin(state: view std.sync.Shared<std.sync.Mutex<MockStdioState>>) -> Result<str, model.Diagnostic> {
+    let got: str = std.sync.Shared.with_mutex<MockStdioState, str>(state, |mut st: MockStdioState| {
+        let taken: str = st.stdin.clone()
+        st.stdin = ""
+        taken
+    })
+    .Ok(got)
+}
+
+priv fn mstdio_report_exit_code(state: view std.sync.Shared<std.sync.Mutex<MockStdioState>>, code: u8) -> u8 {
+    let _done: bool = std.sync.Shared.with_mutex<MockStdioState, bool>(state, |mut st: MockStdioState| {
+        st.exit_code = .Some(code)
+        true
+    })
+    code
+}
+
+priv fn mstdio_feed_stdin(state: view std.sync.Shared<std.sync.Mutex<MockStdioState>>, text: str) {
+    let _done: bool = std.sync.Shared.with_mutex<MockStdioState, bool>(state, |mut st: MockStdioState| {
+        std.text.push(mut st.stdin, text)
+        true
+    })
+}
+
+priv fn mstdio_reset(state: view std.sync.Shared<std.sync.Mutex<MockStdioState>>) {
+    let _done: bool = std.sync.Shared.with_mutex<MockStdioState, bool>(state, |mut st: MockStdioState| {
+        st.stdout = ""
+        st.stderr = ""
+        st.stdin = ""
+        st.exit_code = .None
+        true
+    })
+}
+
+priv fn mstdio_clear_stdout(state: view std.sync.Shared<std.sync.Mutex<MockStdioState>>) {
+    let _done: bool = std.sync.Shared.with_mutex<MockStdioState, bool>(state, |mut st: MockStdioState| {
+        st.stdout = ""
+        true
+    })
+}
+
+priv fn mstdio_clear_stderr(state: view std.sync.Shared<std.sync.Mutex<MockStdioState>>) {
+    let _done: bool = std.sync.Shared.with_mutex<MockStdioState, bool>(state, |mut st: MockStdioState| {
+        st.stderr = ""
+        true
+    })
+}
+
+priv fn mstdio_stdout_text(state: view std.sync.Shared<std.sync.Mutex<MockStdioState>>) -> str {
+    std.sync.Shared.with_mutex<MockStdioState, str>(state, |mut st: MockStdioState| st.stdout.clone())
+}
+
+priv fn mstdio_stderr_text(state: view std.sync.Shared<std.sync.Mutex<MockStdioState>>) -> str {
+    std.sync.Shared.with_mutex<MockStdioState, str>(state, |mut st: MockStdioState| st.stderr.clone())
+}
+
+priv fn mstdio_stdin_left(state: view std.sync.Shared<std.sync.Mutex<MockStdioState>>) -> u64 {
+    std.sync.Shared.with_mutex<MockStdioState, u64>(state, |mut st: MockStdioState| st.stdin.len())
+}
+
+priv fn mstdio_exit_code(state: view std.sync.Shared<std.sync.Mutex<MockStdioState>>) -> Option<u8> {
+    std.sync.Shared.with_mutex<MockStdioState, Option<u8>>(state, |mut st: MockStdioState| st.exit_code)
+}
+
+pub layer MockStdio: Stdio, MockStdioControl {
+    let state: std.sync.Shared<std.sync.Mutex<MockStdioState>> =
+        std.sync.Shared.new_mutex<MockStdioState>(MockStdioState {
+            stdout: ""
+            stderr: ""
+            stdin: ""
+            exit_code: .None
+        })
+
+    fn write_stdout(text: str) -> Result<(), model.Diagnostic> {
+        mstdio_write_stdout(state, text)
+    }
+
+    fn write_stderr(text: str) -> Result<(), model.Diagnostic> {
+        mstdio_write_stderr(state, text)
+    }
+
+    fn read_stdin() -> Result<str, model.Diagnostic> {
+        mstdio_read_stdin(state)
+    }
+
+    fn report_exit_code(code: u8) -> u8 {
+        mstdio_report_exit_code(state, code)
+    }
+
+    fn feed_stdin(text: str) {
+        mstdio_feed_stdin(state, text)
+    }
+
+    fn reset() {
+        mstdio_reset(state)
+    }
+
+    fn clear_stdout() {
+        mstdio_clear_stdout(state)
+    }
+
+    fn clear_stderr() {
+        mstdio_clear_stderr(state)
+    }
+
+    fn stdout_text() -> str {
+        mstdio_stdout_text(state)
+    }
+
+    fn stderr_text() -> str {
+        mstdio_stderr_text(state)
+    }
+
+    fn stdin_left() -> u64 {
+        mstdio_stdin_left(state)
+    }
+
+    fn exit_code() -> Option<u8> {
+        mstdio_exit_code(state)
+    }
+}
+
+pub fn MockStdio.feed_stdin(text: str) needs { MockStdioControl } {
+    MockStdioControl.feed_stdin(text)
+}
+
+pub fn MockStdio.reset() needs { MockStdioControl } {
+    MockStdioControl.reset()
+}
+
+pub fn MockStdio.clear_stdout() needs { MockStdioControl } {
+    MockStdioControl.clear_stdout()
+}
+
+pub fn MockStdio.clear_stderr() needs { MockStdioControl } {
+    MockStdioControl.clear_stderr()
+}
+
+pub fn MockStdio.stdout_text() -> str needs { MockStdioControl } {
+    MockStdioControl.stdout_text()
+}
+
+pub fn MockStdio.stderr_text() -> str needs { MockStdioControl } {
+    MockStdioControl.stderr_text()
+}
+
+pub fn MockStdio.stdin_left() -> u64 needs { MockStdioControl } {
+    MockStdioControl.stdin_left()
+}
+
+pub fn MockStdio.exit_code() -> Option<u8> needs { MockStdioControl } {
+    MockStdioControl.exit_code()
+}

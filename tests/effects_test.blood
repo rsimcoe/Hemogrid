@@ -1,0 +1,370 @@
+namespace effects
+
+// Tests for src/effects/: pure data providers, MockFs/MockClock/MockStdio,
+// and real-filesystem smoke tests.
+
+test "effects: FileRevision hashes content and matches metadata" {
+    let a = content_revision("hemo 1\n", 100)
+    let b = content_revision("hemo 1\n", 100)
+    let c = content_revision("hemo 1\nx", 100)
+    let d = content_revision("hemo 1\n", 200)
+
+    assert a == b
+    assert a.matches(b)
+    assert a.size == 7
+    assert a.content_hash == b.content_hash
+    assert a.content_hash != c.content_hash
+    assert a.size != c.size
+    assert !a.matches(c)
+    assert !a.matches(d)
+    assert d.content_hash == a.content_hash
+    assert d.mtime_ns != a.mtime_ns
+}
+
+test "effects: MockFs atomic write, revision and read" {
+    provide { MockFs } {
+        assert exists("book.hemo")? == false
+        match read_text("book.hemo") {
+            .Ok(_) => assert false
+            .Err(d) => assert d.code == E_FILE_NOT_FOUND
+        }
+
+        let v1 = "hemo 1\nsheet \"Mock\"\n"
+        let rev0 = write_atomic("book.hemo", v1)?
+        assert exists("book.hemo")? == true
+        assert read_text("book.hemo")? == v1
+        assert stat_revision("book.hemo")? == rev0
+        assert MockFs.has_file("book.hemo")
+        assert MockFs.file_count() == 1
+        assert MockFs.temp_count() == 0
+        assert MockFs.atomic_write_count() == 1
+
+        let v2 = "hemo 1\nsheet \"Mock\"\nA1: number 42\n"
+        let rev1 = write_atomic("book.hemo", v2)?
+        assert !rev0.matches(rev1)
+        assert read_text("book.hemo")? == v2
+        assert stat_revision("book.hemo")? == rev1
+        assert MockFs.file_count() == 1
+        assert MockFs.temp_count() == 0
+        assert MockFs.atomic_write_count() == 2
+    }
+}
+
+test "effects: MockFs injected failures leave target intact and clean temp state" {
+    provide { MockFs } {
+        let v1 = "hemo 1\nsheet \"Stable\"\n"
+        let rev0 = write_force("book.hemo", v1)?
+
+        MockFs.fail_writes(true)
+        match write_atomic("book.hemo", "bad") {
+            .Ok(_) => assert false
+            .Err(d) => assert d.code == E_IO
+        }
+        assert read_text("book.hemo")? == v1
+        assert stat_revision("book.hemo")? == rev0
+        assert MockFs.temp_count() == 0
+        assert MockFs.atomic_write_count() == 1
+        MockFs.fail_writes(false)
+
+        MockFs.fail_after_temp(true)
+        match write_atomic("book.hemo", "bad") {
+            .Ok(_) => assert false
+            .Err(d) => assert d.code == E_IO
+        }
+        assert read_text("book.hemo")? == v1
+        assert stat_revision("book.hemo")? == rev0
+        assert MockFs.temp_count() == 0
+        assert MockFs.atomic_write_count() == 1
+        MockFs.fail_after_temp(false)
+
+        MockFs.fail_rename(true)
+        match write_atomic("book.hemo", "bad") {
+            .Ok(_) => assert false
+            .Err(d) => assert d.code == E_IO
+        }
+        assert read_text("book.hemo")? == v1
+        assert stat_revision("book.hemo")? == rev0
+        assert MockFs.temp_count() == 0
+        assert MockFs.atomic_write_count() == 1
+        MockFs.fail_rename(false)
+
+        let v2 = "hemo 1\nsheet \"Stable\"\nA1: number 7\n"
+        let rev1 = write_if_unchanged("book.hemo", v2, rev0)?
+        assert read_text("book.hemo")? == v2
+        assert stat_revision("book.hemo")? == rev1
+        assert MockFs.temp_count() == 0
+        assert MockFs.atomic_write_count() == 2
+    }
+}
+
+test "effects: MockFs read failures and missing files" {
+    provide { MockFs } {
+        MockFs.seed("existing.hemo", "data")
+        assert exists("existing.hemo")? == true
+        assert read_text("existing.hemo")? == "data"
+
+        MockFs.fail_reads(true)
+        match read_text("existing.hemo") {
+            .Ok(_) => assert false
+            .Err(d) => assert d.code == E_IO
+        }
+        match stat_revision("existing.hemo") {
+            .Ok(_) => assert false
+            .Err(d) => assert d.code == E_IO
+        }
+        MockFs.fail_reads(false)
+
+        match read_text("missing.hemo") {
+            .Ok(_) => assert false
+            .Err(d) => assert d.code == E_FILE_NOT_FOUND
+        }
+        assert exists("missing.hemo")? == false
+
+        MockFs.external_remove("existing.hemo")
+        assert exists("existing.hemo")? == false
+        assert MockFs.file_count() == 0
+
+        MockFs.reset()
+        MockFs.seed("a.hemo", "a")
+        assert MockFs.file_count() == 1
+        MockFs.reset()
+        assert MockFs.file_count() == 0
+        assert MockFs.atomic_write_count() == 0
+    }
+}
+
+test "effects: clean revision match allows save and detects later mismatch" {
+    provide { MockFs } {
+        let rev0 = write_force("book.hemo", "v0")?
+        let loaded = load_text("book.hemo")?
+        assert loaded.content == "v0"
+        assert loaded.revision.matches(rev0)
+        assert has_external_change("book.hemo", loaded.revision)? == false
+
+        let rev1 = write_if_unchanged("book.hemo", "v1", loaded.revision)?
+        assert read_text("book.hemo")? == "v1"
+        assert !rev1.matches(loaded.revision)
+        assert has_external_change("book.hemo", loaded.revision)? == true
+
+        match write_if_unchanged("book.hemo", "stale", loaded.revision) {
+            .Ok(_) => assert false
+            .Err(d) => {
+                assert d.code == E_REVISION_CONFLICT
+                assert d.file == .Some("book.hemo")
+                assert d.message.len() > 0
+            }
+        }
+        assert read_text("book.hemo")? == "v1"
+    }
+}
+
+test "effects: external modification between load and save is a conflict" {
+    provide { MockFs } {
+        let initial = "hemo 1\nsheet \"Conflict\"\n"
+        let rev0 = write_force("book.hemo", initial)?
+        let loaded = load_text("book.hemo")?
+        assert loaded.revision.matches(rev0)
+
+        let external = "hemo 1\nsheet \"Conflict\"\nA1: text \"external\"\n"
+        MockFs.external_write("book.hemo", external)
+        assert has_external_change("book.hemo", loaded.revision)? == true
+
+        match write_if_unchanged("book.hemo", "mine", loaded.revision) {
+            .Ok(_) => assert false
+            .Err(d) => {
+                assert d.code == E_REVISION_CONFLICT
+                assert d.file == .Some("book.hemo")
+                assert d.message.len() > 0
+            }
+        }
+        assert read_text("book.hemo")? == external
+
+        let reloaded = load_text("book.hemo")?
+        assert reloaded.content == external
+        let saved = write_if_unchanged("book.hemo", "merged", reloaded.revision)?
+        assert read_text("book.hemo")? == "merged"
+        assert stat_revision("book.hemo")? == saved
+    }
+}
+
+test "effects: external removal is detected as conflict" {
+    provide { MockFs } {
+        let rev0 = write_force("book.hemo", "v0")?
+        assert has_external_change("book.hemo", rev0)? == false
+        MockFs.external_remove("book.hemo")
+        assert has_external_change("book.hemo", rev0)? == true
+
+        match write_if_unchanged("book.hemo", "v1", rev0) {
+            .Ok(_) => assert false
+            .Err(d) => assert d.code == E_REVISION_CONFLICT
+        }
+        assert exists("book.hemo")? == false
+
+        let rev1 = write_force("book.hemo", "v1")?
+        assert read_text("book.hemo")? == "v1"
+        assert stat_revision("book.hemo")? == rev1
+    }
+}
+
+test "effects: forced overwrite replaces externally modified file" {
+    provide { MockFs } {
+        let rev0 = write_force("book.hemo", "v0")?
+        let loaded = load_text("book.hemo")?
+        MockFs.external_write("book.hemo", "external")
+        assert has_external_change("book.hemo", loaded.revision)? == true
+        assert MockFs.atomic_write_count() == 1
+
+        let forced = write_force("book.hemo", "forced")?
+        assert read_text("book.hemo")? == "forced"
+        assert has_external_change("book.hemo", loaded.revision)? == true
+        assert stat_revision("book.hemo")? == forced
+        assert !forced.matches(rev0)
+        assert MockFs.atomic_write_count() == 2
+        assert MockFs.temp_count() == 0
+    }
+}
+
+test "effects: MockStdio captures streams, stdin and exit code" {
+    provide { MockStdio } {
+        Stdio.write_stdout("hello ")?
+        Stdio.write_stdout("world\n")?
+        Stdio.write_stderr("warn\n")?
+        assert MockStdio.stdout_text() == "hello world\n"
+        assert MockStdio.stderr_text() == "warn\n"
+        assert MockStdio.stdin_left() == 0
+        assert MockStdio.exit_code().is_none()
+
+        MockStdio.feed_stdin("input")
+        assert MockStdio.stdin_left() == 5
+        assert Stdio.read_stdin()? == "input"
+        assert MockStdio.stdin_left() == 0
+        assert Stdio.read_stdin()? == ""
+
+        let reported = Stdio.report_exit_code(3)
+        assert reported == 3
+        match MockStdio.exit_code() {
+            .Some(code) => assert code == 3
+            .None => assert false
+        }
+
+        MockStdio.clear_stdout()
+        assert MockStdio.stdout_text() == ""
+        assert MockStdio.stderr_text() == "warn\n"
+        MockStdio.clear_stderr()
+        assert MockStdio.stderr_text() == ""
+
+        Stdio.write_stdout("again")?
+        MockStdio.feed_stdin("more")
+        MockStdio.reset()
+        assert MockStdio.stdout_text() == ""
+        assert MockStdio.stderr_text() == ""
+        assert MockStdio.stdin_left() == 0
+        assert MockStdio.exit_code().is_none()
+    }
+}
+
+test "effects: MockClock is deterministic and controllable" {
+    provide { MockClock } {
+        assert Clock.epoch_ms() == 0
+        assert Clock.monotonic_ms() == 0
+        assert MockClock.read_epoch_ms() == 0
+        assert MockClock.read_monotonic_ms() == 0
+
+        MockClock.set(1700000000000, 500)
+        assert Clock.epoch_ms() == 1700000000000
+        assert Clock.monotonic_ms() == 500
+        assert epoch_ms() == 1700000000000
+        assert monotonic_ms() == 500
+
+        MockClock.advance(250)
+        assert Clock.epoch_ms() == 1700000000250
+        assert Clock.monotonic_ms() == 750
+        assert MockClock.read_epoch_ms() == 1700000000250
+        assert MockClock.read_monotonic_ms() == 750
+
+        MockClock.reset()
+        assert Clock.epoch_ms() == 0
+        assert Clock.monotonic_ms() == 0
+    }
+}
+
+test "effects: RealClock reports epoch and monotonic time in milliseconds" {
+    provide { std.sys.Host, RealClock } {
+        let wall_ms = epoch_ms()
+        // Plausible Unix epoch in milliseconds (between 2020-01-01 and 2100-01-01).
+        // Catches microsecond/nanosecond scaling mistakes.
+        assert wall_ms >= 1577836800000
+        assert wall_ms < 4102444800000
+
+        let m0 = monotonic_ms()
+        let m1 = monotonic_ms()
+        assert m1 >= m0
+    }
+}
+
+test "effects: real filesystem atomic write and revision smoke test" {
+    provide { std.sys.Host, RealFileSystem } {
+        let td = std.r#test.TempDir.with_prefix("hemo_effects_")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path = td.join("book.hemo")?
+
+        assert exists(path)? == false
+        match load_text(path) {
+            .Ok(_) => assert false
+            .Err(d) => assert d.code == E_FILE_NOT_FOUND
+        }
+
+        let content = "hemo 1\nsheet \"Smoke\"\n"
+        let rev0 = write_force(path, content)?
+        assert exists(path)? == true
+        assert read_text(path)? == content
+        assert stat_revision(path)? == rev0
+
+        let loaded = load_text(path)?
+        assert loaded.content == content
+        assert loaded.revision.matches(rev0)
+        assert has_external_change(path, loaded.revision)? == false
+
+        let updated = "hemo 1\nsheet \"Smoke\"\nA1: number 42\n"
+        let rev1 = write_if_unchanged(path, updated, loaded.revision)?
+        assert read_text(path)? == updated
+        assert stat_revision(path)? == rev1
+        assert has_external_change(path, loaded.revision)? == true
+        assert has_external_change(path, rev1)? == false
+
+        let entries = std.sys.Fs.list(td.path())?
+        assert entries.len() == 1
+    }
+}
+
+test "effects: real filesystem external change conflict and forced overwrite" {
+    provide { std.sys.Host, RealFileSystem } {
+        let td = std.r#test.TempDir.with_prefix("hemo_effects_conflict_")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path = td.join("book.hemo")?
+
+        let rev0 = write_force(path, "v0")?
+        let loaded = load_text(path)?
+        assert loaded.revision.matches(rev0)
+
+        // Simulate an external writer changing the file on disk.
+        std.sys.Fs.write(path, std.bytes.of_str("external"))?
+        assert has_external_change(path, loaded.revision)? == true
+
+        match write_if_unchanged(path, "mine", loaded.revision) {
+            .Ok(_) => assert false
+            .Err(d) => {
+                assert d.code == E_REVISION_CONFLICT
+                assert d.file == .Some(path.clone())
+            }
+        }
+        assert read_text(path)? == "external"
+
+        let forced = write_force(path, "forced")?
+        assert read_text(path)? == "forced"
+        assert stat_revision(path)? == forced
+
+        let entries = std.sys.Fs.list(td.path())?
+        assert entries.len() == 1
+    }
+}
