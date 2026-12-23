@@ -1,0 +1,427 @@
+namespace tests.property.parity
+
+// Seeded property test (Task P5A):
+// After every edit in deterministic random edit sequences, the incremental
+// Engine must match a fresh full recalculation bit-for-bit (values, errors,
+// dependency graph counts and parsed AST count).
+//
+// PRNG: fixed constant seeds with a Lehmer LCG modulo 2^31-1 (all arithmetic
+// stays well inside u64). Failure helpers print the seed and step.
+
+const GRID_COLS: u64 = 5
+const GRID_ROWS: u64 = 12
+const STEPS_PER_SEED: u64 = 110
+const LCG_MOD: u64 = 2147483647
+const LCG_MUL: u64 = 48271
+
+// ---------------------------------------------------------------------------
+// Deterministic PRNG
+// ---------------------------------------------------------------------------
+
+priv fn lcg_next(mut state: u64) -> u64 {
+    state = (state * LCG_MUL) % LCG_MOD
+    state
+}
+
+priv fn lcg_below(mut state: u64, n: u64) -> u64 {
+    let r = lcg_next(mut state)
+    r % n
+}
+
+// ---------------------------------------------------------------------------
+// Address/style/string helpers
+// ---------------------------------------------------------------------------
+
+priv fn col_at(c: u32) -> model.Col {
+    match model.Col.check(c) {
+        .Some(v) => v
+        .None => {
+            let z: model.Col = 0
+            z
+        }
+    }
+}
+
+priv fn row_at(r: u32) -> model.Row {
+    match model.Row.check(r) {
+        .Some(v) => v
+        .None => {
+            let z: model.Row = 0
+            z
+        }
+    }
+}
+
+priv fn cell_at(c: u32, r: u32) -> model.CellAddr {
+    model.CellAddr { col: col_at(c), row: row_at(r) }
+}
+
+priv fn rand_addr(mut state: u64) -> model.CellAddr {
+    let c = lcg_below(mut state, GRID_COLS).to_u32()
+    let r = lcg_below(mut state, GRID_ROWS).to_u32()
+    cell_at(c, r)
+}
+
+priv fn cat(a: str, b: str) -> str {
+    let out: str = ""
+    std.text.push(mut out, a)
+    std.text.push(mut out, b)
+    out
+}
+
+priv fn cat3(a: str, b: str, c: str) -> str {
+    let out: str = ""
+    std.text.push(mut out, a)
+    std.text.push(mut out, b)
+    std.text.push(mut out, c)
+    out
+}
+
+priv fn cat4(a: str, b: str, c: str, d: str) -> str {
+    let out: str = ""
+    std.text.push(mut out, a)
+    std.text.push(mut out, b)
+    std.text.push(mut out, c)
+    std.text.push(mut out, d)
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Failure reporting (prints seed + step before tripping the assertion)
+// ---------------------------------------------------------------------------
+
+priv fn fail_at(seed: u64, step: u64, what: str) {
+    dbg(seed)
+    dbg(step)
+    dbg(what.clone())
+    assert false
+}
+
+// ---------------------------------------------------------------------------
+// Bit-for-bit value comparison
+// ---------------------------------------------------------------------------
+
+priv fn value_bits_eq(a: model.Value, b: model.Value) -> bool {
+    match a {
+        .Empty => match b {
+            .Empty => true
+            _ => false
+        }
+        .Number(x) => match b {
+            .Number(y) => std.f64.to_bits(x) == std.f64.to_bits(y)
+            _ => false
+        }
+        .Text(x) => match b {
+            .Text(y) => x == y
+            _ => false
+        }
+        .Bool(x) => match b {
+            .Bool(y) => x == y
+            _ => false
+        }
+        .Error(x) => match b {
+            .Error(y) => x == y
+            _ => false
+        }
+    }
+}
+
+priv fn assert_values_bit_equal(
+    a: Map<model.CellAddr, model.Value>,
+    b: Map<model.CellAddr, model.Value>,
+    seed: u64,
+    step: u64,
+    what: str,
+) {
+    if a.len() != b.len() {
+        fail_at(seed, step, what)
+    }
+    for k in a.keys_view() {
+        match a.get_cloned(k) {
+            .Some(av) => match b.get_cloned(k) {
+                .Some(bv) => {
+                    if !value_bits_eq(av, bv) {
+                        fail_at(seed, step, what)
+                    }
+                }
+                .None => fail_at(seed, step, what)
+            },
+            .None => fail_at(seed, step, what)
+        }
+    }
+}
+
+priv fn assert_incremental_matches_full(e: engine.Engine, seed: u64, step: u64) {
+    let full = engine.Engine.new(e.workbook.clone())
+    assert_values_bit_equal(e.values, full.values, seed, step, "values mismatch vs full recalc")
+    if e.asts.len() != full.asts.len() {
+        fail_at(seed, step, "asts count mismatch")
+    }
+    if e.graph.direct_edge_count() != full.graph.direct_edge_count() {
+        fail_at(seed, step, "direct edge count mismatch")
+    }
+    if e.graph.range_subscription_count() != full.graph.range_subscription_count() {
+        fail_at(seed, step, "range subscription count mismatch")
+    }
+    // Display strings (formatting + errors) must also match for every grid cell.
+    let r: u32 = 0
+    while r < GRID_ROWS.to_u32() + 2 {
+        let c: u32 = 0
+        while c < GRID_COLS.to_u32() + 2 {
+            let a = cell_at(c, r)
+            if engine.cell_display(e, a) != engine.cell_display(full, a) {
+                fail_at(seed, step, "display mismatch vs full recalc")
+            }
+            c += 1
+        }
+        r += 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Random edit generators
+// ---------------------------------------------------------------------------
+
+priv fn random_number(mut state: u64) -> f64 {
+    let a = lcg_below(mut state, 15).to_i64() - 7
+    let b = lcg_below(mut state, 4)
+    a.to_f64() + b.to_f64() * 0.25
+}
+
+priv fn random_text(mut state: u64) -> str {
+    let pick = lcg_below(mut state, 6)
+    if pick == 0 {
+        return ""
+    }
+    if pick == 1 {
+        return "alpha"
+    }
+    if pick == 2 {
+        return "quoted \"text\""
+    }
+    if pick == 3 {
+        return "tab\tline"
+    }
+    if pick == 4 {
+        return "héllo 漢"
+    }
+    "beta gamma"
+}
+
+priv fn point_formula(a: model.CellAddr, b: model.CellAddr, kind: u64) -> str {
+    let at = model.format_cell_addr(a)
+    let bt = model.format_cell_addr(b)
+    if kind == 0 {
+        return cat3("=", at, cat("+", bt))
+    }
+    if kind == 1 {
+        return cat3("=", at, cat("-", bt))
+    }
+    if kind == 2 {
+        return cat3("=", at, cat("*", bt))
+    }
+    if kind == 3 {
+        return cat3("=", at, cat("/", bt))
+    }
+    if kind == 4 {
+        return cat3("=", at, cat("&", bt))
+    }
+    cat4("=", at, ">", bt)
+}
+
+priv fn range_formula(a: model.CellAddr, b: model.CellAddr, kind: u64) -> str {
+    let at = model.format_cell_addr(a)
+    let bt = model.format_cell_addr(b)
+    let range = cat3(at, ":", bt)
+    if kind == 0 {
+        return cat3("=SUM(", range, ")")
+    }
+    if kind == 1 {
+        return cat3("=AVERAGE(", range, ")")
+    }
+    if kind == 2 {
+        return cat3("=MIN(", range, ")")
+    }
+    cat3("=MAX(", range, ")")
+}
+
+priv fn random_formula(mut state: u64) -> str {
+    let a = rand_addr(mut state)
+    let b = rand_addr(mut state)
+    let kind = lcg_below(mut state, 12)
+    if kind <= 4 {
+        return point_formula(a, b, lcg_below(mut state, 6))
+    }
+    if kind == 5 {
+        return range_formula(a, b, lcg_below(mut state, 4))
+    }
+    if kind == 6 {
+        return "=1/0"
+    }
+    if kind == 7 {
+        let at = model.format_cell_addr(a)
+        let bt = model.format_cell_addr(b)
+        return cat4("=IF(", at, ">0,", cat(bt, ",\"no\")"))
+    }
+    if kind == 8 {
+        let at = model.format_cell_addr(a)
+        return cat3("=ROUND(", at, ",2)")
+    }
+    if kind == 9 {
+        // Reference to a literal error token (valid formula input).
+        return "=#REF!+1"
+    }
+    if kind == 10 {
+        return "=LEN(CONCAT(\"ab\",\"cd\"))"
+    }
+    let at = model.format_cell_addr(a)
+    let bt = model.format_cell_addr(b)
+    let range = cat3(at, ":", bt)
+    return cat3("=VLOOKUP(\"k\",", range, ",1,FALSE)")
+}
+
+priv fn random_clip_range(mut state: u64) -> model.Range {
+    let a = rand_addr(mut state)
+    let bcol = lcg_below(mut state, 3).to_u32()
+    let brow = lcg_below(mut state, 3).to_u32()
+    let max_c = (GRID_COLS - 1).to_u32()
+    let max_r = (GRID_ROWS - 1).to_u32()
+    let ac: u32 = a.col
+    let ar: u32 = a.row
+    let bc: u32 = if ac + bcol > max_c { max_c } else { ac + bcol }
+    let br: u32 = if ar + brow > max_r { max_r } else { ar + brow }
+    model.Range.normalize(a, model.CellAddr { col: col_at(bc), row: row_at(br) })
+}
+
+// ---------------------------------------------------------------------------
+// Property test
+// ---------------------------------------------------------------------------
+
+test "property: incremental recalc matches fresh full recalculation after every seeded edit" {
+    let seeds: Vec<u64> = [12345, 67890, 20261223]
+    let si: u64 = 0
+    while si < seeds.len() {
+        let seed = seeds[si]
+        let rng: u64 = seed
+        let e = engine.Engine.new(model.Workbook.new())
+
+        // Seed a small connected base so early edits exercise dependencies.
+        let _ = e.set_input(cell_at(0, 0), model.CellInput.Number(2.0))
+        let _ = e.set_input(cell_at(1, 0), model.CellInput.Number(3.0))
+        let _ = e.set_input(cell_at(2, 0), model.CellInput.Formula("=A1+B1"))
+        let _ = e.set_input(cell_at(0, 1), model.CellInput.Formula("=SUM(A1:C1)"))
+        assert_incremental_matches_full(e, seed, 0)
+
+        let step: u64 = 0
+        while step < STEPS_PER_SEED {
+            let op = lcg_below(mut rng, 13)
+            if op == 0 {
+                let a = rand_addr(mut rng)
+                let n = random_number(mut rng)
+                let res = e.set_input(a, model.CellInput.Number(n))
+                if !res.committed {
+                    fail_at(seed, step, "number edit unexpectedly rejected")
+                }
+            } else if op == 1 {
+                let a = rand_addr(mut rng)
+                let t = random_text(mut rng)
+                let res = e.set_input(a, model.CellInput.Text(t))
+                if !res.committed {
+                    fail_at(seed, step, "text edit unexpectedly rejected")
+                }
+            } else if op == 2 {
+                let a = rand_addr(mut rng)
+                let b = lcg_below(mut rng, 2) == 1
+                let res = e.set_input(a, model.CellInput.Bool(b))
+                if !res.committed {
+                    fail_at(seed, step, "bool edit unexpectedly rejected")
+                }
+            } else if op == 3 {
+                let a = rand_addr(mut rng)
+                let src = point_formula(rand_addr(mut rng), rand_addr(mut rng), lcg_below(mut rng, 6))
+                let res = e.set_input(a, model.CellInput.Formula(src))
+                if !res.committed {
+                    fail_at(seed, step, "point formula edit unexpectedly rejected")
+                }
+            } else if op == 4 {
+                let a = rand_addr(mut rng)
+                let src = range_formula(rand_addr(mut rng), rand_addr(mut rng), lcg_below(mut rng, 4))
+                let res = e.set_input(a, model.CellInput.Formula(src))
+                if !res.committed {
+                    fail_at(seed, step, "range formula edit unexpectedly rejected")
+                }
+            } else if op == 5 {
+                // Replace whatever is there with a random mixed formula/literal.
+                let a = rand_addr(mut rng)
+                let src = random_formula(mut rng)
+                let res = e.set_input(a, model.CellInput.Formula(src))
+                if !res.committed {
+                    fail_at(seed, step, "mixed formula replacement unexpectedly rejected")
+                }
+            } else if op == 6 {
+                let a = rand_addr(mut rng)
+                let res = e.set_input(a, model.CellInput.Empty)
+                if !res.committed {
+                    fail_at(seed, step, "single clear unexpectedly rejected")
+                }
+            } else if op == 7 {
+                let r = random_clip_range(mut rng)
+                let res = e.clear_range(r)
+                if !res.committed {
+                    fail_at(seed, step, "range clear unexpectedly rejected")
+                }
+            } else if op == 8 {
+                let r = random_clip_range(mut rng)
+                let clip = e.copy_range(r)
+                let target = rand_addr(mut rng)
+                let res = e.paste(clip, target)
+                if !res.committed {
+                    fail_at(seed, step, "paste unexpectedly rejected")
+                }
+            } else if op == 9 {
+                // Overwrite with a literal after a formula (formula replacement path).
+                let a = rand_addr(mut rng)
+                let pick = lcg_below(mut rng, 2)
+                let input: model.CellInput = if pick == 0 {
+                    .Number(random_number(mut rng))
+                } else {
+                    .Text(random_text(mut rng))
+                }
+                let res = e.set_input(a, input)
+                if !res.committed {
+                    fail_at(seed, step, "literal replacement unexpectedly rejected")
+                }
+            } else if op == 10 {
+                let done = e.undo()
+                if done {
+                    // Parity is checked below regardless.
+                }
+            } else if op == 11 {
+                let done = e.redo()
+                if done {
+                    // Parity is checked below regardless.
+                }
+            } else {
+                // Paste a copy of a random single cell onto a random target.
+                let a = rand_addr(mut rng)
+                let clip = e.copy_range(model.Range.normalize(a, a))
+                let target = rand_addr(mut rng)
+                let res = e.paste(clip, target)
+                if !res.committed {
+                    fail_at(seed, step, "single-cell paste unexpectedly rejected")
+                }
+            }
+
+            assert_incremental_matches_full(e, seed, step + 1)
+            step += 1
+        }
+
+        // Final full parity plus a full recalc on the same engine.
+        let diags = engine.Engine.recalc_all(mut e)
+        let _ = diags
+        let full = engine.Engine.new(e.workbook.clone())
+        assert_values_bit_equal(e.values, full.values, seed, STEPS_PER_SEED, "post recalc_all values mismatch")
+        si += 1
+    }
+    assert si == seeds.len()
+}

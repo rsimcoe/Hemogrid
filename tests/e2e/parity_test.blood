@@ -1,0 +1,1354 @@
+namespace tests.e2e.parity
+
+// End-to-end parity tests (Task P5B): windowless UI state machine + semantic
+// command layer vs. headless `hemo` CLI, plus command-surface and source-hygiene
+// audits. All host interaction goes through in-memory Mock* providers; source
+// scanning reads repository files through std.sys.Fs in tests only.
+
+// ---------------------------------------------------------------------------
+// Small string / address helpers
+// ---------------------------------------------------------------------------
+
+priv fn cat(a: str, b: str) -> str {
+    let out: str = ""
+    std.text.push(mut out, a)
+    std.text.push(mut out, b)
+    out
+}
+
+priv fn cat3(a: str, b: str, c: str) -> str {
+    let out: str = ""
+    std.text.push(mut out, a)
+    std.text.push(mut out, b)
+    std.text.push(mut out, c)
+    out
+}
+
+priv fn lower_ascii_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' {
+        b + 32
+    } else {
+        b
+    }
+}
+
+/// ASCII case-insensitive substring search (used to scan for forbidden tokens
+/// without embedding the forbidden spelling literally in this test source).
+priv fn ci_contains(haystack: str, needle: str) -> bool {
+    if needle.len() == 0 || needle.len() > haystack.len() {
+        return false
+    }
+    let last = haystack.len() - needle.len()
+    let i: u64 = 0
+    while i <= last {
+        let j: u64 = 0
+        let ok = true
+        while j < needle.len() && ok {
+            if lower_ascii_byte(haystack.byte(i + j)) != lower_ascii_byte(needle.byte(j)) {
+                ok = false
+            }
+            j += 1
+        }
+        if ok {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn quote_token(s: str) -> str {
+    let out: str = "\""
+    std.text.push(mut out, s)
+    std.text.push(mut out, "\"")
+    out
+}
+
+priv fn e2e_addr(a1: str) -> model.CellAddr {
+    match model.parse_cell_addr(a1) {
+        .Ok(a) => a
+        .Err(_) => {
+            assert false
+            model.CellAddr { col: 0, row: 0 }
+        }
+    }
+}
+
+priv fn e2e_reset() needs { effects.MockFsControl, effects.MockClockControl, effects.MockStdioControl } {
+    effects.MockFs.reset()
+    effects.MockClock.reset()
+    effects.MockStdio.reset()
+}
+
+// ---------------------------------------------------------------------------
+// JSON helpers (same shapes as cli_test)
+// ---------------------------------------------------------------------------
+
+priv fn parse_json(text: str) -> std.json.Value {
+    let v: std.json.Value = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    v
+}
+
+priv fn jget(v: std.json.Value, key: str) -> std.json.Value {
+    let got: Option<std.json.Value> = try { .Some(std.json.Value.get(v, key)?) } catch { std.NotFound { .. } => .None }
+    match got {
+        .Some(x) => x
+        .None => std.json.Value.Null
+    }
+}
+
+priv fn jget_str(v: std.json.Value, key: str) -> str {
+    let f = jget(v, key)
+    match f.as_str() {
+        .Some(s) => s
+        .None => ""
+    }
+}
+
+priv fn jget_u64(v: std.json.Value, key: str) -> u64 {
+    let f = jget(v, key)
+    match f.as_u64() {
+        .Some(n) => n
+        .None => 999999999
+    }
+}
+
+priv fn jget_bool(v: std.json.Value, key: str) -> bool {
+    let f = jget(v, key)
+    match f.as_bool() {
+        .Some(b) => b
+        .None => false
+    }
+}
+
+priv fn jat(v: std.json.Value, i: u64) -> std.json.Value {
+    let got: Option<std.json.Value> = try { .Some(std.json.Value.at(v, i)?) } catch { std.NotFound { .. } => .None }
+    match got {
+        .Some(x) => x
+        .None => std.json.Value.Null
+    }
+}
+
+priv fn jat_str(v: std.json.Value, i: u64) -> str {
+    let item = jat(v, i)
+    match item.as_str() {
+        .Some(s) => s
+        .None => ""
+    }
+}
+
+priv fn jlen(v: std.json.Value) -> u64 {
+    std.json.Value.len(v)
+}
+
+priv fn diag_has_code(diag_env: std.json.Value, code: str) -> bool {
+    let ds = jget(diag_env, "diagnostics")
+    let n = jlen(ds)
+    let i: u64 = 0
+    while i < n {
+        if jget_str(jat(ds, i), "code") == code {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn vec_has(xs: Vec<str>, needle: str) -> bool {
+    for x in xs {
+        if x == needle {
+            return true
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// UI mock shell (hemo_ui.state + commands.execute + apply_command_result)
+// ---------------------------------------------------------------------------
+
+priv fn ui_empty() -> hemo_ui.state.UiState {
+    hemo_ui.state.UiState.empty()
+}
+
+priv fn ui_apply(mut st: hemo_ui.state.UiState, action: hemo_ui.state.UiAction) needs { effects.FileSystem } {
+    match action {
+        .ExecuteCommand { line } => {
+            let res = commands.execute(mut st.session, line)
+            hemo_ui.state.apply_command_result(mut st, res)
+        }
+        .None => {}
+        .Redraw => {}
+    }
+}
+
+priv fn ui_press(mut st: hemo_ui.state.UiState, ev: hemo_ui.state.KeyEvent) needs { effects.FileSystem } {
+    let action = hemo_ui.state.handle_key(mut st, ev)
+    ui_apply(mut st, action)
+}
+
+priv fn ui_press_ch(mut st: hemo_ui.state.UiState, ch: str) needs { effects.FileSystem } {
+    ui_press(mut st, hemo_ui.state.key_char(ch))
+}
+
+priv fn ui_press_special(mut st: hemo_ui.state.UiState, code: hemo_ui.state.KeyCode) needs { effects.FileSystem } {
+    ui_press(mut st, hemo_ui.state.key_special(code))
+}
+
+priv fn ui_press_ctrl(mut st: hemo_ui.state.UiState, ch: str) needs { effects.FileSystem } {
+    ui_press(mut st, hemo_ui.state.key_ctrl(ch))
+}
+
+priv fn ui_type(mut st: hemo_ui.state.UiState, text: str) needs { effects.FileSystem } {
+    let i: u64 = 0
+    while i < text.len() {
+        let ch: str = text[i..i + 1].clone()
+        ui_press_ch(mut st, ch)
+        i += 1
+    }
+}
+
+priv fn ui_cmd(mut st: hemo_ui.state.UiState, line: str) needs { effects.FileSystem } {
+    ui_press_ch(mut st, ":")
+    ui_type(mut st, line)
+    ui_press_special(mut st, .Enter)
+}
+
+priv fn ui_goto(mut st: hemo_ui.state.UiState, a1: str) needs { effects.FileSystem } {
+    let line = cat("goto ", a1)
+    ui_cmd(mut st, line)
+}
+
+/// Navigate with `:goto` and enter the value in Insert mode with scripted keys.
+priv fn ui_type_into(mut st: hemo_ui.state.UiState, a1: str, text: str) needs { effects.FileSystem } {
+    ui_goto(mut st, a1)
+    ui_press_ch(mut st, "i")
+    ui_type(mut st, text)
+    ui_press_special(mut st, .Esc)
+}
+
+priv fn ui_input_is_empty(st: hemo_ui.state.UiState, a1: str) -> bool {
+    match engine.cell_input(st.session.engine, e2e_addr(a1)) {
+        .Empty => true
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CLI capture helpers (effects.MockFs + MockClock + MockStdio)
+// ---------------------------------------------------------------------------
+
+/// Run one CLI invocation and capture (exit_code, stdout, stderr).
+priv fn cli_capture(args: Vec<str>) -> (u8, str, str) needs { effects.FileSystem, effects.Clock, effects.Stdio, effects.MockStdioControl } {
+    effects.MockStdio.reset()
+    let code = cli.run_cli(args)
+    let out = effects.MockStdio.stdout_text()
+    let err = effects.MockStdio.stderr_text()
+    (code, out, err)
+}
+
+priv fn mutate_args(file: str, cmds: Vec<str>, force: bool) -> Vec<str> {
+    let args: Vec<str> = ["mutate"]
+    args.push(file.clone())
+    for c in cmds {
+        args.push("--cmd")
+        args.push(c.clone())
+    }
+    if force {
+        args.push("--force")
+    }
+    args
+}
+
+priv fn ui_nonempty_count(st: hemo_ui.state.UiState) -> u64 {
+    let sheet = st.session.engine.workbook.sheets[0]
+    let n: u64 = 0
+    for key in sheet.inputs.keys_view() {
+        match sheet.inputs.get_view(key) {
+            .Some(v) => {
+                if !(v is .Empty) {
+                    n += 1
+                }
+            }
+            .None => {}
+        }
+    }
+    n
+}
+
+/// Compare every cell returned by `hemo read --range` with the UI session's
+/// engine input/value/display/style/error JSON shapes.
+priv fn assert_ui_matches_cli_cells(st: hemo_ui.state.UiState, cells: std.json.Value) {
+    let n = jlen(cells)
+    let i: u64 = 0
+    while i < n {
+        let c = jat(cells, i)
+        let addr_str = jget_str(c, "addr")
+        let addr = e2e_addr(addr_str)
+        let ui_input = engine.cell_input(st.session.engine, addr)
+        let ui_value = engine.cell_value(st.session.engine, addr)
+        let ui_style = engine.resolved_style(st.session.engine, addr)
+        let ui_disp = engine.cell_display(st.session.engine, addr)
+        assert ui_disp == jget_str(c, "display")
+        assert std.json.Value.encode(commands.input_json(ui_input)) == std.json.Value.encode(jget(c, "input"))
+        assert std.json.Value.encode(commands.value_json(ui_value)) == std.json.Value.encode(jget(c, "value"))
+        assert std.json.Value.encode(commands.style_json(ui_style)) == std.json.Value.encode(jget(c, "style"))
+        let err_opt: Option<model.ErrorCode> = match ui_value {
+            .Error(e) => .Some(e)
+            _ => .None
+        }
+        assert std.json.Value.encode(commands.error_json(err_opt)) == std.json.Value.encode(jget(c, "error"))
+        i += 1
+    }
+}
+
+/// Compare CLI inspect JSON data with the UI session's engine.inspect result.
+priv fn assert_ui_inspect_matches(st: hemo_ui.state.UiState, data: std.json.Value, addr_str: str) {
+    let addr = e2e_addr(addr_str)
+    let info = engine.inspect(st.session.engine, addr)
+    assert jget_str(data, "addr") == addr_str
+    assert jget_str(data, "display") == info.display
+    assert std.json.Value.encode(commands.input_json(info.input)) == std.json.Value.encode(jget(data, "input"))
+    assert std.json.Value.encode(commands.value_json(info.value)) == std.json.Value.encode(jget(data, "value"))
+    assert std.json.Value.encode(commands.style_json(info.style)) == std.json.Value.encode(jget(data, "style"))
+    assert std.json.Value.encode(commands.error_json(info.error)) == std.json.Value.encode(jget(data, "error"))
+
+    let precs = jget(data, "precedents")
+    assert jlen(precs) == info.precedents.len()
+    let i: u64 = 0
+    while i < info.precedents.len() {
+        assert jat_str(precs, i) == model.format_cell_addr(info.precedents[i])
+        i += 1
+    }
+    let ranges = jget(data, "ranges")
+    assert jlen(ranges) == info.ranges.len()
+    i = 0
+    while i < info.ranges.len() {
+        assert jat_str(ranges, i) == commands.format_range(info.ranges[i])
+        i += 1
+    }
+    let deps = jget(data, "dependents")
+    assert jlen(deps) == info.dependents.len()
+    i = 0
+    while i < info.dependents.len() {
+        assert jat_str(deps, i) == model.format_cell_addr(info.dependents[i])
+        i += 1
+    }
+}
+
+/// Compare CLI explain JSON data with the UI session's engine.explain result.
+priv fn assert_ui_explain_matches(st: hemo_ui.state.UiState, data: std.json.Value, addr_str: str) {
+    let addr = e2e_addr(addr_str)
+    let ex = engine.explain(st.session.engine, addr)
+    assert jget_str(data, "addr") == addr_str
+    assert jget_str(data, "display") == ex.display
+    assert std.json.Value.encode(commands.input_json(ex.input)) == std.json.Value.encode(jget(data, "input"))
+    assert std.json.Value.encode(commands.value_json(ex.value)) == std.json.Value.encode(jget(data, "value"))
+    assert std.json.Value.encode(commands.error_json(ex.error)) == std.json.Value.encode(jget(data, "error"))
+    match ex.error_origin {
+        .Some(a) => assert jget_str(data, "error_origin") == model.format_cell_addr(a)
+        .None => assert jget(data, "error_origin") == std.json.Value.Null
+    }
+    match ex.error_origin_code {
+        .Some(c) => assert jget_str(data, "error_origin_code") == c.as_str()
+        .None => assert jget(data, "error_origin_code") == std.json.Value.Null
+    }
+    assert jget_bool(data, "truncated") == ex.truncated
+    let steps = jget(data, "steps")
+    assert jlen(steps) == ex.steps.len()
+    let i: u64 = 0
+    while i < ex.steps.len() {
+        let s = ex.steps[i]
+        let c = jat(steps, i)
+        assert jget_str(c, "addr") == model.format_cell_addr(s.addr)
+        assert jget_u64(c, "depth") == s.depth
+        assert jget_str(c, "display") == s.display
+        assert std.json.Value.encode(commands.input_json(s.input)) == std.json.Value.encode(jget(c, "input"))
+        assert std.json.Value.encode(commands.value_json(s.value)) == std.json.Value.encode(jget(c, "value"))
+        assert std.json.Value.encode(commands.error_json(s.error)) == std.json.Value.encode(jget(c, "error"))
+        i += 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Source scanning helpers (std.sys.Fs, tests only)
+// ---------------------------------------------------------------------------
+
+priv fn read_source_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+priv fn collect_blood_into(dir: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(dir)?
+    for e in entries {
+        let path = cat3(dir, "/", e.name)
+        match e.kind {
+            .Dir => {
+                collect_blood_into(path, mut out)?
+            }
+            .File => {
+                if e.name.ends_with(".blood") {
+                    out.push(path)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn collect_blood(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    collect_blood_into(dir, mut out)?
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 1: budget workbook creation
+// ---------------------------------------------------------------------------
+
+test "e2e parity: budget workbook via UI keys vs CLI mutate yields identical bytes, values and displays" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        e2e_reset()
+        let base = "hemo 1\nsheet \"Budget\"\n"
+        effects.MockFs.seed("ui_budget.hemo", base)
+        effects.MockFs.seed("cli_budget.hemo", base)
+
+        let st = ui_empty()
+        ui_cmd(mut st, "e ui_budget.hemo")
+        assert st.status_level == .Info
+        assert st.status_message == "ok"
+        assert !st.session.dirty
+
+        // Cells typed through Insert-mode key sequences.
+        ui_type_into(mut st, "A1", "Monthly budget")
+        ui_type_into(mut st, "A2", "Rent")
+        ui_type_into(mut st, "B2", "1200")
+        ui_type_into(mut st, "A3", "Food")
+        ui_type_into(mut st, "B3", "350.5")
+        ui_type_into(mut st, "A4", "Tax rate")
+        ui_type_into(mut st, "B4", "0.2")
+        ui_type_into(mut st, "A5", "Total")
+        ui_type_into(mut st, "B5", "=SUM(B2:B3)")
+        ui_type_into(mut st, "A6", "With tax")
+        ui_type_into(mut st, "B6", "=B5*(1+B4)")
+        ui_type_into(mut st, "A7", "Paid")
+        ui_type_into(mut st, "B7", "true")
+        ui_type_into(mut st, "C1", "Notes")
+        ui_type_into(mut st, "C2", "due 1st")
+
+        // Formatting, layout and canonical save through `:` command lines.
+        ui_cmd(mut st, "format B2:B3 currency")
+        ui_cmd(mut st, "format B4 percent")
+        ui_cmd(mut st, "format B5:B6 currency")
+        ui_cmd(mut st, "format A1:B1 bold")
+        ui_cmd(mut st, "format C2 fill:#FFEEAA")
+        ui_cmd(mut st, "format A2 align:left")
+        ui_cmd(mut st, "width A 24")
+        ui_cmd(mut st, "width B 14")
+        ui_cmd(mut st, "height 1 30")
+        ui_cmd(mut st, "w")
+        assert st.status_level == .Info
+        assert st.status_message == "ok"
+        assert !st.session.dirty
+
+        // Identical workflow through the headless CLI.
+        let cmds: Vec<str> = [
+            "set A1 \"Monthly budget\"",
+            "set A2 Rent",
+            "set B2 1200",
+            "set A3 Food",
+            "set B3 350.5",
+            "set A4 \"Tax rate\"",
+            "set B4 0.2",
+            "set A5 Total",
+            "set B5 \"=SUM(B2:B3)\"",
+            "set A6 \"With tax\"",
+            "set B6 \"=B5*(1+B4)\"",
+            "set A7 Paid",
+            "set B7 true",
+            "set C1 Notes",
+            "set C2 \"due 1st\"",
+            "format B2:B3 currency",
+            "format B4 percent",
+            "format B5:B6 currency",
+            "format A1:B1 bold",
+            "format C2 fill:#FFEEAA",
+            "format A2 align:left",
+            "width A 24",
+            "width B 14",
+            "height 1 30",
+        ]
+        let cap = cli_capture(mutate_args("cli_budget.hemo", cmds, false))
+        assert cap.0 == 0
+        assert cap.2 == ""
+        let env = parse_json(cap.1)
+        assert jget_bool(env, "ok")
+        assert jget_str(env, "command") == "mutate"
+
+        // Canonical file bytes are identical.
+        let ui_bytes = effects.read_text("ui_budget.hemo")?
+        let cli_bytes = effects.read_text("cli_budget.hemo")?
+        assert ui_bytes == cli_bytes
+        assert ui_bytes.starts_with("hemo 1\nsheet \"Budget\"\n\n")
+        assert ui_bytes.contains("A1: text \"Monthly budget\"")
+        assert ui_bytes.contains("B5: formula \"=SUM(B2:B3)\"")
+        assert ui_bytes.contains("B6: formula \"=B5*(1+B4)\"")
+        assert ui_bytes.contains("format B2 currency")
+        assert ui_bytes.contains("format B4 percent")
+        assert ui_bytes.contains("format A1 bold")
+        assert ui_bytes.contains("format C2 fill:#FFEEAA")
+        assert ui_bytes.contains("width A 24")
+        assert ui_bytes.contains("height 1 30")
+
+        // Computed values and displays match `hemo read --range` cell-by-cell.
+        let cap2 = cli_capture(["read", "cli_budget.hemo", "--range", "A1:C7"])
+        assert cap2.0 == 0
+        assert cap2.2 == ""
+        let env2 = parse_json(cap2.1)
+        assert jget_bool(env2, "ok")
+        let data = jget(env2, "data")
+        let cells = jget(data, "cells")
+        assert jlen(cells) == ui_nonempty_count(st)
+        assert_ui_matches_cli_cells(st, cells)
+
+        // Spot-check UI-observed displays and CLI-parsed displays.
+        assert engine.cell_display(st.session.engine, e2e_addr("B2")) == "$$1200.00"
+        assert engine.cell_display(st.session.engine, e2e_addr("B3")) == "$$350.50"
+        assert engine.cell_display(st.session.engine, e2e_addr("B4")) == "20.00%"
+        assert engine.cell_display(st.session.engine, e2e_addr("B5")) == "$$1550.50"
+        assert engine.cell_display(st.session.engine, e2e_addr("B6")) == "$$1860.60"
+        assert engine.cell_display(st.session.engine, e2e_addr("B7")) == "TRUE"
+
+        let i: u64 = 0
+        while i < jlen(cells) {
+            let c = jat(cells, i)
+            let a = jget_str(c, "addr")
+            if a == "B2" {
+                assert jget_str(c, "display") == "$$1200.00"
+            }
+            if a == "B5" {
+                assert jget_str(c, "display") == "$$1550.50"
+            }
+            if a == "B6" {
+                assert jget_str(c, "display") == "$$1860.60"
+            }
+            if a == "C2" {
+                assert jget_str(c, "display") == "due 1st"
+            }
+            i += 1
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 2: copy/paste with relative, absolute and mixed references
+// ---------------------------------------------------------------------------
+
+test "e2e parity: copy/paste translates relative and absolute references identically in UI and CLI" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        e2e_reset()
+        let initial = "hemo 1\nsheet \"Copy\"\n\nA1: number 10\nA2: number 20\nA3: number 30\nA4: number 11\nA5: number 13\nB1: formula \"=A1*2\"\nB2: formula \"=$$A$$1+A2\"\nB3: formula \"=A$$1+$$A3\"\nC1: number 4\nC2: number 5\nC3: number 7\nC4: number 9\n"
+        effects.MockFs.seed("ui_copy.hemo", initial)
+        effects.MockFs.seed("cli_copy.hemo", initial)
+
+        let st = ui_empty()
+        ui_cmd(mut st, "e ui_copy.hemo")
+        assert !st.session.dirty
+
+        // Visual copy B1:B3 and paste at D2 through y/p key sequences.
+        ui_goto(mut st, "B1")
+        ui_press_ch(mut st, "v")
+        ui_press_special(mut st, .Down)
+        ui_press_special(mut st, .Down)
+        assert st.active == e2e_addr("B3")
+        ui_press_ch(mut st, "y")
+        assert st.mode == .Normal
+        assert st.status_message == "copied B1:B3"
+        ui_goto(mut st, "D2")
+        ui_press_ch(mut st, "p")
+        assert st.status_message == "pasted at D2"
+
+        // Single-cell copy B1 (`=A1*2`) to B5 with Normal-mode y/p.
+        ui_goto(mut st, "B1")
+        ui_press_ch(mut st, "y")
+        assert st.status_message == "copied B1"
+        ui_goto(mut st, "B5")
+        ui_press_ch(mut st, "p")
+        assert st.status_message == "pasted at B5"
+        ui_cmd(mut st, "w")
+        assert !st.session.dirty
+
+        // CLI mutate runs the equivalent semantic commands.
+        let cmds: Vec<str> = ["goto B1", "copy B1:B3", "goto D2", "paste", "copy B1", "goto B5", "paste"]
+        let cap = cli_capture(mutate_args("cli_copy.hemo", cmds, false))
+        assert cap.0 == 0
+        assert cap.2 == ""
+        let env = parse_json(cap.1)
+        assert jget_bool(env, "ok")
+
+        let ui_bytes = effects.read_text("ui_copy.hemo")?
+        let cli_bytes = effects.read_text("cli_copy.hemo")?
+        assert ui_bytes == cli_bytes
+
+        // Translated formulas and computed results.
+        assert engine.cell_input(st.session.engine, e2e_addr("D2")) == model.CellInput.Formula("=C2*2")
+        assert engine.cell_input(st.session.engine, e2e_addr("D3")) == model.CellInput.Formula("=$$A$$1+C3")
+        assert engine.cell_input(st.session.engine, e2e_addr("D4")) == model.CellInput.Formula("=C$$1+$$A4")
+        assert engine.cell_input(st.session.engine, e2e_addr("B5")) == model.CellInput.Formula("=A5*2")
+        assert engine.cell_display(st.session.engine, e2e_addr("D2")) == "10"
+        assert engine.cell_display(st.session.engine, e2e_addr("D3")) == "17"
+        assert engine.cell_display(st.session.engine, e2e_addr("D4")) == "15"
+        assert engine.cell_display(st.session.engine, e2e_addr("B5")) == "26"
+
+        let cap2 = cli_capture(["read", "cli_copy.hemo", "--range", "A1:E5"])
+        assert cap2.0 == 0
+        assert cap2.2 == ""
+        let env2 = parse_json(cap2.1)
+        assert jget_bool(env2, "ok")
+        let cells = jget(jget(env2, "data"), "cells")
+        assert jlen(cells) == ui_nonempty_count(st)
+        assert_ui_matches_cli_cells(st, cells)
+
+        let i: u64 = 0
+        while i < jlen(cells) {
+            let c = jat(cells, i)
+            let a = jget_str(c, "addr")
+            if a == "D2" {
+                assert jget_str(jget(c, "input"), "value") == "=C2*2"
+                assert jget_str(c, "display") == "10"
+            }
+            if a == "D3" {
+                assert jget_str(jget(c, "input"), "value") == "=$$A$$1+C3"
+                assert jget_str(c, "display") == "17"
+            }
+            if a == "D4" {
+                assert jget_str(jget(c, "input"), "value") == "=C$$1+$$A4"
+                assert jget_str(c, "display") == "15"
+            }
+            if a == "B5" {
+                assert jget_str(jget(c, "input"), "value") == "=A5*2"
+                assert jget_str(c, "display") == "26"
+            }
+            i += 1
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 3: clearing a range, undo/redo and canonical save
+// ---------------------------------------------------------------------------
+
+test "e2e parity: range clear, undo/redo and canonical save match between UI and CLI" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        e2e_reset()
+        let initial = "hemo 1\n# unsorted starting document\nsheet \"Edits\"\nB3: formula \"=B2*3\"\nB1: text \"Score\"\nC1: number 99\nA1: text \"Name\"\nB2: number 10\nA2: text \"Alpha\"\nA3: text \"Beta\"\n"
+        effects.MockFs.seed("ui_edits.hemo", initial)
+        effects.MockFs.seed("cli_edits.hemo", initial)
+
+        let st = ui_empty()
+        ui_cmd(mut st, "e ui_edits.hemo")
+        assert st.status_level == .Info
+        assert !st.session.dirty
+
+        // Visual selection A2:B3 cleared with `d`.
+        ui_goto(mut st, "A2")
+        ui_press_ch(mut st, "v")
+        ui_press_special(mut st, .Down)
+        ui_press_special(mut st, .Right)
+        assert st.active == e2e_addr("B3")
+        ui_press_ch(mut st, "d")
+        assert st.mode == .Normal
+        assert ui_input_is_empty(st, "A2")
+        assert ui_input_is_empty(st, "B2")
+        assert ui_input_is_empty(st, "A3")
+        assert ui_input_is_empty(st, "B3")
+        assert st.session.dirty
+
+        // `u` restores the clear; Ctrl+r redoes it.
+        ui_press_ch(mut st, "u")
+        assert engine.cell_input(st.session.engine, e2e_addr("A2")) == model.CellInput.Text("Alpha")
+        assert engine.cell_input(st.session.engine, e2e_addr("B3")) == model.CellInput.Formula("=B2*3")
+        assert engine.cell_display(st.session.engine, e2e_addr("B3")) == "30"
+        ui_press_ctrl(mut st, "r")
+        assert ui_input_is_empty(st, "A2")
+        assert ui_input_is_empty(st, "B3")
+
+        // Normal-mode `d` clears the active cell C1; undo/redo toggle it.
+        ui_goto(mut st, "C1")
+        ui_press_ch(mut st, "d")
+        assert ui_input_is_empty(st, "C1")
+        ui_press_ch(mut st, "u")
+        assert engine.cell_input(st.session.engine, e2e_addr("C1")) == model.CellInput.Number(99.0)
+        ui_press_ctrl(mut st, "r")
+        assert ui_input_is_empty(st, "C1")
+
+        ui_cmd(mut st, "w")
+        assert !st.session.dirty
+
+        let cmds: Vec<str> = ["clear A2:B3", "undo", "redo", "goto C1", "clear", "undo", "redo"]
+        let cap = cli_capture(mutate_args("cli_edits.hemo", cmds, false))
+        assert cap.0 == 0
+        assert cap.2 == ""
+        let env = parse_json(cap.1)
+        assert jget_bool(env, "ok")
+        let data = jget(env, "data")
+        let results = jget(data, "results")
+        assert jlen(results) == 7
+        assert jget_u64(jat(results, 0), "cleared") == 4
+        assert jget_bool(jat(results, 1), "undone")
+        assert jget_bool(jat(results, 2), "redone")
+        assert jget_u64(jat(results, 4), "cleared") == 1
+        assert jget_bool(jat(results, 5), "undone")
+        assert jget_bool(jat(results, 6), "redone")
+
+        let ui_bytes = effects.read_text("ui_edits.hemo")?
+        let cli_bytes = effects.read_text("cli_edits.hemo")?
+        assert ui_bytes == cli_bytes
+        assert !ui_bytes.contains("A2:")
+        assert !ui_bytes.contains("B2:")
+        assert !ui_bytes.contains("A3:")
+        assert !ui_bytes.contains("B3:")
+        assert !ui_bytes.contains("C1:")
+        assert ui_bytes.contains("A1: text \"Name\"")
+        assert ui_bytes.contains("B1: text \"Score\"")
+        assert ui_bytes.contains("sheet \"Edits\"")
+
+        let cap2 = cli_capture(["read", "cli_edits.hemo", "--range", "A1:C3"])
+        assert cap2.0 == 0
+        let env2 = parse_json(cap2.1)
+        assert jget_bool(env2, "ok")
+        let cells = jget(jget(env2, "data"), "cells")
+        assert jlen(cells) == ui_nonempty_count(st)
+        assert jlen(cells) == 2
+        assert_ui_matches_cli_cells(st, cells)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 4: CSV import, formula mutation and CSV export
+// ---------------------------------------------------------------------------
+
+test "e2e parity: CSV import, formula mutation, save and export match between UI and CLI" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        e2e_reset()
+        let csv_in = "name,qty,price\r\n\"apple, red\",2,1.5\r\npear,3,2\r\nplum,1,0.5\r\n"
+        effects.MockFs.seed("data.csv", csv_in)
+
+        let st = ui_empty()
+        ui_cmd(mut st, "import data.csv")
+        assert st.status_level == .Info
+        assert st.session.dirty
+        assert st.session.path.is_none()
+        assert engine.cell_display(st.session.engine, e2e_addr("A1")) == "name"
+        assert engine.cell_display(st.session.engine, e2e_addr("A2")) == "apple, red"
+        assert engine.cell_display(st.session.engine, e2e_addr("B2")) == "2"
+        assert engine.cell_display(st.session.engine, e2e_addr("C2")) == "1.5"
+
+        ui_cmd(mut st, "set D1 Total")
+        ui_cmd(mut st, "set D2 =B2*C2")
+        ui_cmd(mut st, "set D3 =B3*C3")
+        ui_cmd(mut st, "set D4 =B4*C4")
+        ui_cmd(mut st, "set D5 =SUM(D2:D4)")
+        ui_cmd(mut st, "format D2:D5 currency")
+        ui_cmd(mut st, "w ui_csv.hemo")
+        assert st.status_level == .Info
+        assert !st.session.dirty
+        ui_cmd(mut st, "export ui_out.csv")
+        assert st.status_level == .Info
+
+        assert engine.cell_display(st.session.engine, e2e_addr("D2")) == "$$3.00"
+        assert engine.cell_display(st.session.engine, e2e_addr("D3")) == "$$6.00"
+        assert engine.cell_display(st.session.engine, e2e_addr("D4")) == "$$0.50"
+        assert engine.cell_display(st.session.engine, e2e_addr("D5")) == "$$9.50"
+
+        // CLI: import writes the canonical base workbook; mutate adds formulas/format; export writes CSV.
+        let cap1 = cli_capture(["import", "data.csv", "cli_csv.hemo"])
+        assert cap1.0 == 0
+        assert cap1.2 == ""
+        let env1 = parse_json(cap1.1)
+        assert jget_bool(env1, "ok")
+        assert jget_u64(jget(env1, "data"), "cells") == 12
+
+        let cmds: Vec<str> = [
+            "set D1 Total",
+            "set D2 =B2*C2",
+            "set D3 =B3*C3",
+            "set D4 =B4*C4",
+            "set D5 =SUM(D2:D4)",
+            "format D2:D5 currency",
+        ]
+        let cap2 = cli_capture(mutate_args("cli_csv.hemo", cmds, false))
+        assert cap2.0 == 0
+        assert cap2.2 == ""
+        assert jget_bool(parse_json(cap2.1), "ok")
+
+        let cap3 = cli_capture(["export", "cli_csv.hemo", "cli_out.csv"])
+        assert cap3.0 == 0
+        assert cap3.2 == ""
+        let env3 = parse_json(cap3.1)
+        assert jget_bool(env3, "ok")
+        assert jget_u64(jget(env3, "data"), "cells") == 17
+
+        // Canonical workbook bytes and CSV bytes match.
+        let ui_hemo = effects.read_text("ui_csv.hemo")?
+        let cli_hemo = effects.read_text("cli_csv.hemo")?
+        assert ui_hemo == cli_hemo
+        let ui_csv = effects.read_text("ui_out.csv")?
+        let cli_csv = effects.read_text("cli_out.csv")?
+        assert ui_csv == cli_csv
+        assert ui_csv.contains("\"apple, red\",2,1.5,$$3.00\r\n")
+        assert ui_csv.contains("$$9.50")
+
+        let cap4 = cli_capture(["read", "cli_csv.hemo", "--range", "A1:D5"])
+        assert cap4.0 == 0
+        let env4 = parse_json(cap4.1)
+        assert jget_bool(env4, "ok")
+        let cells = jget(jget(env4, "data"), "cells")
+        assert jlen(cells) == ui_nonempty_count(st)
+        assert_ui_matches_cli_cells(st, cells)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 5: inspect/explain with #DIV/0! and #CIRC! error propagation
+// ---------------------------------------------------------------------------
+
+test "e2e parity: inspect/explain, #DIV/0! propagation, #CIRC! and canonical output" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        e2e_reset()
+        let errors_doc = "hemo 1\nsheet \"Errors\"\n\nA1: number 10\nA2: formula \"=1/0\"\nA3: formula \"=A2+5\"\nB1: formula \"=B2+1\"\nB2: formula \"=B1+1\"\nB3: formula \"=B2*2\"\n"
+        effects.MockFs.seed("errors.hemo", errors_doc)
+        let messy_div = "hemo 1\n# unsorted formatting check\n\nsheet \"Errors\"\nB2: number 5\nformat B2 currency\nA3: formula \"=A2+5\"\nA2: formula \"=1/0\"\nA1: number 10\n"
+        effects.MockFs.seed("ui_div.hemo", messy_div)
+        effects.MockFs.seed("cli_div.hemo", messy_div)
+
+        // UI loads the circular workbook and surfaces the diagnostic loudly.
+        let st = ui_empty()
+        ui_cmd(mut st, "e errors.hemo")
+        assert st.status_level == .Error
+        assert st.status_message.contains("E_CIRCULAR_REF")
+        assert !st.session.dirty
+
+        assert engine.cell_display(st.session.engine, e2e_addr("A2")) == "#DIV/0!"
+        assert engine.cell_display(st.session.engine, e2e_addr("A3")) == "#DIV/0!"
+        assert engine.cell_display(st.session.engine, e2e_addr("B1")) == "#CIRC!"
+        assert engine.cell_display(st.session.engine, e2e_addr("B2")) == "#CIRC!"
+        assert engine.cell_display(st.session.engine, e2e_addr("B3")) == "#CIRC!"
+        match engine.cell_value(st.session.engine, e2e_addr("A2")) {
+            .Error(e) => assert e == .Div0
+            _ => assert false
+        }
+        match engine.cell_value(st.session.engine, e2e_addr("B3")) {
+            .Error(e) => assert e == .Circ
+            _ => assert false
+        }
+
+        // UI command-layer inspect/explain succeed and report status on the state machine.
+        ui_cmd(mut st, "inspect A3")
+        assert st.status_level == .Info
+        assert st.status_message == "ok"
+        ui_cmd(mut st, "explain A3")
+        assert st.status_level == .Info
+        assert st.status_message == "ok"
+        ui_cmd(mut st, "inspect B3")
+        assert st.status_level == .Info
+        assert st.status_message == "ok"
+        ui_cmd(mut st, "explain B3")
+        assert st.status_level == .Info
+        assert st.status_message == "ok"
+
+        // CLI check reports circular diagnostics with exit 1.
+        let cap_check = cli_capture(["check", "errors.hemo"])
+        assert cap_check.0 == 1
+        let env_check = parse_json(cap_check.1)
+        assert !jget_bool(env_check, "ok")
+        let diag_env = parse_json(cap_check.2)
+        assert diag_has_code(diag_env, "E_CIRCULAR_REF")
+
+        // CLI read returns error values as cells (exit 0) and matches UI displays.
+        let cap_read = cli_capture(["read", "errors.hemo", "--range", "A1:B3"])
+        assert cap_read.0 == 0
+        assert cap_read.2 == ""
+        let env_read = parse_json(cap_read.1)
+        assert jget_bool(env_read, "ok")
+        let read_data = jget(env_read, "data")
+        assert jget_u64(read_data, "diagnostics") >= 1
+        let cells = jget(read_data, "cells")
+        assert jlen(cells) == ui_nonempty_count(st)
+        assert_ui_matches_cli_cells(st, cells)
+
+        // CLI inspect/explain payloads match the UI session's engine observations.
+        let cap_inspect_a3 = cli_capture(["inspect", "errors.hemo", "A3"])
+        assert cap_inspect_a3.0 == 0
+        assert cap_inspect_a3.2 == ""
+        let env_ia3 = parse_json(cap_inspect_a3.1)
+        assert jget_bool(env_ia3, "ok")
+        let d_ia3 = jget(env_ia3, "data")
+        assert jget_str(d_ia3, "display") == "#DIV/0!"
+        assert jget_str(d_ia3, "error") == "#DIV/0!"
+        assert jget_str(jget(d_ia3, "value"), "kind") == "error"
+        assert jget_str(jget(d_ia3, "value"), "value") == "#DIV/0!"
+        let precs_a3 = jget(d_ia3, "precedents")
+        assert jlen(precs_a3) == 1
+        assert jat_str(precs_a3, 0) == "A2"
+        assert_ui_inspect_matches(st, d_ia3, "A3")
+
+        let cap_explain_a3 = cli_capture(["explain", "errors.hemo", "A3"])
+        assert cap_explain_a3.0 == 0
+        assert cap_explain_a3.2 == ""
+        let env_ea3 = parse_json(cap_explain_a3.1)
+        assert jget_bool(env_ea3, "ok")
+        let d_ea3 = jget(env_ea3, "data")
+        assert jget_str(d_ea3, "display") == "#DIV/0!"
+        assert jget_str(d_ea3, "error") == "#DIV/0!"
+        assert jget_str(d_ea3, "error_origin") == "A2"
+        assert jget_str(d_ea3, "error_origin_code") == "#DIV/0!"
+        let steps_a3 = jget(d_ea3, "steps")
+        assert jlen(steps_a3) == 2
+        assert jget_str(jat(steps_a3, 0), "addr") == "A3"
+        assert jget_u64(jat(steps_a3, 0), "depth") == 0
+        assert jget_str(jat(steps_a3, 1), "addr") == "A2"
+        assert jget_u64(jat(steps_a3, 1), "depth") == 1
+        assert_ui_explain_matches(st, d_ea3, "A3")
+
+        let cap_inspect_b3 = cli_capture(["inspect", "errors.hemo", "B3"])
+        assert cap_inspect_b3.0 == 0
+        let env_ib3 = parse_json(cap_inspect_b3.1)
+        assert jget_bool(env_ib3, "ok")
+        let d_ib3 = jget(env_ib3, "data")
+        assert jget_str(d_ib3, "display") == "#CIRC!"
+        assert jget_str(d_ib3, "error") == "#CIRC!"
+        assert jget_str(jget(d_ib3, "value"), "kind") == "error"
+        assert jget_str(jget(d_ib3, "value"), "value") == "#CIRC!"
+        assert_ui_inspect_matches(st, d_ib3, "B3")
+
+        let cap_explain_b3 = cli_capture(["explain", "errors.hemo", "B3"])
+        assert cap_explain_b3.0 == 0
+        let env_eb3 = parse_json(cap_explain_b3.1)
+        assert jget_bool(env_eb3, "ok")
+        let d_eb3 = jget(env_eb3, "data")
+        assert jget_str(d_eb3, "display") == "#CIRC!"
+        assert jget_str(d_eb3, "error") == "#CIRC!"
+        assert jget_str(d_eb3, "error_origin_code") == "#CIRC!"
+        let origin_b3 = jget_str(d_eb3, "error_origin")
+        assert origin_b3 == "B1" || origin_b3 == "B2"
+        assert_ui_explain_matches(st, d_eb3, "B3")
+
+        // Canonical output parity for a valid workbook that contains #DIV/0! values
+        // (no parse/circular diagnostics): UI `:w` vs CLI `format`.
+        let st2 = ui_empty()
+        ui_cmd(mut st2, "e ui_div.hemo")
+        assert st2.status_level == .Info
+        assert !st2.session.dirty
+        ui_cmd(mut st2, "w")
+        assert st2.status_level == .Info
+        assert !st2.session.dirty
+
+        let cap_fmt = cli_capture(["format", "cli_div.hemo"])
+        assert cap_fmt.0 == 0
+        assert cap_fmt.2 == ""
+        assert jget_bool(parse_json(cap_fmt.1), "ok")
+
+        let ui_div_bytes = effects.read_text("ui_div.hemo")?
+        let cli_div_bytes = effects.read_text("cli_div.hemo")?
+        assert ui_div_bytes == cli_div_bytes
+        assert ui_div_bytes.starts_with("hemo 1\nsheet \"Errors\"\n\n")
+
+        let cap_read2 = cli_capture(["read", "cli_div.hemo", "--range", "A1:B3"])
+        assert cap_read2.0 == 0
+        let env_read2 = parse_json(cap_read2.1)
+        assert jget_bool(env_read2, "ok")
+        let cells2 = jget(jget(env_read2, "data"), "cells")
+        assert jlen(cells2) == ui_nonempty_count(st2)
+        assert_ui_matches_cli_cells(st2, cells2)
+        assert engine.cell_display(st2.session.engine, e2e_addr("A2")) == "#DIV/0!"
+        assert engine.cell_display(st2.session.engine, e2e_addr("A3")) == "#DIV/0!"
+        assert engine.cell_display(st2.session.engine, e2e_addr("B2")) == "$$5.00"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 6: file coordination and revision-conflict parity
+// ---------------------------------------------------------------------------
+
+test "e2e parity: external disk change causes UI :w and CLI mutate conflicts; force/reload behave as specified" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        e2e_reset()
+        let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
+        let external = "hemo 1\nsheet \"Budget\"\n\nA1: number 500\n"
+
+        // --- UI side -------------------------------------------------------
+        effects.MockFs.seed("ui_conflict.hemo", initial)
+        let st = ui_empty()
+        ui_cmd(mut st, "e ui_conflict.hemo")
+        assert st.status_level == .Info
+        assert !st.session.dirty
+
+        ui_cmd(mut st, "set A1 99")
+        assert st.session.dirty
+        assert engine.cell_display(st.session.engine, e2e_addr("A1")) == "99"
+
+        // Plain :e refuses to discard unsaved changes.
+        ui_cmd(mut st, "e")
+        assert st.status_level == .Error
+        assert st.status_message.contains("E_UNSAVED_CHANGES")
+        assert engine.cell_display(st.session.engine, e2e_addr("A1")) == "99"
+
+        // External writer changes the file after load; :w must fail loudly and not overwrite.
+        effects.MockFs.external_write("ui_conflict.hemo", external)
+        ui_cmd(mut st, "w")
+        assert st.status_level == .Error
+        assert st.status_message.contains("E_REVISION_CONFLICT")
+        assert effects.read_text("ui_conflict.hemo")? == external
+        assert effects.MockFs.atomic_write_count() == 0
+        assert st.session.dirty
+        assert engine.cell_display(st.session.engine, e2e_addr("A1")) == "99"
+
+        // :w! overwrites the external change atomically.
+        ui_cmd(mut st, "w!")
+        assert st.status_level == .Info
+        assert st.status_message == "ok"
+        assert !st.session.dirty
+        let written = effects.read_text("ui_conflict.hemo")?
+        assert written == codec.write_hemo(st.session.engine.workbook)
+        assert written.contains("A1: number 99")
+        assert !written.contains("number 500")
+        assert effects.MockFs.atomic_write_count() == 1
+
+        // :e! reloads external content, discarding nothing because the session is clean.
+        let external2 = "hemo 1\nsheet \"Budget\"\n\nA1: number 777\n"
+        effects.MockFs.external_write("ui_conflict.hemo", external2)
+        ui_cmd(mut st, "e!")
+        assert st.status_level == .Info
+        assert st.status_message == "ok"
+        assert !st.session.dirty
+        assert engine.cell_display(st.session.engine, e2e_addr("A1")) == "777"
+        assert effects.read_text("ui_conflict.hemo")? == external2
+
+        // --- CLI side (documented apply_mutations stale-session seam) ------
+        e2e_reset()
+        effects.MockFs.seed("cli_conflict.hemo", initial)
+        let session = match commands.open_session("cli_conflict.hemo") {
+            .Ok(s) => s
+            .Err(_) => {
+                assert false
+                commands.CommandSession.empty()
+            }
+        }
+        effects.MockFs.external_write("cli_conflict.hemo", external)
+
+        let cmds_stale: Vec<str> = ["set A1 99"]
+        let res = cli.apply_mutations(mut session, cmds_stale, false)
+        assert !res.ok
+        assert res.exit_code == 3
+        assert res.diagnostics.len() == 1
+        assert res.diagnostics[0].code == effects.E_REVISION_CONFLICT
+        assert res.diagnostics[0].file == .Some("cli_conflict.hemo")
+        assert effects.read_text("cli_conflict.hemo")? == external
+        assert effects.MockFs.atomic_write_count() == 0
+
+        // The conflict result emits contract envelopes with exit code 3.
+        effects.MockStdio.reset()
+        let emit_code = cli.emit_result(res)
+        assert emit_code == 3
+        match effects.MockStdio.exit_code() {
+            .Some(c) => assert c == 3
+            .None => assert false
+        }
+        let out_text = effects.MockStdio.stdout_text()
+        let out_env = parse_json(out_text)
+        assert jget_bool(out_env, "ok") == false
+        assert jget_str(out_env, "command") == "mutate"
+        let err_env = parse_json(effects.MockStdio.stderr_text())
+        assert diag_has_code(err_env, effects.E_REVISION_CONFLICT)
+
+        // --force / forced apply overwrites the external change and writes canonical bytes.
+        let cmds_forced: Vec<str> = ["set A1 100"]
+        let forced = cli.apply_mutations(mut session, cmds_forced, true)
+        assert forced.ok
+        assert forced.exit_code == 0
+        assert jget_bool(forced.data, "forced")
+        assert effects.MockFs.atomic_write_count() == 1
+        let overwritten = effects.read_text("cli_conflict.hemo")?
+        assert overwritten.contains("sheet \"Budget\"")
+        assert overwritten.contains("A1: number 100")
+        assert !overwritten.contains("number 500")
+
+        // Real run_cli paths: normal mutate and --force both succeed and persist.
+        let cap_norm = cli_capture(["mutate", "cli_conflict.hemo", "--cmd", "set A2 7"])
+        assert cap_norm.0 == 0
+        let env_norm = parse_json(cap_norm.1)
+        assert jget_bool(env_norm, "ok")
+        assert effects.read_text("cli_conflict.hemo")?.contains("A2: number 7")
+
+        let cap_force = cli_capture(["mutate", "cli_conflict.hemo", "--cmd", "set A2 8", "--force"])
+        assert cap_force.0 == 0
+        let env_force = parse_json(cap_force.1)
+        assert jget_bool(env_force, "ok")
+        assert jget_bool(jget(env_force, "data"), "forced")
+        assert effects.read_text("cli_conflict.hemo")?.contains("A2: number 8")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 7: command surface audit
+// ---------------------------------------------------------------------------
+
+test "e2e audit: every registered command has help, completion, lookup and test coverage" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio, std.sys.Host } {
+        let specs = commands.registry()
+        assert specs.len() >= 21
+
+        let all_names = commands.complete("")
+        let all_names_colon = commands.complete(":")
+        assert all_names_colon.len() == all_names.len()
+        assert all_names.len() == specs.len()
+
+        let none_specs: Vec<commands.CommandSpec> = match commands.help(.None) {
+            .Ok(v) => v
+            .Err(_) => {
+                assert false
+                []
+            }
+        }
+        assert none_specs.len() == specs.len()
+        for hs in none_specs {
+            assert hs.name.len() > 0
+            assert hs.usage.len() > 0
+            assert hs.help.len() > 0
+            assert hs.arg_spec.len() > 0
+        }
+        match commands.help_text(.None) {
+            .Ok(text) => {
+                assert text.len() > 0
+                assert text.contains("w [path]")
+                assert text.contains("set <A1> <value|formula>")
+                assert text.contains("args: ")
+            }
+            .Err(_) => assert false
+        }
+        match commands.help(.Some(cat("no", "such"))) {
+            .Ok(_) => assert false
+            .Err(d) => assert d.code == commands.E_UNKNOWN_COMMAND
+        }
+
+        let cmds_src = read_source_file("tests/commands_test.blood")?
+        assert cmds_src.len() > 0
+
+        for sp in specs {
+            assert sp.name.len() > 0
+            assert sp.usage.len() > 0
+            assert sp.help.len() > 0
+            assert sp.arg_spec.len() > 0
+
+            match commands.find(sp.name) {
+                .Some(found) => {
+                    assert found.name == sp.name
+                    assert found.usage == sp.usage
+                    assert found.help == sp.help
+                    assert found.arg_spec == sp.arg_spec
+                    assert found.kind == sp.kind
+                }
+                .None => assert false
+            }
+
+            assert vec_has(all_names, sp.name)
+            assert vec_has(all_names_colon, sp.name)
+            let prefixed_completion = commands.complete(sp.name)
+            assert vec_has(prefixed_completion, sp.name)
+            let help_completion = commands.complete(cat("help ", sp.name))
+            assert vec_has(help_completion, sp.name)
+
+            match commands.help(.Some(sp.name.clone())) {
+                .Ok(v) => {
+                    assert v.len() == 1
+                    assert v[0].name == sp.name
+                    assert v[0].usage == sp.usage
+                    assert v[0].help == sp.help
+                    assert v[0].arg_spec == sp.arg_spec
+                }
+                .Err(_) => assert false
+            }
+            match commands.help_text(.Some(sp.name.clone())) {
+                .Ok(text) => {
+                    assert text.len() > 0
+                    assert text.contains(sp.usage)
+                    assert text.contains(sp.help)
+                    assert text.contains(sp.arg_spec)
+                }
+                .Err(_) => assert false
+            }
+
+            // Test coverage scan: every registered command name must appear as a
+            // quoted literal somewhere in tests/commands_test.blood.
+            let lit = quote_token(sp.name)
+            if !cmds_src.contains(lit) {
+                dbg(sp.name.clone())
+                assert false
+            }
+        }
+
+        // Unknown command lookup and completion behavior stay deterministic.
+        clean_none_lookup_assert()
+        assert commands.complete("definitely-no-such-command").len() == 0
+    }
+}
+
+priv fn clean_none_lookup_assert() {
+    assert commands.find(cat("no", "such")).is_none()
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 8: naming / pointer / purity audit + legacy-free CLI outputs
+// ---------------------------------------------------------------------------
+
+test "e2e audit: no legacy product naming, pointer handlers or host effects in pure modules" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio, std.sys.Host } {
+        let legacy = cat("exc", "el")
+        assert ci_contains(cat("an Exc", "el sheet"), legacy)
+        assert !ci_contains("plain workbook text", legacy)
+
+        // Legacy product naming: zero occurrences (any case) in commands and CLI sources.
+        let legacy_files: Vec<str> = []
+        let command_files = collect_blood("src/commands")?
+        let cli_files = collect_blood("src/cli")?
+        assert command_files.len() >= 1
+        assert cli_files.len() >= 1
+        for f in command_files {
+            legacy_files.push(f.clone())
+        }
+        for f in cli_files {
+            legacy_files.push(f.clone())
+        }
+        for f in legacy_files {
+            let src = read_source_file(f)?
+            assert src.len() > 0
+            if ci_contains(src, legacy) {
+                dbg(f.clone())
+                assert false
+            }
+        }
+
+        // Keyboard-only UI: zero mouse/pointer handlers or types in src/ui/**/*.blood.
+        let ui_forbidden: Vec<str> = []
+        ui_forbidden.push(cat("mou", "se"))
+        ui_forbidden.push(cat("poin", "ter"))
+        ui_forbidden.push(cat("cl", "ick"))
+        ui_forbidden.push(cat("hov", "er"))
+        ui_forbidden.push(cat("on_cl", "ick"))
+        ui_forbidden.push(cat("on_hov", "er"))
+        ui_forbidden.push(cat("mouse", "down"))
+        ui_forbidden.push(cat("mouse", "up"))
+        ui_forbidden.push(cat("mouse", "move"))
+        ui_forbidden.push(cat("pointer", "down"))
+        ui_forbidden.push(cat("pointer", "up"))
+        let ui_files = collect_blood("src/ui")?
+        assert ui_files.len() >= 4
+        for f in ui_files {
+            let src = read_source_file(f)?
+            assert src.len() > 0
+            for tok in ui_forbidden {
+                if ci_contains(src, tok) {
+                    dbg(f.clone())
+                    dbg(tok.clone())
+                    assert false
+                }
+            }
+        }
+
+        // Pure modules declare no host-effect needs/imports and reference no host layers.
+        let pure_forbidden: Vec<str> = []
+        pure_forbidden.push(cat("std.", "sys"))
+        pure_forbidden.push(cat("std.", "fs"))
+        pure_forbidden.push(cat("std.", "os"))
+        pure_forbidden.push(cat("eff", "ects.FileSystem"))
+        pure_forbidden.push(cat("eff", "ects.FileRevision"))
+        pure_forbidden.push(cat("eff", "ects.Clock"))
+        pure_forbidden.push(cat("eff", "ects.Stdio"))
+        pure_forbidden.push(cat("eff", "ects.Mock"))
+        pure_forbidden.push(cat("eff", "ects.load_text"))
+        pure_forbidden.push(cat("eff", "ects.read_text"))
+        pure_forbidden.push(cat("eff", "ects.write_"))
+        pure_forbidden.push(cat("ne", "eds {"))
+        pure_forbidden.push(cat("Std", "io"))
+        pure_forbidden.push(cat("FileSys", "tem"))
+        pure_forbidden.push(cat("Mock", "Fs"))
+        pure_forbidden.push(cat("FileRevi", "sion"))
+        pure_forbidden.push(cat("Ho", "st"))
+
+        let pure_dirs: Vec<str> = [
+            "src/model",
+            "src/formula",
+            "src/deps",
+            "src/eval",
+            "src/codec",
+            "src/engine",
+            "src/ui/state",
+        ]
+        for dir in pure_dirs {
+            let files = collect_blood(dir)?
+            assert files.len() >= 1
+            for f in files {
+                let src = read_source_file(f)?
+                assert src.len() > 0
+                for tok in pure_forbidden {
+                    if src.contains(tok) {
+                        dbg(f.clone())
+                        dbg(tok.clone())
+                        assert false
+                    }
+                }
+            }
+        }
+
+        // Representative CLI JSON outputs contain no legacy product naming.
+        e2e_reset()
+        effects.MockFs.seed("audit.hemo", "hemo 1\nsheet \"Audit\"\n\nA1: text \"Total\"\nB1: number 12.5\nformat B1 currency\nB2: formula \"=1/0\"\n")
+        effects.MockFs.seed("audit.csv", "a,b\r\n1,2\r\n")
+
+        let invocations: Vec<Vec<str>> = []
+        let i1: Vec<str> = ["check", "audit.hemo"]
+        invocations.push(i1)
+        let i2: Vec<str> = ["read", "audit.hemo"]
+        invocations.push(i2)
+        let i3: Vec<str> = ["read", "audit.hemo", "--range", "A1:B2"]
+        invocations.push(i3)
+        let i4: Vec<str> = ["inspect", "audit.hemo", "B1"]
+        invocations.push(i4)
+        let i5: Vec<str> = ["explain", "audit.hemo", "B2"]
+        invocations.push(i5)
+        let i6: Vec<str> = ["mutate", "audit.hemo", "--cmd", "set A2 3"]
+        invocations.push(i6)
+        let i7: Vec<str> = ["format", "audit.hemo"]
+        invocations.push(i7)
+        let i8: Vec<str> = ["export", "audit.hemo", "audit_out.csv"]
+        invocations.push(i8)
+        let i9: Vec<str> = ["import", "audit.csv", "audit_import.hemo"]
+        invocations.push(i9)
+
+        for inv in invocations {
+            let cap = cli_capture(inv)
+            assert cap.0 == 0
+            let out = cap.1
+            let err = cap.2
+            assert out.len() > 0
+            assert err == ""
+            if ci_contains(out, legacy) {
+                dbg(out.clone())
+                assert false
+            }
+            if ci_contains(err, legacy) {
+                dbg(err.clone())
+                assert false
+            }
+        }
+
+        // Usage errors (stdout + stderr envelopes) also stay legacy-free and exit 2.
+        let cap_bad = cli_capture(["bogus"])
+        assert cap_bad.0 == 2
+        assert cap_bad.1.len() > 0
+        assert cap_bad.2.len() > 0
+        assert !ci_contains(cap_bad.1, legacy)
+        assert !ci_contains(cap_bad.2, legacy)
+    }
+}

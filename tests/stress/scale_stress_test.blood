@@ -1,0 +1,508 @@
+namespace tests.stress.scale
+
+// Scale and stack-safety stress tests (Task P5A):
+// 1. Deep dependency chain (2,200 formulas) recomputes without stack overflow
+//    and matches fresh full recalculation after incremental edits, including a
+//    whole-chain cycle.
+// 2. Large range subscription (=SUM(A1:A100000)) stays sparse (no per-cell
+//    edge expansion) and recalculates incremental/full parity.
+// 3. Sparse-grid viewport snapshot at extreme coordinates (XFD100000) returns
+//    only the visible window, bounded by viewport size, independent of the
+//    populated sheet size.
+//
+// All assertions are structural (no wall-clock thresholds).
+
+const CHAIN_FORMULAS: u64 = 2200
+const CHAIN_FINAL_ROW: u32 = 2200
+const EXTRA_DENSE_CELLS: u32 = 6000
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+priv fn col_at(c: u32) -> model.Col {
+    match model.Col.check(c) {
+        .Some(v) => v
+        .None => {
+            let z: model.Col = 0
+            z
+        }
+    }
+}
+
+priv fn row_at(r: u32) -> model.Row {
+    match model.Row.check(r) {
+        .Some(v) => v
+        .None => {
+            let z: model.Row = 0
+            z
+        }
+    }
+}
+
+priv fn cell_at(c: u32, r: u32) -> model.CellAddr {
+    model.CellAddr { col: col_at(c), row: row_at(r) }
+}
+
+priv fn addr(a1: str) -> model.CellAddr {
+    match model.parse_cell_addr(a1) {
+        .Ok(a) => a
+        .Err(_) => {
+            assert false
+            cell_at(0, 0)
+        }
+    }
+}
+
+priv fn cat(a: str, b: str) -> str {
+    let out: str = ""
+    std.text.push(mut out, a)
+    std.text.push(mut out, b)
+    out
+}
+
+priv fn cat3(a: str, b: str, c: str) -> str {
+    let out: str = ""
+    std.text.push(mut out, a)
+    std.text.push(mut out, b)
+    std.text.push(mut out, c)
+    out
+}
+
+priv fn fail_tag(tag: str, detail: str) {
+    dbg(tag.clone())
+    dbg(detail.clone())
+    assert false
+}
+
+priv fn value_bits_eq(a: model.Value, b: model.Value) -> bool {
+    match a {
+        .Empty => match b {
+            .Empty => true
+            _ => false
+        }
+        .Number(x) => match b {
+            .Number(y) => std.f64.to_bits(x) == std.f64.to_bits(y)
+            _ => false
+        }
+        .Text(x) => match b {
+            .Text(y) => x == y
+            _ => false
+        }
+        .Bool(x) => match b {
+            .Bool(y) => x == y
+            _ => false
+        }
+        .Error(x) => match b {
+            .Error(y) => x == y
+            _ => false
+        }
+    }
+}
+
+priv fn value_desc(v: model.Value) -> str {
+    match v {
+        .Empty => "Empty"
+        .Number(n) => {
+            let s: str = "Number("
+            std.text.push_f64_shortest_compact(mut s, n)
+            cat(s, ")")
+        }
+        .Text(s) => cat("Text(", cat(s, ")"))
+        .Bool(b) => if b { "Bool(true)" } else { "Bool(false)" }
+        .Error(e) => cat("Error(", cat(e.as_str(), ")"))
+    }
+}
+
+priv fn check_value(v: model.Value, want: model.Value, tag: str) {
+    if !value_bits_eq(v, want) {
+        dbg(value_desc(v))
+        dbg(value_desc(want))
+        fail_tag(tag, "unexpected cell value")
+    }
+}
+
+priv fn check_value_maps_equal(
+    a: Map<model.CellAddr, model.Value>,
+    b: Map<model.CellAddr, model.Value>,
+    tag: str,
+) {
+    if a.len() != b.len() {
+        fail_tag(tag, "value map lengths differ")
+    }
+    for k in a.keys_view() {
+        let av = match a.get_cloned(k) {
+            .Some(v) => v
+            .None => {
+                fail_tag(tag, "key vanished from first map")
+                model.Value.Empty
+            }
+        }
+        match b.get_cloned(k) {
+            .Some(bv) => {
+                if !value_bits_eq(av, bv) {
+                    fail_tag(tag, "incremental and full values differ")
+                }
+            }
+            .None => fail_tag(tag, "key missing from second map")
+        }
+    }
+}
+
+priv fn assert_matches_full_recalc(e: engine.Engine, tag: str) {
+    let full = engine.Engine.new(e.workbook.clone())
+    check_value_maps_equal(e.values, full.values, tag)
+    if e.graph.direct_edge_count() != full.graph.direct_edge_count() {
+        fail_tag(tag, "direct edge count differs from full recalc")
+    }
+    if e.graph.range_subscription_count() != full.graph.range_subscription_count() {
+        fail_tag(tag, "range subscription count differs from full recalc")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Deep dependency chain
+// ---------------------------------------------------------------------------
+
+test "stress: 2200-formula dependency chain recalculates without stack overflow and matches full recalc" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].inputs.insert(cell_at(0, 0), model.CellInput.Number(1.0))
+    let i: u64 = 1
+    while i <= CHAIN_FORMULAS {
+        let prev = model.format_cell_addr(cell_at(0, (i - 1).to_u32()))
+        let src = cat3("=", prev, "+1")
+        wb.sheets[0].inputs.insert(cell_at(0, i.to_u32()), model.CellInput.Formula(src))
+        i += 1
+    }
+    assert wb.sheets[0].inputs.len() == CHAIN_FORMULAS + 1
+
+    let loaded = engine.Engine.from_workbook(wb)
+    let e = loaded.0
+    let diags = loaded.1
+    if diags.len() != 0 {
+        fail_tag("deep-chain", "unexpected diagnostics on load")
+    }
+    let final_addr = cell_at(0, CHAIN_FINAL_ROW)
+    check_value(engine.cell_value(e, final_addr), model.Value.Number(2201.0), "deep-chain initial final")
+    check_value(engine.cell_value(e, cell_at(0, 1)), model.Value.Number(2.0), "deep-chain A2")
+    check_value(engine.cell_value(e, cell_at(0, 1100)), model.Value.Number(1101.0), "deep-chain midpoint")
+    if e.graph.direct_edge_count() != CHAIN_FORMULAS {
+        fail_tag("deep-chain", "unexpected direct edge count")
+    }
+    if e.graph.range_subscription_count() != 0 {
+        fail_tag("deep-chain", "unexpected range subscriptions")
+    }
+    assert_matches_full_recalc(e, "deep-chain loaded")
+
+    // Incremental edit at the chain head must propagate all 2,200 links.
+    let r1 = e.set_input(cell_at(0, 0), model.CellInput.Number(10.0))
+    if !r1.committed {
+        fail_tag("deep-chain", "head edit rejected")
+    }
+    check_value(engine.cell_value(e, final_addr), model.Value.Number(2210.0), "deep-chain after head edit")
+    assert_matches_full_recalc(e, "deep-chain after head edit")
+
+    // Turning the intact chain into a 2,201-cell cycle must be detected
+    // iteratively (no recursion overflow) and match full recalculation.
+    let closing = cat("=", model.format_cell_addr(final_addr))
+    let r2 = e.set_input(cell_at(0, 0), model.CellInput.Formula(closing))
+    if !r2.committed {
+        fail_tag("deep-chain", "cycle-closing edit rejected")
+    }
+    check_value(engine.cell_value(e, final_addr), model.Value.Error(model.ErrorCode.Circ), "deep-chain cycle final")
+    check_value(engine.cell_value(e, cell_at(0, 1100)), model.Value.Error(model.ErrorCode.Circ), "deep-chain cycle mid")
+    assert_matches_full_recalc(e, "deep-chain cycle")
+
+    // Break the cycle again; values recover along the full chain.
+    let r3 = e.set_input(cell_at(0, 0), model.CellInput.Number(5.0))
+    if !r3.committed {
+        fail_tag("deep-chain", "cycle-break edit rejected")
+    }
+    check_value(engine.cell_value(e, final_addr), model.Value.Number(2205.0), "deep-chain cycle broken")
+    assert_matches_full_recalc(e, "deep-chain cycle broken")
+
+    // Incremental edit in the middle of the chain (replaces a link with a
+    // literal, so only the downstream half recomputes).
+    let mid = cell_at(0, 1100)
+    let r4 = e.set_input(mid, model.CellInput.Number(100.0))
+    if !r4.committed {
+        fail_tag("deep-chain", "mid edit rejected")
+    }
+    // Rows index 1101..=2200 each add 1 -> final = 100 + 1100 = 1200.
+    check_value(engine.cell_value(e, final_addr), model.Value.Number(1200.0), "deep-chain after mid edit")
+    assert_matches_full_recalc(e, "deep-chain after mid edit")
+}
+
+// ---------------------------------------------------------------------------
+// 2. Large sparse range subscription
+// ---------------------------------------------------------------------------
+
+test "stress: SUM over 100,000-cell range stays sparse without expanding edges" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].inputs.insert(addr("A1"), model.CellInput.Number(2.0))
+    wb.sheets[0].inputs.insert(addr("A50000"), model.CellInput.Number(3.0))
+    wb.sheets[0].inputs.insert(addr("A100000"), model.CellInput.Number(5.0))
+    wb.sheets[0].inputs.insert(addr("B1"), model.CellInput.Formula("=SUM(A1:A100000)"))
+
+    let loaded = engine.Engine.from_workbook(wb)
+    let e = loaded.0
+    if loaded.1.len() != 0 {
+        fail_tag("large-range", "unexpected diagnostics on load")
+    }
+    check_value(engine.cell_value(e, addr("B1")), model.Value.Number(10.0), "large-range initial sum")
+    if e.graph.direct_edge_count() != 0 {
+        fail_tag("large-range", "range reference expanded into direct edges")
+    }
+    if e.graph.range_subscription_count() != 1 {
+        fail_tag("large-range", "expected exactly one range subscription")
+    }
+    let info = e.inspect(addr("B1"))
+    if info.precedents.len() != 0 {
+        fail_tag("large-range", "range formula should have no direct precedents")
+    }
+    if info.ranges.len() != 1 {
+        fail_tag("large-range", "range formula should expose one subscribed range")
+    }
+    assert_matches_full_recalc(e, "large-range initial")
+
+    // Edit a populated cell inside the range.
+    let r1 = e.set_input(addr("A75000"), model.CellInput.Number(7.0))
+    if !r1.committed {
+        fail_tag("large-range", "in-range edit rejected")
+    }
+    check_value(engine.cell_value(e, addr("B1")), model.Value.Number(17.0), "large-range in-range edit")
+    if e.graph.direct_edge_count() != 0 || e.graph.range_subscription_count() != 1 {
+        fail_tag("large-range", "graph densified after in-range edit")
+    }
+    assert_matches_full_recalc(e, "large-range after in-range edit")
+
+    // Edit outside the range; value is unchanged and graph stays sparse.
+    let r2 = e.set_input(addr("A200000"), model.CellInput.Number(100.0))
+    if !r2.committed {
+        fail_tag("large-range", "out-of-range edit rejected")
+    }
+    check_value(engine.cell_value(e, addr("B1")), model.Value.Number(17.0), "large-range out-of-range edit")
+    if e.graph.direct_edge_count() != 0 || e.graph.range_subscription_count() != 1 {
+        fail_tag("large-range", "graph densified after out-of-range edit")
+    }
+    assert_matches_full_recalc(e, "large-range after out-of-range edit")
+
+    // Add one direct reference alongside the huge range subscription.
+    let r3 = e.set_input(addr("B1"), model.CellInput.Formula("=SUM(A1:A100000)+A200000"))
+    if !r3.committed {
+        fail_tag("large-range", "mixed formula edit rejected")
+    }
+    check_value(engine.cell_value(e, addr("B1")), model.Value.Number(117.0), "large-range mixed formula")
+    if e.graph.direct_edge_count() != 1 {
+        fail_tag("large-range", "mixed formula should create exactly one direct edge")
+    }
+    if e.graph.range_subscription_count() != 1 {
+        fail_tag("large-range", "mixed formula should keep one range subscription")
+    }
+    assert_matches_full_recalc(e, "large-range mixed")
+
+    // Another in-range edit propagates through the subscription.
+    let r4 = e.set_input(addr("A95000"), model.CellInput.Number(1.0))
+    if !r4.committed {
+        fail_tag("large-range", "second in-range edit rejected")
+    }
+    check_value(engine.cell_value(e, addr("B1")), model.Value.Number(118.0), "large-range final sum")
+    if e.graph.direct_edge_count() != 1 || e.graph.range_subscription_count() != 1 {
+        fail_tag("large-range", "graph densified after second in-range edit")
+    }
+    assert_matches_full_recalc(e, "large-range final")
+}
+
+// ---------------------------------------------------------------------------
+// 3. Extreme-coordinate sparse viewport snapshot
+// ---------------------------------------------------------------------------
+
+priv fn build_extreme_workbook(add_dense_far_cells: bool) -> model.Workbook {
+    let wb = model.Workbook.new()
+    // Visible window for XFD100000 with an 80x24 viewport is
+    // columns 16304..16383, rows 99976..99999 (0-based indices).
+    wb.sheets[0].inputs.insert(addr("XFD100000"), model.CellInput.Number(42.0))
+    wb.sheets[0].inputs.insert(addr("XFC100000"), model.CellInput.Number(2.0))
+    wb.sheets[0].inputs.insert(addr("XFD99999"), model.CellInput.Formula("=XFC100000+1"))
+    wb.sheets[0].inputs.insert(addr("XFD99977"), model.CellInput.Text("top"))
+    // Just outside the visible window.
+    wb.sheets[0].inputs.insert(addr("XFD99976"), model.CellInput.Number(100.0))
+    wb.sheets[0].inputs.insert(addr("A1"), model.CellInput.Number(1.0))
+
+    if add_dense_far_cells {
+        // Populate 6,000 cells far outside the extreme window.
+        let i: u32 = 0
+        while i < EXTRA_DENSE_CELLS {
+            let row = (i / 2) % 3000
+            let col = i % 2
+            let a = cell_at(col, row)
+            if !wb.sheets[0].inputs.contains(a) {
+                wb.sheets[0].inputs.insert(a, model.CellInput.Number(1.0 + i.to_f64() * 0.5))
+            }
+            i += 1
+        }
+    }
+    wb
+}
+
+priv fn snapshot_at_extreme(move wb: model.Workbook, cols: u16, rows: u16) -> hemo_ui.state.ViewportSnapshot {
+    let e = engine.Engine.new(wb)
+    let st = hemo_ui.state.UiState.with_engine(move e)
+    hemo_ui.state.set_viewport_size(mut st, cols, rows)
+    let active = addr("XFD100000")
+    st.active = active
+    st.session.active = active
+    hemo_ui.state.ensure_visible(mut st)
+    hemo_ui.state.render_snapshot(st)
+}
+
+test "stress: viewport snapshot at XFD100000 is bounded by visible window regardless of populated size" {
+    let sparse_wb = build_extreme_workbook(false)
+    let sparse_snap = snapshot_at_extreme(sparse_wb.clone(), 80, 24)
+
+    // Viewport origin for active at the bottom-right extreme.
+    assert sparse_snap.viewport_cols == 80 && sparse_snap.viewport_rows == 24
+    assert sparse_snap.viewport_origin.col.to_u64() == 16304
+    assert sparse_snap.viewport_origin.row.to_u64() == 99976
+    assert sparse_snap.active == addr("XFD100000")
+    if !hemo_ui.state.snapshot_contains(sparse_snap, sparse_snap.active) {
+        fail_tag("extreme-viewport", "active cell not inside snapshot window")
+    }
+
+    // Bounded by viewport_cols * viewport_rows (never the populated sheet size).
+    if sparse_snap.visible_cells.len() > 80 * 24 {
+        fail_tag("extreme-viewport", "visible_cells exceeded viewport area")
+    }
+    if sparse_snap.visible_cells.len() != 4 {
+        fail_tag("extreme-viewport", "expected 4 populated cells inside window")
+    }
+    for c in sparse_snap.visible_cells {
+        if !hemo_ui.state.snapshot_contains(sparse_snap, c.addr) {
+            fail_tag("extreme-viewport", "visible cell lies outside window")
+        }
+    }
+
+    // Cells inside the extreme window are present with correct values/displays.
+    let active_cell = match hemo_ui.state.visible_cell(sparse_snap, addr("XFD100000")) {
+        .Some(c) => c
+        .None => {
+            fail_tag("extreme-viewport", "active cell missing from visible cells")
+            hemo_ui.state.VisibleCell {
+                addr: addr("XFD100000")
+                input: .Empty
+                display: ""
+                style: model.Style.default()
+                error: .None
+            }
+        }
+    }
+    assert active_cell.display == "42"
+    assert active_cell.input == model.CellInput.Number(42.0)
+    assert active_cell.error.is_none()
+
+    let near1 = match hemo_ui.state.visible_cell(sparse_snap, addr("XFC100000")) {
+        .Some(c) => c
+        .None => {
+            fail_tag("extreme-viewport", "nearby cell XFC100000 missing")
+            hemo_ui.state.VisibleCell {
+                addr: addr("XFC100000")
+                input: .Empty
+                display: ""
+                style: model.Style.default()
+                error: .None
+            }
+        }
+    }
+    assert near1.display == "2"
+
+    let near2 = match hemo_ui.state.visible_cell(sparse_snap, addr("XFD99999")) {
+        .Some(c) => c
+        .None => {
+            fail_tag("extreme-viewport", "nearby formula cell XFD99999 missing")
+            hemo_ui.state.VisibleCell {
+                addr: addr("XFD99999")
+                input: .Empty
+                display: ""
+                style: model.Style.default()
+                error: .None
+            }
+        }
+    }
+    assert near2.input == model.CellInput.Formula("=XFC100000+1")
+    assert near2.display == "3"
+
+    let near3 = match hemo_ui.state.visible_cell(sparse_snap, addr("XFD99977")) {
+        .Some(c) => c
+        .None => {
+            fail_tag("extreme-viewport", "nearby top cell XFD99977 missing")
+            hemo_ui.state.VisibleCell {
+                addr: addr("XFD99977")
+                input: .Empty
+                display: ""
+                style: model.Style.default()
+                error: .None
+            }
+        }
+    }
+    assert near3.display == "top"
+
+    // Cells just outside the window are excluded.
+    if hemo_ui.state.snapshot_contains(sparse_snap, addr("XFD99976")) {
+        fail_tag("extreme-viewport", "row just above window reported visible")
+    }
+    if hemo_ui.state.visible_cell(sparse_snap, addr("XFD99976")).is_some() {
+        fail_tag("extreme-viewport", "row just above window present in visible_cells")
+    }
+    if hemo_ui.state.visible_cell(sparse_snap, addr("A1")).is_some() {
+        fail_tag("extreme-viewport", "far-away A1 present in visible_cells")
+    }
+
+    // Same window on a workbook with 6,000 extra populated cells far away must
+    // produce the same small visible_cells set (O(visible) work/memory).
+    let dense_wb = build_extreme_workbook(true)
+    if dense_wb.sheets[0].inputs.len() <= EXTRA_DENSE_CELLS.to_u64() {
+        fail_tag("extreme-viewport", "dense workbook was not populated as expected")
+    }
+    let dense_snap = snapshot_at_extreme(dense_wb, 80, 24)
+    if dense_snap.visible_cells.len() != sparse_snap.visible_cells.len() {
+        fail_tag("extreme-viewport", "visible cell count changed with populated sheet size")
+    }
+    if dense_snap.visible_cells.len() > 80 * 24 {
+        fail_tag("extreme-viewport", "dense snapshot exceeded viewport bounds")
+    }
+    assert dense_snap.viewport_origin == sparse_snap.viewport_origin
+    let vi: u64 = 0
+    while vi < dense_snap.visible_cells.len() {
+        let a = dense_snap.visible_cells[vi]
+        let b = sparse_snap.visible_cells[vi]
+        if a.addr != b.addr || a.display != b.display || a.input != b.input || a.style != b.style || a.error != b.error {
+            fail_tag("extreme-viewport", "visible cell content depends on far-away populated cells")
+        }
+        vi += 1
+    }
+
+    // Small viewport at the extreme: window origin and visible cells stay bounded.
+    let small_snap = snapshot_at_extreme(sparse_wb, 16, 8)
+    assert small_snap.viewport_cols == 16 && small_snap.viewport_rows == 8
+    assert small_snap.viewport_origin.col.to_u64() == 16368
+    assert small_snap.viewport_origin.row.to_u64() == 99992
+    if small_snap.visible_cells.len() > 16 * 8 {
+        fail_tag("extreme-viewport", "small viewport visible_cells exceeded 16x8")
+    }
+    if !hemo_ui.state.snapshot_contains(small_snap, addr("XFD100000")) {
+        fail_tag("extreme-viewport", "active cell not inside small viewport window")
+    }
+    // XFC100000 and XFD99999 remain inside; XFD99977 is now above the window.
+    if hemo_ui.state.visible_cell(small_snap, addr("XFC100000")).is_none() {
+        fail_tag("extreme-viewport", "small viewport missing XFC100000")
+    }
+    if hemo_ui.state.visible_cell(small_snap, addr("XFD99999")).is_none() {
+        fail_tag("extreme-viewport", "small viewport missing XFD99999")
+    }
+    if hemo_ui.state.visible_cell(small_snap, addr("XFD99977")).is_some() {
+        fail_tag("extreme-viewport", "small viewport included out-of-window XFD99977")
+    }
+    if small_snap.visible_cells.len() != 3 {
+        fail_tag("extreme-viewport", "expected 3 populated cells inside small extreme window")
+    }
+}

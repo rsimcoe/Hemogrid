@@ -1,0 +1,506 @@
+namespace tests.property.undoredo
+
+// Seeded property test (Task P5A):
+// Random transactions (cell edits, multi-cell pastes, range/single-cell
+// formatting, style changes, column widths and row heights) must undo back to
+// the exact initial workbook and values, and redo back to the exact final
+// workbook and values.
+//
+// A complete style catalog is pre-interned so style_table stays fixed (per the
+// P2A/P1D contract that edits only append to style_table and never rebuild it).
+
+const GRID_COLS: u64 = 6
+const GRID_ROWS: u64 = 8
+const STEPS_PER_SEED: u64 = 90
+const LCG_MOD: u64 = 2147483647
+const LCG_MUL: u64 = 48271
+const NUM_FMT_COUNT: u64 = 7
+const BOLD_COUNT: u64 = 2
+const FILL_COUNT: u64 = 3
+const ALIGN_COUNT: u64 = 4
+
+// ---------------------------------------------------------------------------
+// Deterministic PRNG
+// ---------------------------------------------------------------------------
+
+priv fn lcg_next(mut state: u64) -> u64 {
+    state = (state * LCG_MUL) % LCG_MOD
+    state
+}
+
+priv fn lcg_below(mut state: u64, n: u64) -> u64 {
+    let r = lcg_next(mut state)
+    r % n
+}
+
+// ---------------------------------------------------------------------------
+// Style catalog helpers
+// ---------------------------------------------------------------------------
+
+priv fn num_fmt_at(i: u64) -> model.NumberFormat {
+    if i == 0 {
+        return .General
+    }
+    if i >= 1 && i <= 4 {
+        let d: u8 = (i - 1).to_u8()
+        return .Number(d)
+    }
+    if i == 5 {
+        return .Currency
+    }
+    .Percent
+}
+
+priv fn fill_at(i: u64) -> Option<str> {
+    if i == 1 {
+        return .Some("#FF0000")
+    }
+    if i == 2 {
+        return .Some("#00FF00")
+    }
+    .None
+}
+
+priv fn align_at(i: u64) -> model.Alignment {
+    if i == 1 {
+        return .Left
+    }
+    if i == 2 {
+        return .Center
+    }
+    if i == 3 {
+        return .Right
+    }
+    .Auto
+}
+
+priv fn style_at(ni: u64, bi: u64, fi: u64, ai: u64) -> model.Style {
+    model.Style {
+        num_fmt: num_fmt_at(ni % NUM_FMT_COUNT)
+        bold: (bi % BOLD_COUNT) == 1
+        fill: fill_at(fi % FILL_COUNT)
+        align: align_at(ai % ALIGN_COUNT)
+    }
+}
+
+priv fn col_at(c: u32) -> model.Col {
+    match model.Col.check(c) {
+        .Some(v) => v
+        .None => {
+            let z: model.Col = 0
+            z
+        }
+    }
+}
+
+priv fn row_at(r: u32) -> model.Row {
+    match model.Row.check(r) {
+        .Some(v) => v
+        .None => {
+            let z: model.Row = 0
+            z
+        }
+    }
+}
+
+priv fn cell_at(c: u32, r: u32) -> model.CellAddr {
+    model.CellAddr { col: col_at(c), row: row_at(r) }
+}
+
+priv fn rand_addr(mut state: u64) -> model.CellAddr {
+    let c = lcg_below(mut state, GRID_COLS).to_u32()
+    let r = lcg_below(mut state, GRID_ROWS).to_u32()
+    cell_at(c, r)
+}
+
+priv fn rand_range(mut state: u64) -> model.Range {
+    let a = rand_addr(mut state)
+    let b = rand_addr(mut state)
+    model.Range.normalize(a, b)
+}
+
+priv fn cat(a: str, b: str) -> str {
+    let out: str = ""
+    std.text.push(mut out, a)
+    std.text.push(mut out, b)
+    out
+}
+
+priv fn cat3(a: str, b: str, c: str) -> str {
+    let out: str = ""
+    std.text.push(mut out, a)
+    std.text.push(mut out, b)
+    std.text.push(mut out, c)
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Failure reporting and comparisons
+// ---------------------------------------------------------------------------
+
+priv fn fail_at(seed: u64, step: u64, what: str) {
+    dbg(seed)
+    dbg(step)
+    dbg(what.clone())
+    assert false
+}
+
+priv fn check_workbook(got: model.Workbook, want: model.Workbook, seed: u64, step: u64, what: str) {
+    if got != want {
+        fail_at(seed, step, what)
+    }
+}
+
+priv fn value_bits_eq(a: model.Value, b: model.Value) -> bool {
+    match a {
+        .Empty => match b {
+            .Empty => true
+            _ => false
+        }
+        .Number(x) => match b {
+            .Number(y) => std.f64.to_bits(x) == std.f64.to_bits(y)
+            _ => false
+        }
+        .Text(x) => match b {
+            .Text(y) => x == y
+            _ => false
+        }
+        .Bool(x) => match b {
+            .Bool(y) => x == y
+            _ => false
+        }
+        .Error(x) => match b {
+            .Error(y) => x == y
+            _ => false
+        }
+    }
+}
+
+priv fn check_values(
+    got: Map<model.CellAddr, model.Value>,
+    want: Map<model.CellAddr, model.Value>,
+    seed: u64,
+    step: u64,
+    what: str,
+) {
+    if got.len() != want.len() {
+        fail_at(seed, step, what)
+    }
+    for k in want.keys_view() {
+        let want_v = match want.get_cloned(k) {
+            .Some(v) => v
+            .None => {
+                fail_at(seed, step, what)
+                model.Value.Empty
+            }
+        }
+        match got.get_cloned(k) {
+            .Some(got_v) => {
+                if !value_bits_eq(got_v, want_v) {
+                    fail_at(seed, step, what)
+                }
+            }
+            .None => fail_at(seed, step, what)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Seeded initial workbook (with a fixed complete style catalog)
+// ---------------------------------------------------------------------------
+
+priv fn build_initial_workbook() -> model.Workbook {
+    let wb = model.Workbook.new()
+    wb.sheets[0].name = "UndoRedo"
+
+    // Pre-intern every style the generator can produce so style_table never
+    // needs to grow during edits (keeping undo exact for style_table too).
+    let ni: u64 = 0
+    while ni < NUM_FMT_COUNT {
+        let bi: u64 = 0
+        while bi < BOLD_COUNT {
+            let fi: u64 = 0
+            while fi < FILL_COUNT {
+                let ai: u64 = 0
+                while ai < ALIGN_COUNT {
+                    let sid = wb.intern_style(style_at(ni, bi, fi, ai))
+                    let _ = sid
+                    ai += 1
+                }
+                fi += 1
+            }
+            bi += 1
+        }
+        ni += 1
+    }
+
+    wb.sheets[0].inputs.insert(cell_at(0, 0), model.CellInput.Number(2.0))
+    wb.sheets[0].inputs.insert(cell_at(1, 0), model.CellInput.Number(5.0))
+    wb.sheets[0].inputs.insert(cell_at(2, 0), model.CellInput.Formula("=A1+B1"))
+    wb.sheets[0].inputs.insert(cell_at(0, 1), model.CellInput.Formula("=SUM(A1:C1)"))
+    wb.sheets[0].inputs.insert(cell_at(3, 1), model.CellInput.Text("seed"))
+    wb.sheets[0].inputs.insert(cell_at(4, 2), model.CellInput.Bool(true))
+
+    let s1 = wb.intern_style(style_at(1, 1, 1, 2))
+    let s2 = wb.intern_style(style_at(5, 0, 0, 3))
+    wb.sheets[0].styles.insert(cell_at(0, 0), s1)
+    wb.sheets[0].styles.insert(cell_at(2, 0), s2)
+    wb.sheets[0].col_widths.insert(col_at(0), 22)
+    wb.sheets[0].col_widths.insert(col_at(3), 12)
+    wb.sheets[0].row_heights.insert(row_at(1), 30)
+    wb
+}
+
+priv fn random_input(mut state: u64) -> model.CellInput {
+    let pick = lcg_below(mut state, 8)
+    if pick == 0 {
+        return .Empty
+    }
+    if pick == 1 || pick == 2 {
+        let n = (lcg_below(mut state, 200).to_i64() - 100).to_f64() * 0.5
+        return .Number(n)
+    }
+    if pick == 3 {
+        let t = lcg_below(mut state, 3)
+        if t == 0 {
+            return .Text("x")
+        }
+        if t == 1 {
+            return .Text("a \"quoted\" \\text")
+        }
+        return .Text("line\nbreak")
+    }
+    if pick == 4 {
+        return .Bool(lcg_below(mut state, 2) == 1)
+    }
+    let a = rand_addr(mut state)
+    let b = rand_addr(mut state)
+    let at = model.format_cell_addr(a)
+    let bt = model.format_cell_addr(b)
+    if pick == 5 {
+        return .Formula(cat3("=", at, cat("+", bt)))
+    }
+    if pick == 6 {
+        return .Formula(cat("=", cat(at, cat("/", bt))))
+    }
+    .Formula(cat3("=SUM(", cat3(at, ":", bt), ")"))
+}
+
+// ---------------------------------------------------------------------------
+// Property test
+// ---------------------------------------------------------------------------
+
+test "property: random transactions undo to exact initial and redo to exact final state" {
+    let seeds: Vec<u64> = [98765, 24680]
+    let si: u64 = 0
+    while si < seeds.len() {
+        let seed = seeds[si]
+        let rng: u64 = seed
+
+        let init_wb = build_initial_workbook()
+        let e = engine.Engine.new(init_wb.clone())
+        let initial_wb = e.workbook.clone()
+        let initial_values = e.values.clone()
+        check_workbook(initial_wb, init_wb, seed, 0, "engine construction changed workbook")
+
+        // Snapshots of post-transaction states that actually created an undo entry.
+        let snaps_wb: Vec<model.Workbook> = []
+        let snaps_values: Vec<Map<model.CellAddr, model.Value>> = []
+
+        let step: u64 = 0
+        while step < STEPS_PER_SEED {
+            let op = lcg_below(mut rng, 13)
+            let depth_before = e.undo_stack.len()
+
+            if op == 0 {
+                let a = rand_addr(mut rng)
+                let inp = random_input(mut rng)
+                let res = e.set_input(a, inp)
+                assert res.committed
+            } else if op == 1 {
+                let a = rand_addr(mut rng)
+                let inp = random_input(mut rng)
+                let res = e.set_input(a, inp)
+                assert res.committed
+            } else if op == 2 {
+                let a = rand_addr(mut rng)
+                let res = e.set_input(a, .Text("pasted literal"))
+                assert res.committed
+            } else if op == 3 {
+                let r = rand_range(mut rng)
+                let res = e.clear_range(r)
+                assert res.committed
+            } else if op == 4 {
+                // Copy/paste (multi-cell or single-cell clipboard).
+                let r = rand_range(mut rng)
+                let clip = e.copy_range(r)
+                let target = rand_addr(mut rng)
+                let res = e.paste(clip, target)
+                assert res.committed
+            } else if op == 5 {
+                // Range formatting op.
+                let r = rand_range(mut rng)
+                let fo = lcg_below(mut rng, 8)
+                let opfmt: engine.FormatOp = if fo == 0 {
+                    .General
+                } else if fo == 1 {
+                    .Number(lcg_below(mut rng, 4).to_u8())
+                } else if fo == 2 {
+                    .Currency
+                } else if fo == 3 {
+                    .Percent
+                } else if fo == 4 {
+                    .Bold
+                } else if fo == 5 {
+                    let ai = lcg_below(mut rng, 4)
+                    .Align(align_at(ai))
+                } else if fo == 6 {
+                    let pick = lcg_below(mut rng, 2) + 1
+                    match fill_at(pick) {
+                        .Some(c) => .Fill(c)
+                        .None => .Fill("#FF0000")
+                    }
+                } else {
+                    .General
+                }
+                let res = e.apply_format(r, opfmt)
+                assert res.committed
+            } else if op == 6 {
+                // Single-cell format op.
+                let a = rand_addr(mut rng)
+                let fo = lcg_below(mut rng, 6)
+                let opfmt: engine.FormatOp = if fo == 0 {
+                    .Bold
+                } else if fo == 1 {
+                    .Currency
+                } else if fo == 2 {
+                    .Percent
+                } else if fo == 3 {
+                    .Number(lcg_below(mut rng, 4).to_u8())
+                } else if fo == 4 {
+                    .Align(align_at(lcg_below(mut rng, 4)))
+                } else {
+                    .General
+                }
+                let res = e.apply_format(model.Range.normalize(a, a), opfmt)
+                assert res.committed
+            } else if op == 7 {
+                let r = rand_range(mut rng)
+                let st = style_at(
+                    lcg_below(mut rng, NUM_FMT_COUNT),
+                    lcg_below(mut rng, BOLD_COUNT),
+                    lcg_below(mut rng, FILL_COUNT),
+                    lcg_below(mut rng, ALIGN_COUNT),
+                )
+                let res = e.set_range_style(r, st)
+                assert res.committed
+            } else if op == 8 {
+                let a = rand_addr(mut rng)
+                let st = style_at(
+                    lcg_below(mut rng, NUM_FMT_COUNT),
+                    lcg_below(mut rng, BOLD_COUNT),
+                    lcg_below(mut rng, FILL_COUNT),
+                    lcg_below(mut rng, ALIGN_COUNT),
+                )
+                let res = e.set_cell_style(a, st)
+                assert res.committed
+            } else if op == 9 {
+                let c = col_at(lcg_below(mut rng, GRID_COLS + 2).to_u32())
+                let width: Option<u16> = if lcg_below(mut rng, 3) == 0 {
+                    .None
+                } else {
+                    .Some(lcg_below(mut rng, 80).to_u16())
+                }
+                let res = e.set_col_width(c, width)
+                assert res.committed
+            } else if op == 10 {
+                let r = row_at(lcg_below(mut rng, GRID_ROWS + 2).to_u32())
+                let height: Option<u16> = if lcg_below(mut rng, 3) == 0 {
+                    .None
+                } else {
+                    .Some(lcg_below(mut rng, 120).to_u16())
+                }
+                let res = e.set_row_height(r, height)
+                assert res.committed
+            } else if op == 11 {
+                let r = rand_range(mut rng)
+                let res = e.clear_range(r)
+                assert res.committed
+            } else {
+                // Paste of a formatted rectangle's inputs anchored in-grid.
+                let r = rand_range(mut rng)
+                let clip = e.copy_range(r)
+                let target = rand_addr(mut rng)
+                let res = e.paste(clip, target)
+                assert res.committed
+            }
+
+            let depth_after = e.undo_stack.len()
+            if depth_after > depth_before + 1 {
+                fail_at(seed, step, "single operation created multiple undo entries")
+            }
+            if depth_after == depth_before + 1 {
+                snaps_wb.push(e.workbook.clone())
+                snaps_values.push(e.values.clone())
+            }
+            step += 1
+        }
+
+        let final_wb = e.workbook.clone()
+        let final_values = e.values.clone();
+        let n = snaps_wb.len()
+        if n < 10 {
+            fail_at(seed, STEPS_PER_SEED, "too few undoable transactions generated")
+        }
+
+        // Undo every recorded entry, comparing each intermediate state.
+        let i = n
+        while i > 0 {
+            i -= 1
+            if !e.undo() {
+                fail_at(seed, i, "undo unexpectedly returned false")
+            }
+            if i == 0 {
+                check_workbook(e.workbook, initial_wb, seed, i, "undo to initial workbook mismatch")
+                check_values(e.values, initial_values, seed, i, "undo to initial values mismatch")
+            } else {
+                check_workbook(e.workbook, snaps_wb[i - 1], seed, i, "undo intermediate workbook mismatch")
+                check_values(e.values, snaps_values[i - 1], seed, i, "undo intermediate values mismatch")
+            }
+        }
+        if e.can_undo() {
+            fail_at(seed, 0, "undo stack not exhausted")
+        }
+        if !e.can_redo() {
+            fail_at(seed, 0, "redo stack empty after full undo")
+        }
+        check_workbook(e.workbook, initial_wb, seed, 0, "final initial workbook mismatch")
+        check_values(e.values, initial_values, seed, 0, "final initial values mismatch")
+        if e.redo_stack.len() != n {
+            fail_at(seed, 0, "redo stack length differs from undo count")
+        }
+
+        // Redo every entry back to the exact final state.
+        let j: u64 = 0
+        while j < n {
+            if !e.redo() {
+                fail_at(seed, j, "redo unexpectedly returned false")
+            }
+            check_workbook(e.workbook, snaps_wb[j], seed, j, "redo intermediate workbook mismatch")
+            check_values(e.values, snaps_values[j], seed, j, "redo intermediate values mismatch")
+            j += 1
+        }
+        if e.can_redo() {
+            fail_at(seed, n, "redo stack not exhausted")
+        }
+        check_workbook(e.workbook, final_wb, seed, n, "final workbook mismatch after redo")
+        check_values(e.values, final_values, seed, n, "final values mismatch after redo")
+
+        // Final state must also match fresh full recalculation.
+        let full = engine.Engine.new(e.workbook.clone())
+        check_values(e.values, full.values, seed, n, "redo final values differ from fresh full recalc")
+
+        si += 1
+    }
+    assert si == seeds.len()
+}
