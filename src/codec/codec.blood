@@ -114,7 +114,16 @@ priv fn parse_number_literal(s: str) -> Option<f64> {
         i += 1
     }
     let parsed: Option<f64> = try { .Some(std.num.parse_f64(s)?) } catch { std.Malformed { .. } => .None }
-    parsed
+    match parsed {
+        .Some(n) => {
+            if std.f64.is_finite(n) {
+                .Some(n)
+            } else {
+                .None
+            }
+        }
+        .None => .None
+    }
 }
 
 priv fn is_hex_digit(b: u8) -> bool {
@@ -651,70 +660,60 @@ priv fn row_from_u32(v: u32) -> model.Row {
     }
 }
 
-priv fn addr_less(a: model.CellAddr, b: model.CellAddr) -> bool {
-    if a.row != b.row {
-        let ar: u32 = a.row
-        let br: u32 = b.row
-        ar < br
+priv fn addr_order(a: model.CellAddr, b: model.CellAddr) -> std.Ordering {
+    let ar: u32 = a.row
+    let br: u32 = b.row
+    if ar < br {
+        .Less
+    } else if ar > br {
+        .Greater
     } else {
         let ac: u32 = a.col
         let bc: u32 = b.col
-        ac < bc
+        if ac < bc {
+            .Less
+        } else if ac > bc {
+            .Greater
+        } else {
+            .Equal
+        }
     }
 }
 
 priv fn sort_addrs(mut xs: Vec<model.CellAddr>) {
-    let i: u64 = 1
-    while i < xs.len() {
-        let cur: model.CellAddr = xs[i]
-        let j: u64 = i
-        while j > 0 && addr_less(cur, xs[j - 1]) {
-            xs[j] = xs[j - 1]
-            j -= 1
-        }
-        xs[j] = cur
-        i += 1
-    }
+    xs.sort_by { (a: model.CellAddr, b: model.CellAddr) -> std.Ordering => addr_order(a, b) }
 }
 
-priv fn col_less(a: model.Col, b: model.Col) -> bool {
+priv fn col_order(a: model.Col, b: model.Col) -> std.Ordering {
     let x: u32 = a
     let y: u32 = b
-    x < y
+    if x < y {
+        .Less
+    } else if x > y {
+        .Greater
+    } else {
+        .Equal
+    }
 }
 
 priv fn sort_cols(mut xs: Vec<model.Col>) {
-    let i: u64 = 1
-    while i < xs.len() {
-        let cur: model.Col = xs[i]
-        let j: u64 = i
-        while j > 0 && col_less(cur, xs[j - 1]) {
-            xs[j] = xs[j - 1]
-            j -= 1
-        }
-        xs[j] = cur
-        i += 1
-    }
+    xs.sort_by { (a: model.Col, b: model.Col) -> std.Ordering => col_order(a, b) }
 }
 
-priv fn row_less(a: model.Row, b: model.Row) -> bool {
+priv fn row_order(a: model.Row, b: model.Row) -> std.Ordering {
     let x: u32 = a
     let y: u32 = b
-    x < y
+    if x < y {
+        .Less
+    } else if x > y {
+        .Greater
+    } else {
+        .Equal
+    }
 }
 
 priv fn sort_rows(mut xs: Vec<model.Row>) {
-    let i: u64 = 1
-    while i < xs.len() {
-        let cur: model.Row = xs[i]
-        let j: u64 = i
-        while j > 0 && row_less(cur, xs[j - 1]) {
-            xs[j] = xs[j - 1]
-            j -= 1
-        }
-        xs[j] = cur
-        i += 1
-    }
+    xs.sort_by { (a: model.Row, b: model.Row) -> std.Ordering => row_order(a, b) }
 }
 
 priv fn push_line(mut out: str, line: str) {

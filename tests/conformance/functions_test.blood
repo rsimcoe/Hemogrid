@@ -477,3 +477,13 @@ test "conformance unsupported functions return #NAME?" {
     }
     assert lookup_function("SUMX") == .None
 }
+
+test "conformance SUM and SUMIF overflow returns #NUM!" {
+    assert f_err(f_eval(f_call("SUM", [f_num(1.0e308), f_num(1.0e308)])), model.ErrorCode.Num)
+
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    cells.insert(f_addr(0, 0), model.Value.Number(1.0e308))
+    cells.insert(f_addr(0, 1), model.Value.Number(1.0e308))
+    assert f_err(f_eval_cells(f_call("SUM", [f_range(0, 0, 0, 1)]), cells), model.ErrorCode.Num)
+    assert f_err(f_eval_cells(f_call("SUMIF", [f_range(0, 0, 0, 1), f_text(">0")]), cells), model.ErrorCode.Num)
+}

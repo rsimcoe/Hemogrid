@@ -504,3 +504,72 @@ test "translate_formula replaces out-of-bounds references with #REF!" {
     }
     assert translate_error_code("=SUM(", 1, 0) == "E_FORMULA_SYNTAX"
 }
+
+test "error literals parse as Expr.Error" {
+    assert ok_expr("=#DIV/0!") == model.Expr.Error(model.ErrorCode.Div0)
+    assert ok_expr("=#VALUE!") == model.Expr.Error(model.ErrorCode.Value)
+    assert ok_expr("=#REF!") == model.Expr.Error(model.ErrorCode.Ref)
+    assert ok_expr("=#NAME?") == model.Expr.Error(model.ErrorCode.Name)
+    assert ok_expr("=#NUM!") == model.Expr.Error(model.ErrorCode.Num)
+    assert ok_expr("=#N/A") == model.Expr.Error(model.ErrorCode.Na)
+    assert ok_expr("=#CIRC!") == model.Expr.Error(model.ErrorCode.Circ)
+    assert ok_expr("=#ref!") == model.Expr.Error(model.ErrorCode.Ref)
+
+    // #REF! on either side of a range separator collapses to #REF!.
+    assert ok_expr("=#REF!:A2") == model.Expr.Error(model.ErrorCode.Ref)
+    assert ok_expr("=A1:#REF!") == model.Expr.Error(model.ErrorCode.Ref)
+    assert ok_expr("=SUM(#REF!:A2)") == model.Expr.FuncCall {
+        name: "SUM"
+        args: [model.Expr.Error(model.ErrorCode.Ref)]
+    }
+    assert ok_expr("=A1+#REF!") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Add
+        left: cref(0, 0, false, false)
+        right: model.Expr.Error(model.ErrorCode.Ref)
+    }
+
+    // extract_refs ignores error literals.
+    let (addrs, ranges) = extract_refs(ok_expr("=A1+#REF!"))
+    assert addrs.len() == 1
+    assert ranges.len() == 0
+
+    // Translated out-of-bounds references re-parse as #REF!.
+    let translated_ref = translated("=A1", -1, 0)
+    assert translated_ref == "=#REF!"
+    assert ok_expr(translated_ref) == model.Expr.Error(model.ErrorCode.Ref)
+    let translated_sum = translated("=SUM(A1:B2)", -1, 0)
+    assert translated_sum == "=SUM(#REF!:A2)"
+    assert ok_expr(translated_sum) == model.Expr.FuncCall {
+        name: "SUM"
+        args: [model.Expr.Error(model.ErrorCode.Ref)]
+    }
+
+    // Unknown error literals and non-#REF! range endpoints are syntax errors.
+    assert parse_error_code("=#BOGUS!") == "E_FORMULA_SYNTAX"
+    assert parse_error_code("=#DIV/0!:A2") == "E_FORMULA_SYNTAX"
+}
+
+test "function identifiers containing digits lex as identifiers" {
+    assert ok_expr("=LOG10(100)") == model.Expr.FuncCall {
+        name: "LOG10"
+        args: [model.Expr.Number(100.0)]
+    }
+    assert ok_expr("=FOO1(1)") == model.Expr.FuncCall {
+        name: "FOO1"
+        args: [model.Expr.Number(1.0)]
+    }
+    assert ok_expr("=LOG10 (100)") == model.Expr.FuncCall {
+        name: "LOG10"
+        args: [model.Expr.Number(100.0)]
+    }
+    // Cell references still parse as references when not followed by '('.
+    assert ok_expr("=A1+1") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Add
+        left: cref(0, 0, false, false)
+        right: model.Expr.Number(1.0)
+    }
+    assert ok_expr("=SUM(A1:B2)") == model.Expr.FuncCall {
+        name: "SUM"
+        args: [range_expr(0, 0, 1, 1)]
+    }
+}

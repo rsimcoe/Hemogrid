@@ -411,3 +411,25 @@ test "codec: TSV simple grid round trip has no unnecessary quoting" {
     assert format_tsv(grid) == "a\tb\nc\td"
     assert parse_tsv("a\tb\nc\td") == grid
 }
+
+test "codec: non-finite number literals are rejected and CSV keeps them as text" {
+    let ds = ct_parse_err("hemo 1\nsheet \"S\"\nA1: number NaN\n")
+    ct_expect_line(ds, "E_SYNTAX", 3)
+    let ds2 = ct_parse_err("hemo 1\nsheet \"S\"\nA1: number inf\n")
+    ct_expect_line(ds2, "E_SYNTAX", 3)
+    let ds3 = ct_parse_err("hemo 1\nsheet \"S\"\nA1: number -Infinity\n")
+    ct_expect_line(ds3, "E_SYNTAX", 3)
+
+    let wb = match import_csv("NaN,Infinity,inf,-inf,42") {
+        .Ok(w) => w
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    ct_expect_input(wb, "A1", model.CellInput.Text("NaN"))
+    ct_expect_input(wb, "B1", model.CellInput.Text("Infinity"))
+    ct_expect_input(wb, "C1", model.CellInput.Text("inf"))
+    ct_expect_input(wb, "D1", model.CellInput.Text("-inf"))
+    ct_expect_input(wb, "E1", model.CellInput.Number(42.0))
+}

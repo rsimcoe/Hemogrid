@@ -138,3 +138,30 @@ Each agent MUST append an entry here before ending its session.
   - **VLOOKUP:** exact-match only; `range_lookup` must be provided and FALSE (omitted or TRUE -> `#VALUE!`, i.e. approximate match unsupported). Column index < 1 -> `#VALUE!`, beyond width -> `#REF!`, no match -> `#N/A`. Exact text lookup is case-insensitive with wildcard support; a blank matching cell is returned as `Value.Empty` (not coerced to 0) — flag for review if P2A expects 0.
   - **`#REF!` literals (P1A follow-up):** the frozen AST has no error-literal node, so an already-translated formula containing `#REF!` still needs a parser/contract decision; `src/eval/` can only return `#REF!` from lookup/out-of-range conditions.
 
+
+## [Pre-Phase-2 Contract Update & Bugfixes] - AST Error Literal, `.hemo 1` Format Clauses, Lexer/Codec/Eval Fixes
+- **Date / Agent:** 2026-12-22 / DeepSeek V4.1 Flash 1214
+- **Files Created / Modified:**
+  - `docs/CONTRACTS.md` (§1 `Expr.Error(ErrorCode)`; §2 `format` grammar documents `number`/`number:<u8>` with bare `number` = `number:0`, and duplicate declarations are last-wins while distinct declarations remain order-independent)
+  - `src/model/ast.blood` (added `Error(ErrorCode)` variant to `Expr`)
+  - `src/formula/formula.blood` (error-literal tokenization/parsing for all seven codes; `#REF!` range endpoints on either side of `:` collapse to `Expr.Error(Ref)`; `Expr.Error` handled in `extract_refs`; digit-containing identifiers followed by `(` lex as `Ident` so unknown functions evaluate to `#NAME?`)
+  - `src/eval/eval.blood` (`Expr.Error(e)` evaluates to `Value.Error(e)`)
+  - `src/eval/functions.blood` (`fn_sum` and `fn_sumif` return `#NUM!` when accumulated sum is non-finite)
+  - `src/codec/codec.blood` (`parse_number_literal` rejects non-finite floats; insertion sorts replaced with `Vec.sort_by`)
+  - `tests/formula_test.blood` (2 new test blocks)
+  - `tests/eval_test.blood` (2 new test blocks)
+  - `tests/codec_test.blood` (1 new test block)
+  - `tests/conformance/functions_test.blood` (1 new test block)
+  - `HANDOFF_LOG.md`
+- **Tests Run:**
+  - `blood check` -> `ok: check`
+  - `blood lint` -> `ok: 0 lint findings`
+  - `blood test` -> `ok listed=0 picked=93 executed=70 passed=93 failed=0 skipped=0 refused=0 cached=23`
+  - `blood build` -> `ok: built cli.main -> cli`
+  - All commands exit 0. Six test blocks added (93 total).
+- **Assumptions / Contract Questions:**
+  - Error literals are parsed case-insensitively; unknown `#...` tokens fail with `E_FORMULA_SYNTAX`. Any error literal parses standalone as `Expr.Error(code)`; only `#REF!` is accepted as a range endpoint and either `#REF!:ref` or `ref:#REF!` (including `#REF!:#REF!`) parses as `Expr.Error(ErrorCode.Ref)`. Non-`#REF!` error range endpoints are syntax errors.
+  - `translate_formula` outputs such as `=#REF!` and `=SUM(#REF!:A2)` now re-parse and evaluate to `#REF!`; `translate_formula` still preserves existing error tokens untouched when re-translating.
+  - Digit-containing identifiers are recognized as function identifiers only when they contain no `$`/`.` and the next non-whitespace byte is `(`; otherwise cell-reference parsing is unchanged (`=A1+1`, `=SUM(A1:B2)` still work).
+  - `parse_number_literal` now rejects all non-finite `f64` values, which also causes CSV import to keep `NaN`/`Infinity`/`inf` fields as `Text`.
+  - No contract questions blocking Phase 2 remain from this task; docs/CONTRACTS.md was updated in place per explicit user authorization.

@@ -231,7 +231,13 @@ priv fn aggregate_numbers<L: ValueLookup>(
 
 priv fn fn_sum<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
     match aggregate_numbers(move args, ctx) {
-        .Ok(stats) => model.Value.Number(stats.sum)
+        .Ok(stats) => {
+            if !std.f64.is_finite(stats.sum) {
+                num_error_value()
+            } else {
+                model.Value.Number(stats.sum)
+            }
+        }
         .Err(e) => model.Value.Error(e)
     }
 }
@@ -642,7 +648,11 @@ priv fn fn_sumif<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -
         off_r += 1
         row += 1
     }
-    model.Value.Number(total)
+    if !std.f64.is_finite(total) {
+        num_error_value()
+    } else {
+        model.Value.Number(total)
+    }
 }
 
 // ---------------------------------------------------------------------------

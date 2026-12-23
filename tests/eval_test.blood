@@ -277,3 +277,64 @@ test "direct uniform function call with EvalArg values" {
     let range_result = call_function(sid, range_args, ctx2)
     assert range_result == model.Value.Number(10.0)
 }
+
+test "translated out-of-bounds formulas parse and evaluate to #REF!" {
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    let ctx = EvalContext.new(MapLookup { cells: cells })
+
+    let src1 = match formula.translate_formula("=A1", -1, 0) {
+        .Ok(s) => s
+        .Err(_) => {
+            assert false
+            ""
+        }
+    }
+    assert src1 == "=#REF!"
+    let ast1 = match formula.parse_formula(src1) {
+        .Ok(ast) => ast
+        .Err(_) => {
+            assert false
+            t_num(0.0)
+        }
+    }
+    assert t_err(eval_expr(ast1, ctx), model.ErrorCode.Ref)
+
+    let src2 = match formula.translate_formula("=SUM(A1:B2)", -1, 0) {
+        .Ok(s) => s
+        .Err(_) => {
+            assert false
+            ""
+        }
+    }
+    assert src2 == "=SUM(#REF!:A2)"
+    let ast2 = match formula.parse_formula(src2) {
+        .Ok(ast) => ast
+        .Err(_) => {
+            assert false
+            t_num(0.0)
+        }
+    }
+    assert t_err(eval_expr(ast2, ctx), model.ErrorCode.Ref)
+}
+
+test "unknown functions with digits evaluate to #NAME?" {
+    let ctx = EvalContext.new(MapLookup { cells: Map.new() })
+
+    let ast1 = match formula.parse_formula("=LOG10(100)") {
+        .Ok(ast) => ast
+        .Err(_) => {
+            assert false
+            t_num(0.0)
+        }
+    }
+    assert t_err(eval_expr(ast1, ctx), model.ErrorCode.Name)
+
+    let ast2 = match formula.parse_formula("=FOO1(1)") {
+        .Ok(ast) => ast
+        .Err(_) => {
+            assert false
+            t_num(0.0)
+        }
+    }
+    assert t_err(eval_expr(ast2, ctx), model.ErrorCode.Name)
+}
