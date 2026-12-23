@@ -1,0 +1,279 @@
+namespace hemo_ui.native
+
+// Thin keyboard/effect shell over `hemo_ui.state`, `commands` and `effects` (Task P4B).
+//
+// All semantic work stays in `hemo_ui.state` / `commands` / `engine`; this module
+// only translates host key events, dispatches command lines, watches the
+// external file revision through `effects`, and maps quit requests.
+
+@derive(Copy, Eq)
+pub enum ShellOutcome {
+    Idle
+    Redraw
+    Quit
+    ForceQuit
+}
+
+/// Shell-level key event; translated directly into `hemo_ui.state.KeyEvent`.
+pub struct HostKeyEvent {
+    pub key: hemo_ui.state.KeyCode
+    pub ctrl: bool
+    pub shift: bool
+    pub alt: bool
+}
+
+pub fn host_key_char(ch: str) -> HostKeyEvent {
+    HostKeyEvent { key: .Char(ch.clone()), ctrl: false, shift: false, alt: false }
+}
+
+pub fn host_key_ctrl(ch: str) -> HostKeyEvent {
+    HostKeyEvent { key: .Char(ch.clone()), ctrl: true, shift: false, alt: false }
+}
+
+pub fn host_key_special(code: hemo_ui.state.KeyCode) -> HostKeyEvent {
+    HostKeyEvent { key: code.clone(), ctrl: false, shift: false, alt: false }
+}
+
+pub fn host_key_shift(code: hemo_ui.state.KeyCode) -> HostKeyEvent {
+    HostKeyEvent { key: code.clone(), ctrl: false, shift: true, alt: false }
+}
+
+pub fn translate_host_key(event: HostKeyEvent) -> hemo_ui.state.KeyEvent {
+    hemo_ui.state.KeyEvent {
+        key: event.key.clone()
+        ctrl: event.ctrl
+        shift: event.shift
+        alt: event.alt
+    }
+}
+
+pub fn translate_key(event: HostKeyEvent) -> hemo_ui.state.KeyEvent {
+    translate_host_key(event)
+}
+
+pub fn outcome_is_quit(outcome: ShellOutcome) -> bool {
+    match outcome {
+        .Quit => true
+        .ForceQuit => true
+        _ => false
+    }
+}
+
+pub fn should_quit(state: hemo_ui.state.UiState) -> bool {
+    state.quit_requested
+}
+
+pub fn should_force_quit(state: hemo_ui.state.UiState) -> bool {
+    state.force_quit
+}
+
+pub fn has_pending_prompt(state: hemo_ui.state.UiState) -> bool {
+    match state.external_prompt.clone() {
+        .Some(_) => true
+        .None => false
+    }
+}
+
+pub fn clear_prompt(mut state: hemo_ui.state.UiState) {
+    hemo_ui.state.clear_external_prompt(mut state)
+}
+
+// ---------------------------------------------------------------------------
+// External-change detection (file effects only)
+// ---------------------------------------------------------------------------
+
+/// Check `effects.has_external_change(path, expected_revision)` for the
+/// session's tracked file. On change, installs an ExternalChange prompt and
+/// returns it; leaves an existing RevisionConflict prompt intact; clears a
+/// stale ExternalChange prompt when the disk matches again.
+pub fn check_external_change(mut state: hemo_ui.state.UiState) -> Option<hemo_ui.state.ExternalPrompt> needs { effects.FileSystem } {
+    let path: str = match state.session.path.clone() {
+        .Some(p) => p
+        .None => return state.external_prompt.clone()
+    }
+    let revision: effects.FileRevision = match state.session.revision {
+        .Some(r) => r
+        .None => return state.external_prompt.clone()
+    }
+    match effects.has_external_change(path, revision) {
+        .Ok(true) => {
+            match state.external_prompt.clone() {
+                .Some(p) => {
+                    match p.kind {
+                        .RevisionConflict => return .Some(p)
+                        .ExternalChange => {}
+                    }
+                }
+                .None => {}
+            }
+            let msg: str = "File changed on disk; use :e! to reload or :w! to overwrite"
+            state.set_external_change(.Some(path.clone()), msg)
+            .Some(hemo_ui.state.ExternalPrompt {
+                kind: .ExternalChange
+                path: .Some(path)
+                message: msg
+            })
+        }
+        .Ok(false) => {
+            match state.external_prompt.clone() {
+                .Some(_) => hemo_ui.state.clear_external_prompt(mut state)
+                .None => {}
+            }
+            .None
+        }
+        .Err(d) => {
+            let msg: str = "External change check failed: ${d.message}; use :e! to reload or :w! to overwrite"
+            state.set_external_change(.Some(path.clone()), msg)
+            .Some(hemo_ui.state.ExternalPrompt {
+                kind: .ExternalChange
+                path: .Some(path)
+                message: msg
+            })
+        }
+    }
+}
+
+pub fn poll_external_change(mut state: hemo_ui.state.UiState) -> bool needs { effects.FileSystem } {
+    match check_external_change(mut state) {
+        .Some(_) => true
+        .None => false
+    }
+}
+
+/// Focus/tick hook: poll the tracked file for external edits.
+pub fn on_focus(mut state: hemo_ui.state.UiState) -> bool needs { effects.FileSystem } {
+    poll_external_change(mut state)
+}
+
+pub fn on_tick(mut state: hemo_ui.state.UiState) -> bool needs { effects.FileSystem } {
+    poll_external_change(mut state)
+}
+
+// ---------------------------------------------------------------------------
+// Command execution and key routing
+// ---------------------------------------------------------------------------
+
+fn shell_conflict(diags: Vec<model.Diagnostic>) -> Option<model.Diagnostic> {
+    for d in diags {
+        if d.code == effects.E_REVISION_CONFLICT {
+            return .Some(d.clone())
+        }
+    }
+    .None
+}
+
+fn shell_payload_is_error(payload: std.json.Value) -> bool {
+    match payload {
+        .Object { keys, values: _ } => {
+            let i: u64 = 0
+            while i < keys.len() {
+                if keys.get(i) == "error" {
+                    return true
+                }
+                i += 1
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn shell_command_name(line: str) -> Option<str> {
+    match commands.parse_command_line(line) {
+        .Ok(parsed) => .Some(parsed.name)
+        .Err(_) => .None
+    }
+}
+
+fn shell_is_save(name: str) -> bool {
+    name == "w" || name == "w!"
+}
+
+fn shell_is_reload_or_save(name: str) -> bool {
+    name == "e" || name == "e!" || name == "w" || name == "w!"
+}
+
+fn shell_outcome_for(state: hemo_ui.state.UiState) -> ShellOutcome {
+    if state.quit_requested {
+        if state.force_quit {
+            .ForceQuit
+        } else {
+            .Quit
+        }
+    } else {
+        .Redraw
+    }
+}
+
+fn shell_install_conflict_prompt(mut state: hemo_ui.state.UiState, d: model.Diagnostic) {
+    let path: Option<str> = match d.file.clone() {
+        .Some(p) => .Some(p)
+        .None => state.session.path.clone()
+    }
+    let message: str = if d.message.len() > 0 {
+        d.message.clone()
+    } else {
+        "File changed on disk; use :e! to reload or :w! to overwrite"
+    }
+    hemo_ui.state.set_external_prompt(mut state, hemo_ui.state.ExternalPrompt {
+        kind: .RevisionConflict
+        path: path
+        message: message
+    })
+}
+
+fn shell_run_command_line(mut state: hemo_ui.state.UiState, line: str) -> ShellOutcome needs { effects.FileSystem } {
+    let name_opt = shell_command_name(line)
+    match name_opt.clone() {
+        .Some(name) => {
+            if shell_is_save(name) {
+                let _checked = poll_external_change(mut state)
+            }
+        }
+        .None => {}
+    }
+    let result = commands.execute(mut state.session, line)
+    let conflict: Option<model.Diagnostic> = shell_conflict(result.diagnostics)
+    let payload_failed: bool = shell_payload_is_error(result.payload)
+    hemo_ui.state.apply_command_result(mut state, result)
+    match conflict {
+        .Some(d) => shell_install_conflict_prompt(mut state, d)
+        .None => {
+            if !payload_failed {
+                match name_opt {
+                    .Some(name) => {
+                        if shell_is_reload_or_save(name) {
+                            hemo_ui.state.clear_external_prompt(mut state)
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+    shell_outcome_for(state)
+}
+
+/// Execute one semantic command line through `commands.execute`, feed the
+/// result back via `hemo_ui.state.apply_command_result`, and map conflict/quit
+/// hints to external prompts or shell outcomes.
+pub fn execute_command_line(mut state: hemo_ui.state.UiState, line: str) -> ShellOutcome needs { effects.FileSystem } {
+    shell_run_command_line(mut state, line)
+}
+
+/// Route one translated keyboard event into `hemo_ui.state.handle_key` and handle
+/// any returned command execution.
+pub fn dispatch_key(mut state: hemo_ui.state.UiState, key: hemo_ui.state.KeyEvent) -> ShellOutcome needs { effects.FileSystem } {
+    let action = hemo_ui.state.handle_key(mut state, key)
+    match action {
+        .None => .Idle
+        .Redraw => shell_outcome_for(state)
+        .ExecuteCommand { line } => shell_run_command_line(mut state, line)
+    }
+}
+
+/// Translate a host key event and dispatch it.
+pub fn dispatch_host_key(mut state: hemo_ui.state.UiState, event: HostKeyEvent) -> ShellOutcome needs { effects.FileSystem } {
+    let key = translate_host_key(event)
+    dispatch_key(mut state, key)
+}

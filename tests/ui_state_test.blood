@@ -1,0 +1,1273 @@
+namespace hemo_ui.state
+
+// Scripted key-sequence tests for the pure windowless modal UI state machine
+// and 2D virtualized viewport (Task P4A).
+//
+// State transitions are driven only by plain KeyEvent values through
+// handle_key. When a command line is submitted, UiAction.ExecuteCommand is
+// handed to a tiny mock shell helper below which calls
+// commands.execute(mut state.session, line) (provided with effects.MockFs) and
+// feeds the CommandResult back through apply_command_result.
+
+// ---------------------------------------------------------------------------
+// Test helpers
+// ---------------------------------------------------------------------------
+
+priv fn ta(a1: str) -> model.CellAddr {
+    match model.parse_cell_addr(a1) {
+        .Ok(a) => a
+        .Err(_) => {
+            assert false
+            model.CellAddr { col: 0, row: 0 }
+        }
+    }
+}
+
+priv fn trange(a: str, b: str) -> model.Range {
+    model.Range.normalize(ta(a), ta(b))
+}
+
+priv fn eq_opt_range(got: Option<model.Range>, want: model.Range) -> bool {
+    match got {
+        .Some(r) => r == want
+        .None => false
+    }
+}
+
+/// Mock shell loop: execute requested command lines through the real semantic
+/// command layer with MockFs and feed the result back into the pure state.
+priv fn run_action(mut st: UiState, action: UiAction) needs { effects.FileSystem } {
+    match action {
+        .ExecuteCommand { line } => {
+            let res = commands.execute(mut st.session, line)
+            apply_command_result(mut st, res)
+        }
+        .None => {}
+        .Redraw => {}
+    }
+}
+
+priv fn press(mut st: UiState, ev: KeyEvent) needs { effects.FileSystem } {
+    let action = handle_key(mut st, ev)
+    run_action(mut st, action)
+}
+
+priv fn press_ch(mut st: UiState, ch: str) needs { effects.FileSystem } {
+    press(mut st, key_char(ch))
+}
+
+priv fn press_special(mut st: UiState, code: KeyCode) needs { effects.FileSystem } {
+    press(mut st, key_special(code))
+}
+
+priv fn press_shift(mut st: UiState, code: KeyCode) needs { effects.FileSystem } {
+    press(mut st, key_shift(code))
+}
+
+priv fn press_shift_ch(mut st: UiState, ch: str) needs { effects.FileSystem } {
+    press(mut st, key_shift_char(ch))
+}
+
+priv fn press_ctrl(mut st: UiState, ch: str) needs { effects.FileSystem } {
+    press(mut st, key_ctrl(ch))
+}
+
+/// Type ASCII text in the current mode (used for Insert typing, Command input,
+/// Search input and Help filter typing; single bytes per key event).
+priv fn type_text(mut st: UiState, text: str) needs { effects.FileSystem } {
+    let i: u64 = 0
+    while i < text.len() {
+        let ch: str = text[i..i + 1].clone()
+        press(mut st, key_char(ch))
+        i += 1
+    }
+}
+
+priv fn type_pure(mut st: UiState, text: str) {
+    let i: u64 = 0
+    while i < text.len() {
+        let ch: str = text[i..i + 1].clone()
+        match handle_key(mut st, key_char(ch)) {
+            .ExecuteCommand { line: _ } => assert false
+            _ => {}
+        }
+        i += 1
+    }
+}
+
+/// Type a command line after pressing ':' (or after already entering Command
+/// mode from Visual) and run it through the mock shell.
+priv fn run_cmd(mut st: UiState, line: str) needs { effects.FileSystem } {
+    press_ch(mut st, ":")
+    type_text(mut st, line)
+    press_special(mut st, .Enter)
+}
+
+priv fn submit_cmd(mut st: UiState, line: str) needs { effects.FileSystem } {
+    type_text(mut st, line)
+    press_special(mut st, .Enter)
+}
+
+priv fn goto_cell(mut st: UiState, a1: str) needs { effects.FileSystem } {
+    run_cmd(mut st, cat_test("goto ", a1))
+}
+
+priv fn cat_test(a: str, b: str) -> str {
+    let out: str = ""
+    std.text.push(mut out, a)
+    std.text.push(mut out, b)
+    out
+}
+
+priv fn put(mut e: engine.Engine, a1: str, input: model.CellInput) {
+    let res = e.set_input(ta(a1), input)
+    assert res.committed
+}
+
+priv fn seed_basic() -> UiState {
+    let e = engine.Engine.empty()
+    put(mut e, "A1", model.CellInput.Text("Name"))
+    put(mut e, "B1", model.CellInput.Number(10.0))
+    put(mut e, "C1", model.CellInput.Text("Score"))
+    put(mut e, "A2", model.CellInput.Text("Alpha"))
+    put(mut e, "B2", model.CellInput.Formula("=B1*2"))
+    put(mut e, "A3", model.CellInput.Text("Beta"))
+    put(mut e, "B3", model.CellInput.Formula("=B2+5"))
+    UiState.with_engine(move e)
+}
+
+priv fn seed_search() -> UiState {
+    let e = engine.Engine.empty()
+    put(mut e, "A1", model.CellInput.Text("apple"))
+    put(mut e, "B1", model.CellInput.Number(10.0))
+    put(mut e, "A2", model.CellInput.Text("Banana"))
+    put(mut e, "B2", model.CellInput.Formula("=B1*2"))
+    put(mut e, "A3", model.CellInput.Text("apricot"))
+    put(mut e, "B3", model.CellInput.Formula("=LEN(A1)"))
+    UiState.with_engine(move e)
+}
+
+priv fn expect_input(st: UiState, a1: str, want: model.CellInput) {
+    assert engine.cell_input(st.session.engine, ta(a1)) == want
+}
+
+// Read a golden file (LF-normalized) from the package root.
+priv fn read_golden(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let raw = std.sys.Fs.read_text(path)?
+    raw.replace("\r\n", "\n")
+}
+
+// ---------------------------------------------------------------------------
+// Initial state, plain keyboard events, snapshot fields
+// ---------------------------------------------------------------------------
+
+test "ui: initial state is Normal on A1 with default viewport and snapshot" {
+    let st = UiState.empty()
+    assert st.mode == .Normal
+    assert st.active == ta("A1")
+    assert st.session.active == ta("A1")
+    assert st.viewport_origin == ta("A1")
+    assert st.viewport_cols == DEFAULT_VIEWPORT_COLS
+    assert st.viewport_rows == DEFAULT_VIEWPORT_ROWS
+    assert st.session.dirty == false
+    assert st.session.clipboard.is_none()
+    assert st.session.path.is_none()
+
+    let snap = render_snapshot(st)
+    assert snap.mode == .Normal
+    assert snap.active == ta("A1")
+    assert snap.selection.is_none()
+    assert snap.viewport_origin == ta("A1")
+    assert snap.viewport_cols == DEFAULT_VIEWPORT_COLS
+    assert snap.viewport_rows == DEFAULT_VIEWPORT_ROWS
+    assert snap.visible_cells.len() == 0
+    assert snap.overlay == .None
+    assert snap.external_prompt.is_none()
+    assert snap.status_message == ""
+    assert snap.status_level == .Info
+    assert snap.status_line.contains("NORMAL")
+    assert snap.status_line.contains("A1")
+
+    let text = render_text(snap)
+    assert text.starts_with("hemogrid snapshot\n")
+    assert text.contains("mode: NORMAL\n")
+    assert text.contains("active: A1\n")
+    assert text.contains("viewport: origin A1 cols 80 rows 24\n")
+    assert text.contains("overlay: none\n")
+    assert text.contains("external_prompt: none\n")
+
+    // Unknown keys are ignored (UiAction.None) without changing state.
+    match handle_key(mut st, key_char("z")) {
+        .None => assert true
+        _ => assert false
+    }
+    match handle_key(mut st, key_special(.Backspace)) {
+        .None => assert true
+        _ => assert false
+    }
+    assert st.mode == .Normal
+    assert st.active == ta("A1")
+}
+
+// ---------------------------------------------------------------------------
+// Normal mode motion, gg/G, viewport scrolling on sparse coordinates
+// ---------------------------------------------------------------------------
+
+test "ui: normal motions, gg/G, page/home/end and sparse Z50000 scrolling" {
+    provide { effects.MockFs } {
+        let st = seed_basic()
+        // h j k l and arrows.
+        press_ch(mut st, "l")
+        assert st.active == ta("B1")
+        press_special(mut st, .Down)
+        assert st.active == ta("B2")
+        press_ch(mut st, "h")
+        assert st.active == ta("A2")
+        press_ch(mut st, "k")
+        assert st.active == ta("A1")
+        press_special(mut st, .Left)
+        assert st.active == ta("A1")
+        press_special(mut st, .Up)
+        assert st.active == ta("A1")
+
+        // PageDown/PageUp move by viewport_rows (24) and clamp at row 0.
+        press_special(mut st, .PageDown)
+        assert st.active == ta("A25")
+        press_special(mut st, .PageUp)
+        assert st.active == ta("A1")
+        press_special(mut st, .PageDown)
+        press_special(mut st, .PageUp)
+        assert st.active == ta("A1")
+
+        // End jumps to the last populated column in the current row context.
+        press_special(mut st, .End)
+        assert st.active == ta("C1")
+        press_special(mut st, .Home)
+        assert st.active == ta("A1")
+
+        // G jumps to the last populated row, keeping the column.
+        press_ch(mut st, "l")
+        press_ch(mut st, "G")
+        assert st.active == ta("B3")
+
+        // Pending `g`: Esc cancels; unbound key clears pending_g and requests redraw; `gg` jumps to A1.
+        press_ch(mut st, "g")
+        assert st.pending_g
+        let pending_snap = render_snapshot(st)
+        assert pending_snap.pending_g
+        assert pending_snap.status_line.contains("pending=g")
+        press_special(mut st, .Esc)
+        assert !st.pending_g
+        assert st.active == ta("B3")
+        press_ch(mut st, "g")
+        assert st.pending_g
+        match handle_key(mut st, key_char("z")) {
+            .Redraw => assert true
+            _ => assert false
+        }
+        assert !st.pending_g
+        press_ch(mut st, "g")
+        press_ch(mut st, "g")
+        assert st.active == ta("A1")
+
+        // Sparse far cell: jump to Z50000 through the semantic command layer.
+        let z = st.session.engine.set_input(ta("Z50000"), model.CellInput.Number(7.0))
+        assert z.committed
+        goto_cell(mut st, "Z50000")
+        assert st.active == ta("Z50000")
+        assert st.session.active == ta("Z50000")
+        assert st.mode == .Normal
+
+        let snap = render_snapshot(st)
+        assert snapshot_contains(snap, ta("Z50000"))
+        assert !snapshot_contains(snap, ta("A1"))
+        // 24 visible rows ending at row 50000 -> origin row is 49976 (0-based).
+        assert snap.viewport_origin.row.to_u64() == 49976
+        assert snap.viewport_origin.col.to_u64() == 0
+        // Snapshot contains ONLY visible cells: the single seeded Z50000 cell.
+        assert snap.visible_cells.len() == 1
+        match visible_cell(snap, ta("Z50000")) {
+            .Some(c) => {
+                assert c.display == "7"
+                assert c.input == model.CellInput.Number(7.0)
+                assert c.error.is_none()
+            }
+            .None => assert false
+        }
+        for c in snap.visible_cells {
+            assert snapshot_contains(snap, c.addr)
+        }
+
+        // Horizontal scrolling for a column past the 80-column window.
+        goto_cell(mut st, "CZ100")
+        let snap2 = render_snapshot(st)
+        assert snapshot_contains(snap2, ta("CZ100"))
+        assert snap2.viewport_origin.col.to_u64() > 0
+        assert snap2.viewport_origin.col.to_u64() + 80 <= 16384
+        assert !snapshot_contains(snap2, ta("A1"))
+        for c in snap2.visible_cells {
+            assert snapshot_contains(snap2, c.addr)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Insert mode
+// ---------------------------------------------------------------------------
+
+test "ui: Insert routes ordinary typing to buffer, Esc commits, Ctrl+c discards" {
+    provide { effects.MockFs } {
+        let st = UiState.empty()
+        press_ch(mut st, "i")
+        assert st.mode == .Insert
+        assert st.editor_buffer == ""
+        // Every character, including Normal-mode shortcut letters, is text.
+        type_text(mut st, "hjdvypug:/?")
+        assert st.mode == .Insert
+        assert st.editor_buffer == "hjdvypug:/?"
+        assert st.active == ta("A1")
+        let snap = render_snapshot(st)
+        assert snap.mode == .Insert
+        assert snap.editor_buffer == "hjdvypug:/?"
+        assert snap.editor_cursor == 11
+        assert snap.overlay == .None
+        assert snap.status_line.contains("INSERT")
+        assert snap.status_line.contains("edit=\"hjdvypug:/?\"")
+
+        // Esc commits and returns to Normal on the same cell.
+        press_special(mut st, .Esc)
+        assert st.mode == .Normal
+        assert st.editor_buffer == ""
+        expect_input(st, "A1", model.CellInput.Text("hjdvypug:/?"))
+        assert st.session.dirty
+
+        // Ctrl+c discards the edit silently and keeps the prior input.
+        press_ch(mut st, "i")
+        assert st.editor_buffer == "hjdvypug:/?"
+        type_text(mut st, "XYZ")
+        press_ctrl(mut st, "c")
+        assert st.mode == .Normal
+        assert st.editor_buffer == ""
+        expect_input(st, "A1", model.CellInput.Text("hjdvypug:/?"))
+
+        // Enter also enters Insert prefilled from the current cell input.
+        press_special(mut st, .Enter)
+        assert st.mode == .Insert
+        assert st.editor_buffer == "hjdvypug:/?"
+        press_ctrl(mut st, "c")
+        assert st.mode == .Normal
+    }
+}
+
+test "ui: Insert Enter/Tab commit and move; buffer cursor editing works" {
+    provide { effects.MockFs } {
+        let st = UiState.empty()
+        // A1: "a" + Enter commits and moves down to A2.
+        press_ch(mut st, "i")
+        type_text(mut st, "a")
+        press_special(mut st, .Enter)
+        assert st.mode == .Normal
+        assert st.active == ta("A2")
+        expect_input(st, "A1", model.CellInput.Text("a"))
+
+        // A2: "b" + Shift+Enter commits and moves up to A1.
+        press_ch(mut st, "i")
+        type_text(mut st, "b")
+        press_shift(mut st, .Enter)
+        assert st.active == ta("A1")
+        expect_input(st, "A2", model.CellInput.Text("b"))
+
+        // B1: "c" + Tab commits and moves right to C1.
+        press_ch(mut st, "l")
+        assert st.active == ta("B1")
+        press_ch(mut st, "i")
+        type_text(mut st, "c")
+        press_special(mut st, .Tab)
+        assert st.mode == .Normal
+        assert st.active == ta("C1")
+        expect_input(st, "B1", model.CellInput.Text("c"))
+
+        // C1: "d" + Shift+Tab commits and moves left to B1.
+        press_ch(mut st, "i")
+        type_text(mut st, "d")
+        press_shift(mut st, .Tab)
+        assert st.active == ta("B1")
+        expect_input(st, "C1", model.CellInput.Text("d"))
+
+        // Buffer editing: Backspace/Delete/Left/Right/Home/End.
+        goto_cell(mut st, "A5")
+        press_ch(mut st, "i")
+        type_text(mut st, "abcd")
+        press_special(mut st, .Left)
+        press_special(mut st, .Left)
+        press_special(mut st, .Backspace) // deletes 'b' -> "acd", cursor 1
+        assert st.editor_buffer == "acd"
+        assert st.editor_cursor == 1
+        press_special(mut st, .Delete) // deletes 'c' -> "ad"
+        assert st.editor_buffer == "ad"
+        press_special(mut st, .Home)
+        assert st.editor_cursor == 0
+        press_special(mut st, .Right)
+        assert st.editor_cursor == 1
+        type_text(mut st, "X")
+        assert st.editor_buffer == "aXd"
+        press_special(mut st, .End)
+        assert st.editor_cursor == 3
+        press_special(mut st, .Esc)
+        expect_input(st, "A5", model.CellInput.Text("aXd"))
+    }
+}
+
+test "ui: Insert commit infers text/number/bool/formula/empty and rejects bad formulas" {
+    provide { effects.MockFs } {
+        let st = UiState.empty()
+
+        goto_cell(mut st, "C10")
+        press_ch(mut st, "i")
+        type_text(mut st, "=2+3")
+        press_special(mut st, .Esc)
+        expect_input(st, "C10", model.CellInput.Formula("=2+3"))
+        assert engine.cell_value(st.session.engine, ta("C10")) == model.Value.Number(5.0)
+
+        goto_cell(mut st, "C11")
+        press_ch(mut st, "i")
+        type_text(mut st, "42.5")
+        press_special(mut st, .Esc)
+        expect_input(st, "C11", model.CellInput.Number(42.5))
+
+        goto_cell(mut st, "C12")
+        press_ch(mut st, "i")
+        type_text(mut st, "TRUE")
+        press_special(mut st, .Esc)
+        expect_input(st, "C12", model.CellInput.Bool(true))
+
+        goto_cell(mut st, "C13")
+        press_ch(mut st, "i")
+        type_text(mut st, "false")
+        press_special(mut st, .Esc)
+        expect_input(st, "C13", model.CellInput.Bool(false))
+
+        goto_cell(mut st, "C14")
+        press_ch(mut st, "i")
+        type_text(mut st, "hello")
+        press_special(mut st, .Esc)
+        expect_input(st, "C14", model.CellInput.Text("hello"))
+
+        // Clearing an existing cell: prefilled buffer erased then Esc commits Empty.
+        goto_cell(mut st, "C14")
+        press_ch(mut st, "i")
+        assert st.editor_buffer == "hello"
+        press_special(mut st, .Home)
+        press_special(mut st, .Delete)
+        press_special(mut st, .Delete)
+        press_special(mut st, .Delete)
+        press_special(mut st, .Delete)
+        press_special(mut st, .Delete)
+        assert st.editor_buffer == ""
+        press_special(mut st, .Esc)
+        expect_input(st, "C14", model.CellInput.Empty)
+
+        // Invalid formula is rejected atomically and prior input survives.
+        goto_cell(mut st, "C15")
+        press_ch(mut st, "i")
+        type_text(mut st, "keep")
+        press_special(mut st, .Esc)
+        expect_input(st, "C15", model.CellInput.Text("keep"))
+
+        press_ch(mut st, "i")
+        press_special(mut st, .Home)
+        // Delete 4 chars ("keep") then type an invalid formula.
+        press_special(mut st, .Delete)
+        press_special(mut st, .Delete)
+        press_special(mut st, .Delete)
+        press_special(mut st, .Delete)
+        assert st.editor_buffer == ""
+        type_text(mut st, "=1+")
+        press_special(mut st, .Esc)
+        assert st.mode == .Normal
+        expect_input(st, "C15", model.CellInput.Text("keep"))
+        assert st.status_level == .Error
+        assert st.status_message.contains("E_FORMULA_SYNTAX")
+
+        // Editing a formula prefills with the leading '='.
+        goto_cell(mut st, "C10")
+        press_ch(mut st, "i")
+        assert st.editor_buffer == "=2+3"
+        press_ctrl(mut st, "c")
+    }
+}
+
+test "ui: Insert literal inference matches commands set inference" {
+    provide { effects.MockFs } {
+        let tokens: Vec<str> = ["42", "3.5", "true", "FALSE", "hello", "=1+2"]
+        for tok in tokens {
+            let st_ui = UiState.empty()
+            press_ch(mut st_ui, "i")
+            type_text(mut st_ui, tok)
+            press_special(mut st_ui, .Esc)
+
+            let sess = commands.CommandSession.empty()
+            let line = cat_test("set A1 ", tok)
+            let res = commands.execute(mut sess, line)
+            // Formula "=1+2" is valid; all sample tokens should commit cleanly.
+            assert res.diagnostics.len() == 0
+            assert res.mutations_applied == 1
+            assert engine.cell_input(st_ui.session.engine, ta("A1")) == engine.cell_input(sess.engine, ta("A1"))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Visual mode and range operations
+// ---------------------------------------------------------------------------
+
+test "ui: Visual selection extends with motions; y copies; d clears contents only; : targets selection" {
+    provide { effects.MockFs } {
+        let st = seed_basic()
+        goto_cell(mut st, "B2")
+        press_ch(mut st, "v")
+        assert st.mode == .Visual
+        assert st.selection_anchor.is_some()
+        press_special(mut st, .Right)
+        press_special(mut st, .Down)
+        assert st.active == ta("C3")
+        let snap = render_snapshot(st)
+        assert eq_opt_range(snap.selection, trange("B2", "C3"))
+        assert snap.mode == .Visual
+        assert snap.status_line.contains("sel=B2:C3")
+
+        // y copies the selected rectangle and returns to Normal.
+        press_ch(mut st, "y")
+        assert st.mode == .Normal
+        assert st.selection_anchor.is_none()
+        match st.session.clipboard.clone() {
+            .Some(c) => {
+                assert c.width == 2
+                assert c.height == 2
+                assert c.source_start == ta("B2")
+            }
+            .None => assert false
+        }
+        assert st.status_message == "copied B2:C3"
+        // Copying does not mutate the cell data in a way that clears anything.
+        expect_input(st, "B2", model.CellInput.Formula("=B1*2"))
+
+        // d clears the contents of the selected range, not rows/columns.
+        goto_cell(mut st, "A3")
+        press_ch(mut st, "v")
+        press_special(mut st, .Right) // A3:B3
+        press_ch(mut st, "d")
+        assert st.mode == .Normal
+        assert st.selection_anchor.is_none()
+        expect_input(st, "A3", model.CellInput.Empty)
+        expect_input(st, "B3", model.CellInput.Empty)
+        // Unselected cells remain intact.
+        expect_input(st, "A1", model.CellInput.Text("Name"))
+        expect_input(st, "B2", model.CellInput.Formula("=B1*2"))
+        expect_input(st, "A2", model.CellInput.Text("Alpha"))
+        // Clearing uses engine.clear_range semantics; the sheet still has 1 sheet and no row/col deletes.
+        assert st.session.engine.workbook.sheets.len() == 1
+        assert st.session.engine.workbook.sheets[0].inputs.len() == 5
+
+        // `:` from Visual targets the selected range: `format bold` -> A2:B2.
+        goto_cell(mut st, "A2")
+        press_ch(mut st, "v")
+        press_special(mut st, .Right) // A2:B2
+        press_ch(mut st, ":")
+        assert st.mode == .Command
+        match st.command_target {
+            .Some(r) => assert r == trange("A2", "B2")
+            .None => assert false
+        }
+        submit_cmd(mut st, "format bold")
+        assert st.mode == .Normal
+        assert st.selection_anchor.is_none()
+        assert st.command_target.is_none()
+        assert engine.resolved_style(st.session.engine, ta("A2")).bold
+        assert engine.resolved_style(st.session.engine, ta("B2")).bold
+        assert !engine.resolved_style(st.session.engine, ta("A1")).bold
+        assert !engine.resolved_style(st.session.engine, ta("B3")).bold
+
+        // Esc and v both leave Visual mode.
+        press_ch(mut st, "v")
+        assert st.mode == .Visual
+        press_special(mut st, .Esc)
+        assert st.mode == .Normal
+        assert st.selection_anchor.is_none()
+        press_ch(mut st, "v")
+        press_ch(mut st, "v")
+        assert st.mode == .Normal
+        assert st.selection_anchor.is_none()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Paste anchoring and formula translation; clear/undo/redo
+// ---------------------------------------------------------------------------
+
+test "ui: p pastes clipboard top-left at active cell with formula translation" {
+    provide { effects.MockFs } {
+        let st = UiState.empty()
+        put(mut st.session.engine, "A1", model.CellInput.Number(1.0))
+        put(mut st.session.engine, "B1", model.CellInput.Number(2.0))
+        put(mut st.session.engine, "C1", model.CellInput.Formula("=A1+B1"))
+
+        // Single-cell formula copy from C1 to D3 (delta col +1, row +2).
+        goto_cell(mut st, "C1")
+        press_ch(mut st, "y")
+        assert st.status_message == "copied C1"
+        goto_cell(mut st, "D3")
+        press_ch(mut st, "p")
+        assert st.mode == .Normal
+        expect_input(st, "D3", model.CellInput.Formula("=B3+C3"))
+        assert st.status_message == "pasted at D3"
+
+        // Range copy anchored top-left at the active cell: B1:C1 -> E5:F5.
+        goto_cell(mut st, "B1")
+        press_ch(mut st, "v")
+        press_special(mut st, .Right) // B1:C1
+        press_ch(mut st, "y")
+        goto_cell(mut st, "E5")
+        press_ch(mut st, "p")
+        // Values copied.
+        match engine.cell_value(st.session.engine, ta("E5")) {
+            .Number(n) => assert n == 2.0
+            _ => assert false
+        }
+        // C1 formula =A1+B1 translated from source top-left B1 -> target E5:
+        // delta col = 3, row = 4 -> =D5+E5.
+        expect_input(st, "F5", model.CellInput.Formula("=D5+E5"))
+        match engine.cell_value(st.session.engine, ta("F5")) {
+            .Number(n) => assert n == 2.0 // D5 empty(0) + E5(2)
+            _ => assert false
+        }
+        // Source cells untouched.
+        expect_input(st, "C1", model.CellInput.Formula("=A1+B1"))
+
+        // Pasting with an empty clipboard reports E_NO_CLIPBOARD and changes nothing.
+        let st2 = UiState.empty()
+        press_ch(mut st2, "p")
+        assert st2.status_level == .Error
+        assert st2.status_message.contains("E_NO_CLIPBOARD")
+        assert engine.cell_input(st2.session.engine, ta("A1")) == model.CellInput.Empty
+    }
+}
+
+test "ui: d clears contents (not rows) and u / Ctrl+r undo/redo restore state" {
+    provide { effects.MockFs } {
+        let st = seed_basic()
+        goto_cell(mut st, "B2")
+        press_ch(mut st, "d")
+        expect_input(st, "B2", model.CellInput.Empty)
+        // Surrounding cells are untouched; it's a content clear, not row deletion.
+        expect_input(st, "A2", model.CellInput.Text("Alpha"))
+        expect_input(st, "A3", model.CellInput.Text("Beta"))
+        expect_input(st, "B1", model.CellInput.Number(10.0))
+        assert st.status_message == "cleared B2"
+        press_ch(mut st, "u")
+        expect_input(st, "B2", model.CellInput.Formula("=B1*2"))
+        assert st.status_message == "undo"
+        press_ctrl(mut st, "r")
+        expect_input(st, "B2", model.CellInput.Empty)
+        assert st.status_message == "redo"
+
+        // Multi-step transactions via commands: set, set, format.
+        let st2 = UiState.empty()
+        run_cmd(mut st2, "set A1 1")
+        run_cmd(mut st2, "set A1 2")
+        run_cmd(mut st2, "format A1 bold")
+        expect_input(st2, "A1", model.CellInput.Number(2.0))
+        assert engine.resolved_style(st2.session.engine, ta("A1")).bold
+
+        press_ch(mut st2, "u") // undo format
+        assert !engine.resolved_style(st2.session.engine, ta("A1")).bold
+        expect_input(st2, "A1", model.CellInput.Number(2.0))
+        press_ch(mut st2, "u") // undo set 2
+        expect_input(st2, "A1", model.CellInput.Number(1.0))
+        press_ctrl(mut st2, "r") // redo set 2
+        expect_input(st2, "A1", model.CellInput.Number(2.0))
+        press_ctrl(mut st2, "r") // redo format
+        assert engine.resolved_style(st2.session.engine, ta("A1")).bold
+
+        // Extra undo on empty history is a harmless no-op.
+        press_ch(mut st2, "u")
+        press_ch(mut st2, "u")
+        press_ch(mut st2, "u")
+        press_ch(mut st2, "u")
+        assert st2.status_message == "nothing to undo"
+        press_ctrl(mut st2, "r")
+        press_ctrl(mut st2, "r")
+        press_ctrl(mut st2, "r")
+        press_ctrl(mut st2, "r")
+        assert st2.status_message == "nothing to redo"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Command mode: completion, specification, execution boundary
+// ---------------------------------------------------------------------------
+
+test "ui: Command mode completes via commands.complete and returns ExecuteCommand to the shell" {
+    provide { effects.MockFs } {
+        let st = UiState.empty()
+
+        let open = handle_key(mut st, key_char(":"))
+        match open {
+            .Redraw => assert true
+            _ => assert false
+        }
+        assert st.mode == .Command
+        // snapshot overlay is computed from mode/help state
+
+        type_text(mut st, "fo")
+        press_special(mut st, .Tab)
+        assert st.command_buffer == "format"
+        let snap = render_snapshot(st)
+        assert snap.overlay == .Command
+        assert snap.command_buffer == "format"
+        assert snap.completion_candidates.len() == 1
+        assert snap.completion_candidates[0] == "format"
+
+        // Argument-token completion preserves the preceding text.
+        press_ctrl(mut st, "c")
+        assert st.mode == .Normal
+        press_ch(mut st, ":")
+        type_text(mut st, "format A1 cur")
+        press_special(mut st, .Tab)
+        assert st.command_buffer == "format A1 currency"
+        let snap2 = render_snapshot(st)
+        assert snap2.completion_candidates.len() == 1
+        assert snap2.completion_candidates[0] == "currency"
+
+        // Cycling through command-name candidates from one prefix.
+        press_ctrl(mut st, "c")
+        press_ch(mut st, ":")
+        type_text(mut st, "w")
+        press_special(mut st, .Tab)
+        assert st.command_buffer == "w"
+        press_special(mut st, .Tab)
+        assert st.command_buffer == "w!"
+        press_special(mut st, .Tab)
+        assert st.command_buffer == "width"
+        press_special(mut st, .Tab)
+        assert st.command_buffer == "w"
+
+        // Moving the cursor resets completion state so Tab doesn't overwrite a stale span.
+        press_special(mut st, .Left)
+        assert st.completion_candidates.len() == 0
+
+        // Esc cancels Command mode.
+        press_special(mut st, .Esc)
+        assert st.mode == .Normal
+        assert st.command_buffer == ""
+        assert st.completion_candidates.len() == 0
+
+        // Empty Enter cancels without executing anything.
+        press_ch(mut st, ":")
+        match handle_key(mut st, key_special(.Enter)) {
+            .Redraw => assert true
+            _ => assert false
+        }
+        assert st.mode == .Normal
+
+        // Non-empty Enter returns a plain-data ExecuteCommand request; the mock
+        // shell executes it through commands.execute and applies the result.
+        press_ch(mut st, ":")
+        type_text(mut st, "set A1 42")
+        let act = handle_key(mut st, key_special(.Enter))
+        assert st.mode == .Normal
+        assert st.command_buffer == ""
+        let line_addrs: Vec<str> = []
+        match act {
+            .ExecuteCommand { line } => {
+                line_addrs.push(line.clone())
+                let res = commands.execute(mut st.session, line)
+                apply_command_result(mut st, res)
+            }
+            _ => assert false
+        }
+        assert line_addrs.len() == 1
+        assert line_addrs[0] == "set A1 42"
+        expect_input(st, "A1", model.CellInput.Number(42.0))
+        assert st.session.dirty
+        assert st.status_message.contains("ok")
+    }
+}
+
+test "ui: command results sync active, file path, dirty and quit hints" {
+    provide { effects.MockFs } {
+        let st = seed_basic()
+        goto_cell(mut st, "C5")
+        assert st.active == ta("C5")
+        assert st.session.active == ta("C5")
+
+        // Save creates the file through MockFs and clears dirty with a path hint.
+        run_cmd(mut st, "w book.hemo")
+        assert effects.MockFs.has_file("book.hemo")
+        let snap = render_snapshot(st)
+        match snap.file_path {
+            .Some(p) => assert p == "book.hemo"
+            .None => assert false
+        }
+        assert !snap.dirty
+        assert !st.session.dirty
+        assert snap.status_message.contains("ok")
+        assert snap.status_level == .Info
+
+        // q on a clean session requests quit via hints.
+        run_cmd(mut st, "q")
+        assert st.quit_requested
+        assert !st.force_quit
+        let snap2 = render_snapshot(st)
+        assert snap2.quit_requested
+        assert snap2.status_message == "quit"
+
+        // Dirty session: q is refused with an error status; q! forces quit.
+        let st2 = UiState.empty()
+        run_cmd(mut st2, "set A1 7")
+        assert st2.session.dirty
+        run_cmd(mut st2, "q")
+        assert !st2.quit_requested
+        assert st2.status_level == .Error
+        assert st2.status_message.contains("E_UNSAVED_CHANGES")
+        run_cmd(mut st2, "q!")
+        assert st2.quit_requested
+        assert st2.force_quit
+        let snap3 = render_snapshot(st2)
+        assert snap3.quit_requested && snap3.force_quit
+        assert snap3.status_message == "force quit"
+
+        // Failed commands surface a structured error status.
+        let st3 = UiState.empty()
+        run_cmd(mut st3, "bogus")
+        assert st3.status_level == .Error
+        assert st3.status_message.contains("E_UNKNOWN_COMMAND")
+        assert st3.mode == .Normal
+
+        // Visual command target expansion helpers.
+        assert expand_command_line("format bold", .Some(trange("A1", "B2"))) == "format A1:B2 bold"
+        assert expand_command_line("clear", .Some(trange("A1", "B2"))) == "clear A1:B2"
+        assert expand_command_line("copy", .Some(trange("A1", "B2"))) == "copy A1:B2"
+        assert expand_command_line("format C1:D2 bold", .Some(trange("A1", "B2"))) == "format C1:D2 bold"
+        assert expand_command_line("goto C3", .Some(trange("A1", "B2"))) == "goto C3"
+        assert expand_command_line("format bold", .None) == "format bold"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+test "ui: Search scans values and formulas, n/N navigate matches, Esc cancels" {
+    provide { effects.MockFs } {
+        let st = seed_search()
+        press_ch(mut st, "l") // active B1
+        assert st.active == ta("B1")
+
+        // '/' enters Search with live preview; search_cursor tracks cursor movement; Esc cancels without moving.
+        press_ch(mut st, "/")
+        assert st.mode == .Search
+        type_text(mut st, "ap")
+        let live = render_snapshot(st)
+        assert live.mode == .Search
+        assert live.overlay == .Search
+        assert live.search_input == "ap"
+        assert live.search_cursor == 2
+        assert live.search_preview == 2
+        assert live.status_line.contains("/ap")
+        assert live.status_line.contains("2 matches")
+        press_special(mut st, .Left)
+        assert render_snapshot(st).search_cursor == 1
+        press_special(mut st, .Esc)
+        assert st.mode == .Normal
+        assert st.active == ta("B1")
+        assert st.search_query == ""
+        assert st.search_preview.len() == 0
+
+        // Enter commits search and jumps to first match (A1 "apple").
+        press_ch(mut st, "/")
+        type_text(mut st, "ap")
+        press_special(mut st, .Enter)
+        assert st.mode == .Normal
+        assert st.search_query == "ap"
+        assert st.search_matches.len() == 2
+        assert st.active == ta("A1")
+        let snap = render_snapshot(st)
+        assert snap.search_query == "ap"
+        assert snap.search_matches == 2
+        assert snap.search_index == 0
+        match snap.search_current {
+            .Some(a) => assert a == ta("A1")
+            .None => assert false
+        }
+        assert snap.status_message.contains("2 matches")
+        assert snap.status_message.contains("A1")
+
+        // n advances; n wraps; N goes back; N wraps back.
+        press_ch(mut st, "n")
+        assert st.active == ta("A3")
+        assert st.search_index == 1
+        assert st.status_message.contains("2/2")
+        assert st.status_message.contains("A3")
+        press_ch(mut st, "n")
+        assert st.active == ta("A1")
+        assert st.search_index == 0
+        press_ch(mut st, "N")
+        assert st.active == ta("A3")
+        assert st.search_index == 1
+        press_shift_ch(mut st, "n")
+        assert st.active == ta("A1")
+        assert st.search_index == 0
+
+        // Formula source text is searchable even when display differs.
+        press_ch(mut st, "/")
+        type_text(mut st, "LEN")
+        press_special(mut st, .Enter)
+        assert st.search_matches.len() == 1
+        assert st.active == ta("B3")
+        let snap_len = render_snapshot(st)
+        assert snap_len.search_query == "LEN"
+        assert snap_len.search_matches == 1
+
+        // Computed/displayed values are searchable (formula B2 displays 20).
+        press_ch(mut st, "/")
+        type_text(mut st, "20")
+        press_special(mut st, .Enter)
+        assert st.search_matches.len() == 1
+        assert st.active == ta("B2")
+
+        // Case-insensitive display search.
+        press_ch(mut st, "/")
+        type_text(mut st, "BANANA")
+        press_special(mut st, .Enter)
+        assert st.search_matches.len() == 1
+        assert st.active == ta("A2")
+
+        // Zero matches: status feedback, active stays put, n reports 0 matches.
+        press_ch(mut st, "/")
+        type_text(mut st, "zzz")
+        press_special(mut st, .Enter)
+        assert st.mode == .Normal
+        assert st.search_matches.len() == 0
+        assert st.active == ta("A2")
+        assert st.status_message.contains("0 matches")
+        press_ch(mut st, "n")
+        assert st.active == ta("A2")
+        assert st.status_message.contains("0 matches")
+
+        // Empty query cancels search input.
+        press_ch(mut st, "/")
+        press_special(mut st, .Enter)
+        assert st.mode == .Normal
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Help overlay
+// ---------------------------------------------------------------------------
+
+test "ui: ? opens searchable key reference overlay; filter typing; Esc closes" {
+    let st = UiState.empty()
+    let total = key_help_entries().len()
+    assert total > 0
+    let open = handle_key(mut st, key_char("?"))
+    match open {
+        .Redraw => assert true
+        _ => assert false
+    }
+    assert st.help_open
+    let snap = render_snapshot(st)
+    assert snap.overlay == .Help
+    assert snap.help_open
+    assert snap.help_entries.len() == total
+    for e in key_help_entries() {
+        assert e.keys.len() > 0
+        assert e.description.len() > 0
+    }
+    let text = render_text(snap)
+    assert text.contains("overlay: help\n")
+    assert text.contains("help-entry:")
+
+    // Ordinary Normal-mode shortcut letters filter the overlay instead of running.
+    type_pure(mut st, "hjk")
+    assert st.help_open
+    assert st.help_filter == "hjk"
+    assert st.active == ta("A1")
+    for _i in 0..3 {
+        match handle_key(mut st, key_special(.Backspace)) {
+            .Redraw => assert true
+            _ => assert false
+        }
+    }
+    assert st.help_filter == ""
+
+    // Filter search is case-insensitive and searches keys and descriptions.
+    type_pure(mut st, "UNDO")
+    let filtered = help_entries_filtered(st.help_filter)
+    assert filtered.len() > 0
+    assert filtered.len() < total
+    let snap2 = render_snapshot(st)
+    assert snap2.help_filter == "UNDO"
+    assert snap2.help_entries.len() == filtered.len()
+    // Backspace edits the filter.
+    match handle_key(mut st, key_special(.Backspace)) {
+        .Redraw => assert true
+        _ => assert false
+    }
+    assert st.help_filter == "UND"
+    // Esc closes and restores Normal-mode key handling.
+    match handle_key(mut st, key_special(.Esc)) {
+        .Redraw => assert true
+        _ => assert false
+    }
+    assert !st.help_open
+    assert st.help_filter == ""
+    let snap3 = render_snapshot(st)
+    assert snap3.overlay == .None
+    assert snap3.help_entries.len() == 0
+
+    // Esc must be handled even without effects: verify pure key path returns Redraw.
+    match handle_key(mut st, key_char("?")) {
+        .Redraw => assert true
+        _ => assert false
+    }
+    match handle_key(mut st, key_ctrl("c")) {
+        .Redraw => assert true
+        _ => assert false
+    }
+    assert !st.help_open
+}
+
+// ---------------------------------------------------------------------------
+// External-change prompt and snapshot inspection fields
+// ---------------------------------------------------------------------------
+
+test "ui: external-change prompt setters/clearers are exposed in snapshot and text" {
+    let st = UiState.empty()
+    st.set_external_prompt(ExternalPrompt {
+        kind: .ExternalChange
+        path: .Some("book.hemo")
+        message: "File changed on disk"
+    })
+    let snap = render_snapshot(st)
+    match snap.external_prompt.clone() {
+        .Some(p) => {
+            assert p.kind == .ExternalChange
+            match p.path {
+                .Some(path) => assert path == "book.hemo"
+                .None => assert false
+            }
+            assert p.message == "File changed on disk"
+        }
+        .None => assert false
+    }
+    assert snap.status_line.contains("external-prompt")
+    let text = render_text(snap)
+    assert text.contains("external_prompt: kind=external_change path=book.hemo message=\"File changed on disk\"\n")
+
+    st.clear_external_prompt()
+    let snap2 = render_snapshot(st)
+    assert snap2.external_prompt.is_none()
+    assert !snap2.status_line.contains("external-prompt")
+    assert render_text(snap2).contains("external_prompt: none\n")
+
+    // Convenience setter builds an ExternalChange prompt.
+    st.set_external_change(.Some("other.hemo"), "Changed outside")
+    let snap3 = render_snapshot(st)
+    match snap3.external_prompt {
+        .Some(p) => {
+            assert p.kind == .ExternalChange
+            match p.path {
+                .Some(path) => assert path == "other.hemo"
+                .None => assert false
+            }
+            assert p.message == "Changed outside"
+        }
+        .None => assert false
+    }
+    // Free function aliases too.
+    set_external_prompt(mut st, ExternalPrompt { kind: .RevisionConflict, path: .None, message: "conflict" })
+    match render_snapshot(st).external_prompt {
+        .Some(p) => assert p.kind == .RevisionConflict && p.message == "conflict"
+        .None => assert false
+    }
+    clear_external_prompt(mut st)
+    assert render_snapshot(st).external_prompt.is_none()
+}
+
+test "ui: snapshot exposes visible cells with input, style, display and error; small viewport scrolls" {
+    provide { effects.MockFs } {
+        let st = UiState.empty()
+        run_cmd(mut st, "set B2 =1/0")
+        run_cmd(mut st, "set C3 12.5")
+        run_cmd(mut st, "format C3 currency")
+        run_cmd(mut st, "format C3 bold")
+        goto_cell(mut st, "C3")
+
+        let snap = render_snapshot(st)
+        assert snap.visible_cells.len() == 2
+        match visible_cell(snap, ta("B2")) {
+            .Some(c) => {
+                assert c.input == model.CellInput.Formula("=1/0")
+                assert c.display == "#DIV/0!"
+                match c.error {
+                    .Some(e) => assert e == model.ErrorCode.Div0
+                    .None => assert false
+                }
+                assert c.style.bold == false
+            }
+            .None => assert false
+        }
+        match visible_cell(snap, ta("C3")) {
+            .Some(c) => {
+                assert c.input == model.CellInput.Number(12.5)
+                assert c.display == "$12.50"
+                assert c.error.is_none()
+                assert c.style.bold
+                assert c.style.num_fmt == .Currency
+            }
+            .None => assert false
+        }
+        match visible_cell(snap, ta("A1")) {
+            .Some(_) => assert false
+            .None => assert true
+        }
+        let text = render_text(snap)
+        assert text.contains("B2 | input=formula \"=1/0\" | display=\"#DIV/0!\"")
+        assert text.contains("error=#DIV/0!")
+        assert text.contains("C3 | input=number 12.5 | display=\"$12.50\"")
+
+        // Small viewport: only its window is represented and origin follows active.
+        set_viewport_size(mut st, 4, 3)
+        assert st.viewport_cols == 4
+        assert st.viewport_rows == 3
+        // active C3 (col 2, row 2) still visible from origin A1.
+        let small = render_snapshot(st)
+        assert small.viewport_cols == 4 && small.viewport_rows == 3
+        assert snapshot_contains(small, ta("C3"))
+        assert small.visible_cells.len() == 2
+
+        goto_cell(mut st, "E5")
+        let small2 = render_snapshot(st)
+        assert snapshot_contains(small2, ta("E5"))
+        assert small2.viewport_origin == ta("B3")
+        // B2 (row 2 index1) scrolled out; C3 still inside; only visible cells listed.
+        assert !snapshot_contains(small2, ta("B2"))
+        assert snapshot_contains(small2, ta("C3"))
+        match visible_cell(small2, ta("B2")) {
+            .Some(_) => assert false
+            .None => assert true
+        }
+        for c in small2.visible_cells {
+            assert snapshot_contains(small2, c.addr)
+        }
+    }
+}
+
+test "ui: :inspect runs through the mock shell and snapshot exposes cell fields" {
+    provide { effects.MockFs } {
+        let st = seed_basic()
+        goto_cell(mut st, "B2")
+        run_cmd(mut st, "inspect B2")
+        assert st.mode == .Normal
+        assert st.status_level == .Info
+        assert st.status_message.contains("ok")
+        let snap = render_snapshot(st)
+        assert snap.active == ta("B2")
+        match visible_cell(snap, ta("B2")) {
+            .Some(c) => {
+                assert c.addr == ta("B2")
+                assert c.input == model.CellInput.Formula("=B1*2")
+                assert c.display == "20"
+                assert c.error.is_none()
+                assert c.style == model.Style.default()
+            }
+            .None => assert false
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Golden text snapshot tests (golden files under tests/golden/)
+// ---------------------------------------------------------------------------
+
+test "ui: golden normal grid and selection snapshot" {
+    provide { effects.MockFs, std.sys.Host } {
+        let st = seed_basic()
+        run_cmd(mut st, "format B1 currency")
+        run_cmd(mut st, "set C2 25.5")
+        run_cmd(mut st, "format C2 percent")
+        goto_cell(mut st, "B2")
+        press_ch(mut st, "v")
+        press_special(mut st, .Right) // B2:C2
+        let snap = render_snapshot(st)
+        let text = render_text(snap)
+        let golden = read_golden("tests/golden/normal_visual.txt")?
+        assert text == golden
+    }
+}
+
+test "ui: golden insert mode snapshot" {
+    provide { effects.MockFs, std.sys.Host } {
+        let st = seed_basic()
+        goto_cell(mut st, "B2")
+        press_ch(mut st, "i")
+        press_special(mut st, .End)
+        type_text(mut st, "+1")
+        let snap = render_snapshot(st)
+        let text = render_text(snap)
+        let golden = read_golden("tests/golden/insert_mode.txt")?
+        assert text == golden
+    }
+}
+
+test "ui: golden command completion snapshot" {
+    provide { effects.MockFs, std.sys.Host } {
+        let st = UiState.empty()
+        press_ch(mut st, ":")
+        type_text(mut st, "fo")
+        press_special(mut st, .Tab)
+        let snap = render_snapshot(st)
+        let text = render_text(snap)
+        let golden = read_golden("tests/golden/command_completion.txt")?
+        assert text == golden
+    }
+}
+
+test "ui: golden search mode snapshot" {
+    provide { effects.MockFs, std.sys.Host } {
+        let st = seed_search()
+        press_ch(mut st, "/")
+        type_text(mut st, "ap")
+        let snap = render_snapshot(st)
+        let text = render_text(snap)
+        let golden = read_golden("tests/golden/search_mode.txt")?
+        assert text == golden
+    }
+}
+
+test "ui: golden help overlay snapshot" {
+    provide { effects.MockFs, std.sys.Host } {
+        let st = UiState.empty()
+        type_pure(mut st, "?")
+        type_pure(mut st, "UNDO")
+        let snap = render_snapshot(st)
+        let text = render_text(snap)
+        let golden = read_golden("tests/golden/help_overlay.txt")?
+        assert text == golden
+    }
+}
+
+test "ui: golden external prompt and sparse scrolled snapshot" {
+    provide { effects.MockFs, std.sys.Host } {
+        let st = seed_basic()
+        let z = st.session.engine.set_input(ta("Z50000"), model.CellInput.Text("far"))
+        assert z.committed
+        goto_cell(mut st, "Z50000")
+        st.set_external_change(.Some("book.hemo"), "Detected external change on disk")
+        let snap = render_snapshot(st)
+        let text = render_text(snap)
+        let golden = read_golden("tests/golden/sparse_external_prompt.txt")?
+        assert text == golden
+    }
+}

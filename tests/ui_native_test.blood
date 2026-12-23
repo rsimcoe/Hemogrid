@@ -1,0 +1,618 @@
+namespace hemo_ui.native
+
+// Windowless tests for the native shell view-model, key routing, accessibility
+// and external-change prompt wiring (Task P4B).
+
+// ---------------------------------------------------------------------------
+// Test helpers
+// ---------------------------------------------------------------------------
+
+priv fn ta(a1: str) -> model.CellAddr {
+    match model.parse_cell_addr(a1) {
+        .Ok(a) => a
+        .Err(_) => {
+            assert false
+            model.CellAddr { col: 0, row: 0 }
+        }
+    }
+}
+
+priv fn trange(a1: str, b1: str) -> model.Range {
+    model.Range.normalize(ta(a1), ta(b1))
+}
+
+priv fn cat_test(a: str, b: str) -> str {
+    std.text.concat(a, b)
+}
+
+priv fn put(mut e: engine.Engine, a1: str, input: model.CellInput) {
+    let tr = e.set_input(ta(a1), input)
+    assert tr.committed
+}
+
+priv fn style_one(mut e: engine.Engine, a1: str, op: engine.FormatOp) {
+    let tr = e.apply_format(trange(a1, a1), op)
+    assert tr.committed
+}
+
+priv fn seed_basic() -> hemo_ui.state.UiState {
+    let e = engine.Engine.empty()
+    put(mut e, "A1", model.CellInput.Text("Name"))
+    put(mut e, "B1", model.CellInput.Number(10.0))
+    put(mut e, "A2", model.CellInput.Text("Alpha"))
+    put(mut e, "B2", model.CellInput.Formula("=B1*2"))
+    put(mut e, "C1", model.CellInput.Formula("=1/0"))
+    style_one(mut e, "B2", engine.FormatOp.Bold)
+    style_one(mut e, "B2", engine.FormatOp.Fill("#FFEE00"))
+    style_one(mut e, "B2", engine.FormatOp.Align(model.Alignment.Center))
+    let col_a = ta("A1").col
+    let row0 = ta("A1").row
+    let w = e.set_col_width(col_a, .Some(24))
+    assert w.committed
+    let h = e.set_row_height(row0, .Some(30))
+    assert h.committed
+    hemo_ui.state.UiState.with_engine(move e)
+}
+
+priv fn find_cell(frame: FrameView, a: model.CellAddr) -> Option<CellView> {
+    for c in frame.cells {
+        if c.addr == a {
+            return .Some(c.clone())
+        }
+    }
+    .None
+}
+
+priv fn find_header(frame: FrameView, col: model.Col) -> Option<ColumnHeader> {
+    for h in frame.column_headers {
+        if h.col == col {
+            return .Some(h.clone())
+        }
+    }
+    .None
+}
+
+priv fn find_row_header(frame: FrameView, row: model.Row) -> Option<RowHeader> {
+    for h in frame.row_headers {
+        if h.row == row {
+            return .Some(h.clone())
+        }
+    }
+    .None
+}
+
+priv fn press_host(mut st: hemo_ui.state.UiState, ev: HostKeyEvent) -> ShellOutcome needs { effects.FileSystem } {
+    dispatch_host_key(mut st, ev)
+}
+
+priv fn type_text(mut st: hemo_ui.state.UiState, text: str) needs { effects.FileSystem } {
+    let i: u64 = 0
+    while i < text.len() {
+        let ch: str = text[i..i + 1].clone()
+        let _out = press_host(mut st, host_key_char(ch))
+        i += 1
+    }
+}
+
+priv fn run_line(mut st: hemo_ui.state.UiState, line: str) -> ShellOutcome needs { effects.FileSystem } {
+    let _open = press_host(mut st, host_key_char(":"))
+    type_text(mut st, line)
+    press_host(mut st, host_key_special(.Enter))
+}
+
+priv fn goto_cell(mut st: hemo_ui.state.UiState, a1: str) needs { effects.FileSystem } {
+    let line = cat_test("goto ", a1)
+    let _out = run_line(mut st, line)
+}
+
+priv fn seed_file_state(path: str, content: str) -> hemo_ui.state.UiState needs { effects.FileSystem, effects.MockFsControl } {
+    effects.MockFs.seed(path, content)
+    let session = match commands.open_session(path) {
+        .Ok(s) => s
+        .Err(_) => {
+            assert false
+            commands.CommandSession.empty()
+        }
+    }
+    hemo_ui.state.UiState.new(move session)
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot-to-view binding
+// ---------------------------------------------------------------------------
+
+test "native: frame binds snapshot cells, styles, headers, widths/heights and status" {
+    provide { effects.MockFs } {
+        let st = seed_basic()
+        let snap = hemo_ui.state.render_snapshot(st)
+        let frame = frame_view(st)
+
+        assert frame.cells.len() == snap.visible_cells.len()
+        assert frame.mode == .Normal
+        assert frame.mode_name == "NORMAL"
+        assert frame.active == ta("A1")
+        assert frame.active_addr == "A1"
+        assert frame.status_line == snap.status_line
+        assert frame.status_message == snap.status_message
+        assert frame.status_level == snap.status_level
+        assert frame.overlay == .None
+        assert frame.editor.is_none()
+        assert frame.command.is_none()
+        assert frame.search.is_none()
+        assert frame.help.is_none()
+        assert frame.external_prompt.is_none()
+        assert frame.column_headers.len() == snap.viewport_cols.to_u64()
+        assert frame.row_headers.len() == snap.viewport_rows.to_u64()
+        assert frame.column_headers[0].label == "A"
+        assert frame.row_headers[0].label == "1"
+
+        match find_header(frame, ta("A1").col) {
+            .Some(h) => assert h.width == 24
+            .None => assert false
+        }
+        match find_row_header(frame, ta("A1").row) {
+            .Some(h) => assert h.height == 30
+            .None => assert false
+        }
+
+        match find_cell(frame, ta("B2")) {
+            .Some(c) => {
+                assert c.input == model.CellInput.Formula("=B1*2")
+                assert c.display == "20"
+                assert c.style.bold
+                assert c.style.fill == .Some("#FFEE00")
+                assert c.style.align == .Center
+                assert c.error.is_none()
+                assert !c.active
+                assert !c.selected
+            }
+            .None => assert false
+        }
+        match find_cell(frame, ta("C1")) {
+            .Some(c) => {
+                assert c.display == "#DIV/0!"
+                assert c.error == .Some(model.ErrorCode.Div0)
+            }
+            .None => assert false
+        }
+        match find_cell(frame, ta("A1")) {
+            .Some(c) => {
+                assert c.display == "Name"
+                assert c.active
+                assert !c.selected
+            }
+            .None => assert false
+        }
+    }
+}
+
+test "native: frame_from_snapshot renders snapshot data even after state changes" {
+    let st0 = seed_basic()
+    let snap = hemo_ui.state.render_snapshot(st0)
+    let st = seed_basic()
+    let tr = st.session.engine.set_input(ta("A1"), model.CellInput.Text("Changed"))
+    assert tr.committed
+    let frame = frame_from_snapshot(snap, st)
+    match find_cell(frame, ta("A1")) {
+        .Some(c) => assert c.display == "Name"
+        .None => assert false
+    }
+    assert frame.status_line == hemo_ui.state.render_snapshot(st0).status_line
+}
+
+test "native: small viewport renders only visible headers/cells and highlights selection" {
+    provide { effects.MockFs } {
+        let e = engine.Engine.empty()
+        put(mut e, "A1", model.CellInput.Text("one"))
+        put(mut e, "B1", model.CellInput.Text("two"))
+        put(mut e, "A2", model.CellInput.Text("three"))
+        put(mut e, "B2", model.CellInput.Text("four"))
+        put(mut e, "Z50", model.CellInput.Text("far"))
+        let st = hemo_ui.state.UiState.with_engine(move e)
+        st.set_viewport_size(2, 2)
+
+        let _v = press_host(mut st, host_key_char("v"))
+        let _l = press_host(mut st, host_key_char("l"))
+        let _j = press_host(mut st, host_key_char("j"))
+        let snap = hemo_ui.state.render_snapshot(st)
+        let frame = frame_from_snapshot(snap, st)
+
+        assert frame.mode == .Visual
+        assert frame.column_headers.len() == 2
+        assert frame.row_headers.len() == 2
+        assert frame.column_headers[0].label == "A"
+        assert frame.column_headers[1].label == "B"
+        assert frame.row_headers[0].label == "1"
+        assert frame.row_headers[1].label == "2"
+        assert frame.cells.len() == 4
+        assert frame.selection == .Some(trange("A1", "B2"))
+        match find_cell(frame, ta("A1")) {
+            .Some(c) => {
+                assert c.selected
+                assert !c.active
+            }
+            .None => assert false
+        }
+        match find_cell(frame, ta("B2")) {
+            .Some(c) => {
+                assert c.selected
+                assert c.active
+            }
+            .None => assert false
+        }
+        match find_cell(frame, ta("Z50")) {
+            .Some(_) => assert false
+            .None => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard routing and text-field bindings
+// ---------------------------------------------------------------------------
+
+test "native: keyboard routing drives insert edit, command execution and text-field bindings" {
+    provide { effects.MockFs } {
+        let st = seed_basic()
+        goto_cell(mut st, "B3")
+        assert st.active == ta("B3")
+
+        let _enter = press_host(mut st, host_key_special(.Enter))
+        let snap_insert = hemo_ui.state.render_snapshot(st)
+        assert snap_insert.mode == .Insert
+        let frame_insert = frame_view(st)
+        match frame_insert.editor {
+            .Some(ed) => {
+                assert ed.addr == "B3"
+                assert ed.field.key == EDITOR_FIELD_KEY
+                assert ed.field.label == "Edit B3"
+                assert ed.field.value == ""
+                assert ed.field.cursor == 0
+                assert ed.field.active
+            }
+            .None => assert false
+        }
+
+        type_text(mut st, "=1+2")
+        match frame_view(st).editor {
+            .Some(ed) => {
+                assert ed.field.value == "=1+2"
+                assert ed.field.cursor == 4
+            }
+            .None => assert false
+        }
+        let _esc = press_host(mut st, host_key_special(.Esc))
+        assert st.mode == .Normal
+        assert engine.cell_input(st.session.engine, ta("B3")) == model.CellInput.Formula("=1+2")
+        assert engine.cell_display(st.session.engine, ta("B3")) == "3"
+
+        // Command bar binding and command execution contract.
+        let _colon = press_host(mut st, host_key_char(":"))
+        let frame_cmd = frame_view(st)
+        match frame_cmd.command {
+            .Some(cmd) => {
+                assert cmd.field.key == COMMAND_FIELD_KEY
+                assert cmd.field.label == ":"
+                assert cmd.field.value == ""
+                assert cmd.field.cursor == 0
+                assert cmd.field.active
+                assert cmd.target.is_none()
+            }
+            .None => assert false
+        }
+        type_text(mut st, "se")
+        match frame_view(st).command {
+            .Some(cmd) => {
+                assert cmd.field.value == "se"
+                assert cmd.field.cursor == 2
+            }
+            .None => assert false
+        }
+        let _tab = press_host(mut st, host_key_special(.Tab))
+        match frame_view(st).command {
+            .Some(cmd) => {
+                assert cmd.field.value == "set"
+                assert cmd.candidates.len() > 0
+            }
+            .None => assert false
+        }
+        let _esc2 = press_host(mut st, host_key_special(.Esc))
+        assert st.mode == .Normal
+        assert frame_view(st).command.is_none()
+
+        let _cmd = run_line(mut st, "set C2 42")
+        assert engine.cell_input(st.session.engine, ta("C2")) == model.CellInput.Number(42.0)
+        assert st.session.engine.inspect(ta("C2")).display == "42"
+
+        // Search bar binding.
+        let _slash = press_host(mut st, host_key_char("/"))
+        match frame_view(st).search {
+            .Some(s) => {
+                assert s.field.key == SEARCH_FIELD_KEY
+                assert s.field.value == ""
+                assert s.field.cursor == 0
+            }
+            .None => assert false
+        }
+        type_text(mut st, "42")
+        match frame_view(st).search {
+            .Some(s) => {
+                assert s.field.value == "42"
+                assert s.field.cursor == 2
+                assert s.preview_count >= 1
+            }
+            .None => assert false
+        }
+        let _left = press_host(mut st, host_key_special(.Left))
+        match frame_view(st).search {
+            .Some(s) => {
+                assert s.field.value == "42"
+                assert s.field.cursor == 1
+            }
+            .None => assert false
+        }
+        let _esc3 = press_host(mut st, host_key_special(.Esc))
+        assert st.mode == .Normal
+    }
+}
+
+test "native: help overlay is a searchable key reference bound to a text field" {
+    provide { effects.MockFs } {
+        let st = hemo_ui.state.UiState.empty()
+        let _q = press_host(mut st, host_key_char("?"))
+        assert st.help_open
+        let frame = frame_view(st)
+        assert frame.overlay == .Help
+        match frame.help {
+            .Some(h) => {
+                assert h.field.key == HELP_FIELD_KEY
+                assert h.field.value == ""
+                assert h.entries.len() > 0
+            }
+            .None => assert false
+        }
+        type_text(mut st, "gg")
+        let frame2 = frame_view(st)
+        match frame2.help {
+            .Some(h) => {
+                assert h.field.value == "gg"
+                assert h.field.cursor == 2
+                assert h.entries.len() > 0
+            }
+            .None => assert false
+        }
+        let _esc = press_host(mut st, host_key_special(.Esc))
+        assert !st.help_open
+        assert frame_view(st).help.is_none()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Accessibility
+// ---------------------------------------------------------------------------
+
+test "native: accessibility descriptor exposes active cell, mode, input, value and position" {
+    provide { effects.MockFs } {
+        let st = seed_basic()
+        goto_cell(mut st, "B2")
+        let snap = hemo_ui.state.render_snapshot(st)
+        let desc = accessibility(snap)
+        assert desc.role == "grid"
+        assert desc.label == "Hemogrid grid"
+        assert desc.focused
+        assert desc.focus_targets == 1
+        assert desc.active_addr == "B2"
+        assert desc.active_value == "20"
+        assert desc.active_input == "=B1*2"
+        assert desc.active_formula == .Some("=B1*2")
+        assert desc.active_row == 2
+        assert desc.active_col == 2
+        assert desc.active_col_letters == "B"
+        assert desc.mode == "NORMAL"
+        assert desc.mode_key == "normal"
+        assert desc.selection.is_none()
+        assert desc.description.contains("B2")
+        assert desc.description.contains("NORMAL")
+        assert desc.description.contains("20")
+        assert desc.description.contains("=B1*2")
+
+        assert accessibility_property(desc, "role") == .Some("grid")
+        assert accessibility_property(desc, "mode") == .Some("NORMAL")
+        assert accessibility_property(desc, "active_address") == .Some("B2")
+        assert accessibility_property(desc, "active_value") == .Some("20")
+        assert accessibility_property(desc, "active_input") == .Some("=B1*2")
+        assert accessibility_property(desc, "active_formula") == .Some("=B1*2")
+        assert accessibility_property(desc, "active_position") == .Some("row 2, column B")
+        assert accessibility_property(desc, "focus_targets") == .Some("1")
+
+        // Frame carries the same descriptor and tracks mode changes.
+        assert frame_view(st).a11y.active_addr == "B2"
+        let _enter = press_host(mut st, host_key_special(.Enter))
+        let desc_insert = accessibility_descriptor(hemo_ui.state.render_snapshot(st))
+        assert desc_insert.mode == "INSERT"
+        assert desc_insert.mode_key == "insert"
+        let _esc = press_host(mut st, host_key_special(.Esc))
+
+        let _v = press_host(mut st, host_key_char("v"))
+        let _h = press_host(mut st, host_key_char("h"))
+        let desc_visual = accessibility(hemo_ui.state.render_snapshot(st))
+        assert desc_visual.mode == "VISUAL"
+        assert desc_visual.active_addr == "A2"
+        assert desc_visual.selection == .Some("A2:B2")
+        assert accessibility_property(desc_visual, "selection") == .Some("A2:B2")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// External-change prompt wiring
+// ---------------------------------------------------------------------------
+
+test "native: external change on focus surfaces reload/overwrite prompt and e! clears it" {
+    provide { effects.MockFs } {
+        let path = "book.hemo"
+        let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
+        let changed = "hemo 1\nsheet \"Budget\"\n\nA1: number 20\n"
+        let st = seed_file_state(path, initial)
+
+        assert !poll_external_change(mut st)
+        assert !has_pending_prompt(st)
+
+        effects.MockFs.external_write(path, changed)
+        assert on_focus(mut st)
+        assert has_pending_prompt(st)
+        match st.external_prompt.clone() {
+            .Some(p) => {
+                assert p.kind == .ExternalChange
+                assert p.path == .Some(path.clone())
+                assert p.message.contains("changed on disk")
+            }
+            .None => assert false
+        }
+
+        let snap = hemo_ui.state.render_snapshot(st)
+        assert hemo_ui.state.contains_ci(snap.status_line, "external-prompt")
+        let frame = frame_view(st)
+        match frame.external_prompt {
+            .Some(pv) => {
+                assert pv.kind == .ExternalChange
+                assert pv.path == .Some(path.clone())
+                assert pv.actions.len() == 2
+                assert pv.actions[0].keys == ":e!"
+                assert pv.actions[0].command == "e!"
+                assert pv.actions[1].keys == ":w!"
+                assert pv.actions[1].command == "w!"
+            }
+            .None => assert false
+        }
+
+        let outcome = run_line(mut st, "e!")
+        assert outcome == .Redraw
+        assert !has_pending_prompt(st)
+        assert engine.cell_display(st.session.engine, ta("A1")) == "20"
+        match hemo_ui.state.render_snapshot(st).external_prompt {
+            .Some(_) => assert false
+            .None => {}
+        }
+        assert frame_view(st).external_prompt.is_none()
+    }
+}
+
+test "native: external change on save yields revision conflict prompt and w! overwrites disk" {
+    provide { effects.MockFs } {
+        let path = "book.hemo"
+        let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
+        let external = "hemo 1\nsheet \"Budget\"\n\nA1: number 30\n"
+        let st = seed_file_state(path, initial)
+
+        let _set = run_line(mut st, "set A1 99")
+        assert engine.cell_display(st.session.engine, ta("A1")) == "99"
+        assert st.session.dirty
+
+        effects.MockFs.external_write(path, external)
+        let outcome = run_line(mut st, "w")
+        assert outcome == .Redraw
+        assert st.session.dirty
+        match st.external_prompt.clone() {
+            .Some(p) => {
+                assert p.kind == .RevisionConflict
+                assert p.message.contains("changed")
+            }
+            .None => assert false
+        }
+        assert effects.read_text(path)? == external
+
+        let snap = hemo_ui.state.render_snapshot(st)
+        assert hemo_ui.state.contains_ci(snap.status_line, "external-prompt")
+        match frame_view(st).external_prompt {
+            .Some(pv) => assert pv.kind == .RevisionConflict
+            .None => assert false
+        }
+
+        let outcome2 = run_line(mut st, "w!")
+        assert outcome2 == .Redraw
+        assert !has_pending_prompt(st)
+        assert !st.session.dirty
+        let written = effects.read_text(path)?
+        assert written.contains("A1: number 99")
+        assert !written.contains("A1: number 30")
+    }
+}
+
+test "native: disk returning to the loaded revision clears a stale external-change prompt" {
+    provide { effects.MockFs } {
+        let path = "book.hemo"
+        let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
+        let st = seed_file_state(path, initial)
+        st.set_external_change(.Some(path.clone()), "stale prompt")
+        assert has_pending_prompt(st)
+        // Disk still matches the loaded revision, so the poll clears the stale prompt.
+        assert !poll_external_change(mut st)
+        assert !has_pending_prompt(st)
+        match hemo_ui.state.render_snapshot(st).external_prompt {
+            .Some(_) => assert false
+            .None => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Quit handling and source hygiene
+// ---------------------------------------------------------------------------
+
+test "native: q and q! map quit hints to shell outcomes" {
+    provide { effects.MockFs } {
+        let st = seed_basic()
+        let out = run_line(mut st, "q")
+        assert out == .Quit
+        assert outcome_is_quit(out)
+        assert should_quit(st)
+        assert !should_force_quit(st)
+        assert frame_view(st).quit_requested
+
+        let st2 = seed_basic()
+        let _set = run_line(mut st2, "set A1 5")
+        let refused = run_line(mut st2, "q")
+        assert refused == .Redraw
+        assert !should_quit(st2)
+        assert st2.session.dirty
+
+        let forced = run_line(mut st2, "q!")
+        assert forced == .ForceQuit
+        assert outcome_is_quit(forced)
+        assert should_quit(st2)
+        assert should_force_quit(st2)
+        assert frame_view(st2).force_quit
+    }
+}
+
+priv fn read_source(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+test "native: source has no host-effect calls or non-keyboard input handlers" {
+    provide { effects.MockFs, std.sys.Host } {
+        let forbidden: Vec<str> = []
+        forbidden.push(cat_test("mou", "se"))
+        forbidden.push(cat_test("poin", "ter"))
+        forbidden.push(cat_test("cl", "ick"))
+        forbidden.push(cat_test("hov", "er"))
+        forbidden.push(cat_test("on_cl", "ick"))
+        forbidden.push(cat_test("on_hov", "er"))
+        forbidden.push(cat_test("Exc", "el"))
+        forbidden.push(cat_test("exc", "el"))
+        forbidden.push(cat_test("context", "menu"))
+        forbidden.push(cat_test("tool", "bar"))
+        forbidden.push(cat_test("rib", "bon"))
+        forbidden.push(cat_test("std.", "sys"))
+        let paths: Vec<str> = []
+        paths.push("src/ui/native/view.blood")
+        paths.push("src/ui/native/a11y.blood")
+        paths.push("src/ui/native/shell.blood")
+        for p in paths {
+            let text = read_source(p)?
+            for word in forbidden {
+                assert !text.contains(word)
+            }
+        }
+    }
+}

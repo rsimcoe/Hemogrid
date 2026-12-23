@@ -1,0 +1,466 @@
+namespace hemo_ui.native
+
+// Thin presentation view-model for the native Hemogrid shell (Task P4B).
+//
+// Rendering reads only `hemo_ui.state.ViewportSnapshot` produced by
+// `hemo_ui.state.render_snapshot(state)`. No formula parsing, reference translation,
+// calculation or number formatting lives here. Column widths and row heights are
+// layout metadata read directly from the engine workbook through the state
+// accessors below (the snapshot does not carry them).
+
+pub const DEFAULT_COL_WIDTH: u16 = 10
+pub const DEFAULT_ROW_HEIGHT: u16 = 1
+
+pub const EDITOR_FIELD_KEY: str = "cell-editor"
+pub const COMMAND_FIELD_KEY: str = "command-bar"
+pub const SEARCH_FIELD_KEY: str = "search-bar"
+pub const HELP_FIELD_KEY: str = "help-filter"
+
+pub const RELOAD_COMMAND: str = "e!"
+pub const OVERWRITE_COMMAND: str = "w!"
+
+// ---------------------------------------------------------------------------
+// Plain view data
+// ---------------------------------------------------------------------------
+
+pub struct ColumnHeader {
+    pub col: model.Col
+    pub label: str
+    pub width: u16
+}
+
+pub struct RowHeader {
+    pub row: model.Row
+    pub label: str
+    pub height: u16
+}
+
+pub struct CellView {
+    pub addr: model.CellAddr
+    pub input: model.CellInput
+    pub display: str
+    pub style: model.Style
+    pub error: Option<model.ErrorCode>
+    pub active: bool
+    pub selected: bool
+}
+
+/// Binding for an existing native text-editing control. `key` selects the
+/// control, `value` and `cursor` mirror the state-managed edit buffer and
+/// `active` marks the field that currently owns ordinary text entry.
+pub struct TextFieldBinding {
+    pub key: str
+    pub label: str
+    pub value: str
+    pub cursor: u64
+    pub active: bool
+}
+
+pub struct EditorOverlayView {
+    pub addr: str
+    pub field: TextFieldBinding
+}
+
+pub struct CommandBarView {
+    pub field: TextFieldBinding
+    pub target: Option<model.Range>
+    pub target_text: Option<str>
+    pub candidates: Vec<str>
+    pub completion_index: u64
+}
+
+pub struct SearchBarView {
+    pub field: TextFieldBinding
+    pub preview_count: u64
+    pub query: str
+    pub match_count: u64
+    pub match_index: u64
+    pub current: Option<str>
+}
+
+pub struct HelpOverlayView {
+    pub field: TextFieldBinding
+    pub entries: Vec<hemo_ui.state.HelpEntry>
+}
+
+pub struct PromptActionView {
+    pub keys: str
+    pub label: str
+    pub command: str
+}
+
+pub struct ExternalPromptView {
+    pub kind: hemo_ui.state.ExternalPromptKind
+    pub path: Option<str>
+    pub message: str
+    pub actions: Vec<PromptActionView>
+}
+
+pub struct FrameView {
+    pub mode: hemo_ui.state.Mode
+    pub mode_name: str
+    pub active: model.CellAddr
+    pub active_addr: str
+    pub selection: Option<model.Range>
+    pub viewport_origin: model.CellAddr
+    pub viewport_cols: u16
+    pub viewport_rows: u16
+    pub column_headers: Vec<ColumnHeader>
+    pub row_headers: Vec<RowHeader>
+    pub cells: Vec<CellView>
+    pub status_line: str
+    pub status_message: str
+    pub status_level: hemo_ui.state.StatusLevel
+    pub pending_g: bool
+    pub overlay: hemo_ui.state.OverlayKind
+    pub editor: Option<EditorOverlayView>
+    pub command: Option<CommandBarView>
+    pub search: Option<SearchBarView>
+    pub help: Option<HelpOverlayView>
+    pub external_prompt: Option<ExternalPromptView>
+    pub file_path: Option<str>
+    pub dirty: bool
+    pub quit_requested: bool
+    pub force_quit: bool
+    pub a11y: AccessibilityDescriptor
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+fn view_cat(a: str, b: str) -> str {
+    std.text.concat(a, b)
+}
+
+pub fn mode_name(mode: hemo_ui.state.Mode) -> str {
+    match mode {
+        .Normal => "NORMAL"
+        .Insert => "INSERT"
+        .Visual => "VISUAL"
+        .Command => "COMMAND"
+        .Search => "SEARCH"
+    }
+}
+
+pub fn mode_key(mode: hemo_ui.state.Mode) -> str {
+    match mode {
+        .Normal => "normal"
+        .Insert => "insert"
+        .Visual => "visual"
+        .Command => "command"
+        .Search => "search"
+    }
+}
+
+fn view_sheet_index(state: hemo_ui.state.UiState) -> u64 {
+    let wb = state.session.engine.workbook
+    let a = wb.active_sheet.to_u64()
+    if a < wb.sheets.len() {
+        a
+    } else {
+        0
+    }
+}
+
+/// Column width layout accessor: explicit workbook width or the presentation
+/// default. Reads layout metadata only; never computes cell values or styles.
+pub fn column_width(state: hemo_ui.state.UiState, col: model.Col) -> u16 {
+    let wb = state.session.engine.workbook
+    let idx = view_sheet_index(state)
+    if idx >= wb.sheets.len() {
+        return DEFAULT_COL_WIDTH
+    }
+    match wb.sheets[idx].col_widths.lookup(col) {
+        .Some(w) => w
+        .None => DEFAULT_COL_WIDTH
+    }
+}
+
+/// Row height layout accessor: explicit workbook height or the presentation
+/// default. Reads layout metadata only.
+pub fn row_height(state: hemo_ui.state.UiState, row: model.Row) -> u16 {
+    let wb = state.session.engine.workbook
+    let idx = view_sheet_index(state)
+    if idx >= wb.sheets.len() {
+        return DEFAULT_ROW_HEIGHT
+    }
+    match wb.sheets[idx].row_heights.lookup(row) {
+        .Some(h) => h
+        .None => DEFAULT_ROW_HEIGHT
+    }
+}
+
+fn col_from_u64(v: u64) -> Option<model.Col> {
+    if v > hemo_ui.state.MAX_COL_INDEX.to_u64() {
+        return .None
+    }
+    model.Col.check(v.to_u32())
+}
+
+fn row_from_u64(v: u64) -> Option<model.Row> {
+    if v > hemo_ui.state.MAX_ROW_INDEX.to_u64() {
+        return .None
+    }
+    model.Row.check(v.to_u32())
+}
+
+// ---------------------------------------------------------------------------
+// Header/overlay builders (all data comes from the snapshot)
+// ---------------------------------------------------------------------------
+
+pub fn build_column_headers(state: hemo_ui.state.UiState, snapshot: hemo_ui.state.ViewportSnapshot) -> Vec<ColumnHeader> {
+    let out: Vec<ColumnHeader> = []
+    let origin = snapshot.viewport_origin.col.to_u64()
+    let cols = snapshot.viewport_cols.to_u64()
+    let i: u64 = 0
+    while i < cols {
+        let raw = origin + i
+        match col_from_u64(raw) {
+            .Some(col) => out.push(ColumnHeader {
+                col: col
+                label: model.format_col(col)
+                width: column_width(state, col)
+            })
+            .None => {}
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn build_row_headers(state: hemo_ui.state.UiState, snapshot: hemo_ui.state.ViewportSnapshot) -> Vec<RowHeader> {
+    let out: Vec<RowHeader> = []
+    let origin = snapshot.viewport_origin.row.to_u64()
+    let rows = snapshot.viewport_rows.to_u64()
+    let i: u64 = 0
+    while i < rows {
+        let raw = origin + i
+        match row_from_u64(raw) {
+            .Some(row) => out.push(RowHeader {
+                row: row
+                label: model.format_row(row)
+                height: row_height(state, row)
+            })
+            .None => {}
+        }
+        i += 1
+    }
+    out
+}
+
+fn selected_in(snapshot: hemo_ui.state.ViewportSnapshot, addr: model.CellAddr) -> bool {
+    match snapshot.selection {
+        .Some(r) => model.Range.contains(r, addr)
+        .None => false
+    }
+}
+
+pub fn build_cell_views(snapshot: hemo_ui.state.ViewportSnapshot) -> Vec<CellView> {
+    let out: Vec<CellView> = []
+    for c in snapshot.visible_cells {
+        out.push(CellView {
+            addr: c.addr
+            input: c.input.clone()
+            display: c.display.clone()
+            style: c.style.clone()
+            error: c.error
+            active: c.addr == snapshot.active
+            selected: selected_in(snapshot, c.addr)
+        })
+    }
+    out
+}
+
+pub fn editor_field(snapshot: hemo_ui.state.ViewportSnapshot) -> Option<TextFieldBinding> {
+    if snapshot.mode != .Insert {
+        return .None
+    }
+    .Some(TextFieldBinding {
+        key: EDITOR_FIELD_KEY.clone()
+        label: view_cat("Edit ", model.format_cell_addr(snapshot.active))
+        value: snapshot.editor_buffer.clone()
+        cursor: snapshot.editor_cursor
+        active: true
+    })
+}
+
+pub fn command_field(snapshot: hemo_ui.state.ViewportSnapshot) -> Option<TextFieldBinding> {
+    if snapshot.mode != .Command {
+        return .None
+    }
+    .Some(TextFieldBinding {
+        key: COMMAND_FIELD_KEY.clone()
+        label: ":"
+        value: snapshot.command_buffer.clone()
+        cursor: snapshot.command_cursor
+        active: true
+    })
+}
+
+pub fn search_field(snapshot: hemo_ui.state.ViewportSnapshot) -> Option<TextFieldBinding> {
+    if snapshot.mode != .Search {
+        return .None
+    }
+    .Some(TextFieldBinding {
+        key: SEARCH_FIELD_KEY.clone()
+        label: "/"
+        value: snapshot.search_input.clone()
+        cursor: snapshot.search_cursor
+        active: true
+    })
+}
+
+pub fn help_field(snapshot: hemo_ui.state.ViewportSnapshot) -> Option<TextFieldBinding> {
+    if !snapshot.help_open {
+        return .None
+    }
+    .Some(TextFieldBinding {
+        key: HELP_FIELD_KEY.clone()
+        label: "Filter key reference"
+        value: snapshot.help_filter.clone()
+        cursor: snapshot.help_filter.len()
+        active: true
+    })
+}
+
+pub fn editor_overlay(snapshot: hemo_ui.state.ViewportSnapshot) -> Option<EditorOverlayView> {
+    match editor_field(snapshot) {
+        .Some(field) => .Some(EditorOverlayView {
+            addr: model.format_cell_addr(snapshot.active)
+            field: field
+        })
+        .None => .None
+    }
+}
+
+pub fn command_bar(snapshot: hemo_ui.state.ViewportSnapshot) -> Option<CommandBarView> {
+    match command_field(snapshot) {
+        .Some(field) => {
+            let target_text: Option<str> = match snapshot.command_target {
+                .Some(r) => .Some(commands.format_range(r))
+                .None => .None
+            }
+            let candidates: Vec<str> = []
+            for c in snapshot.completion_candidates {
+                candidates.push(c.clone())
+            }
+            .Some(CommandBarView {
+                field: field
+                target: snapshot.command_target
+                target_text: target_text
+                candidates: candidates
+                completion_index: snapshot.completion_index
+            })
+        }
+        .None => .None
+    }
+}
+
+pub fn search_bar(snapshot: hemo_ui.state.ViewportSnapshot) -> Option<SearchBarView> {
+    match search_field(snapshot) {
+        .Some(field) => {
+            let current_text: Option<str> = match snapshot.search_current {
+                .Some(a) => .Some(model.format_cell_addr(a))
+                .None => .None
+            }
+            .Some(SearchBarView {
+                field: field
+                preview_count: snapshot.search_preview
+                query: snapshot.search_query.clone()
+                match_count: snapshot.search_matches
+                match_index: snapshot.search_index
+                current: current_text
+            })
+        }
+        .None => .None
+    }
+}
+
+pub fn help_overlay(snapshot: hemo_ui.state.ViewportSnapshot) -> Option<HelpOverlayView> {
+    match help_field(snapshot) {
+        .Some(field) => {
+            let entries: Vec<hemo_ui.state.HelpEntry> = []
+            for e in snapshot.help_entries {
+                entries.push(e.clone())
+            }
+            .Some(HelpOverlayView {
+                field: field
+                entries: entries
+            })
+        }
+        .None => .None
+    }
+}
+
+pub fn prompt_view(prompt: hemo_ui.state.ExternalPrompt) -> ExternalPromptView {
+    let actions: Vec<PromptActionView> = []
+    actions.push(PromptActionView {
+        keys: ":e!"
+        label: "Reload from disk"
+        command: RELOAD_COMMAND.clone()
+    })
+    actions.push(PromptActionView {
+        keys: ":w!"
+        label: "Overwrite disk"
+        command: OVERWRITE_COMMAND.clone()
+    })
+    ExternalPromptView {
+        kind: prompt.kind
+        path: prompt.path.clone()
+        message: prompt.message.clone()
+        actions: actions
+    }
+}
+
+pub fn external_prompt_view(prompt: Option<hemo_ui.state.ExternalPrompt>) -> Option<ExternalPromptView> {
+    match prompt {
+        .Some(p) => .Some(prompt_view(p))
+        .None => .None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Frame construction
+// ---------------------------------------------------------------------------
+
+/// Build the presentation frame from a snapshot plus the state's workbook
+/// layout metadata. Every value/style/error/status/overlay comes from the
+/// snapshot; the state is read only for column widths and row heights.
+pub fn frame_from_snapshot(snapshot: hemo_ui.state.ViewportSnapshot, state: hemo_ui.state.UiState) -> FrameView {
+    let a11y = accessibility(snapshot)
+    FrameView {
+        mode: snapshot.mode
+        mode_name: mode_name(snapshot.mode)
+        active: snapshot.active
+        active_addr: model.format_cell_addr(snapshot.active)
+        selection: snapshot.selection
+        viewport_origin: snapshot.viewport_origin
+        viewport_cols: snapshot.viewport_cols
+        viewport_rows: snapshot.viewport_rows
+        column_headers: build_column_headers(state, snapshot)
+        row_headers: build_row_headers(state, snapshot)
+        cells: build_cell_views(snapshot)
+        status_line: snapshot.status_line.clone()
+        status_message: snapshot.status_message.clone()
+        status_level: snapshot.status_level
+        pending_g: snapshot.pending_g
+        overlay: snapshot.overlay
+        editor: editor_overlay(snapshot)
+        command: command_bar(snapshot)
+        search: search_bar(snapshot)
+        help: help_overlay(snapshot)
+        external_prompt: external_prompt_view(snapshot.external_prompt)
+        file_path: snapshot.file_path.clone()
+        dirty: snapshot.dirty
+        quit_requested: snapshot.quit_requested
+        force_quit: snapshot.force_quit
+        a11y: a11y
+    }
+}
+
+/// Render frame for the current state via the shared snapshot projection.
+pub fn frame_view(state: hemo_ui.state.UiState) -> FrameView {
+    let snapshot = hemo_ui.state.render_snapshot(state)
+    frame_from_snapshot(snapshot, state)
+}

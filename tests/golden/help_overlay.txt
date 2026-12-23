@@ -1,0 +1,21 @@
+hemogrid snapshot
+mode: NORMAL
+active: A1
+selection: -
+viewport: origin A1 cols 80 rows 24
+file: -
+dirty: false
+pending_g: false
+editor: "" cursor=0
+command: "" cursor=0 target=-
+completion: [] index=0
+search: query="" matches=0 index=0 current=-
+search_input: "" preview=0
+help: open=true filter="UNDO" entries=1
+quit: false force_quit: false
+overlay: help
+external_prompt: none
+status_line: NORMAL A1 help=UNDO
+status_level: info
+visible_cells: 0
+  help-entry: u / Ctrl+r = Undo / redo

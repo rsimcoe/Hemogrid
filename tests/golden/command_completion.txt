@@ -1,0 +1,20 @@
+hemogrid snapshot
+mode: COMMAND
+active: A1
+selection: -
+viewport: origin A1 cols 80 rows 24
+file: -
+dirty: false
+pending_g: false
+editor: "" cursor=0
+command: "format" cursor=6 target=-
+completion: [format] index=0
+search: query="" matches=0 index=0 current=-
+search_input: "" preview=0
+help: open=false filter="" entries=0
+quit: false force_quit: false
+overlay: command
+external_prompt: none
+status_line: COMMAND A1 :format
+status_level: info
+visible_cells: 0

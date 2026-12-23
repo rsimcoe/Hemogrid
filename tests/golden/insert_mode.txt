@@ -1,0 +1,27 @@
+hemogrid snapshot
+mode: INSERT
+active: B2
+selection: -
+viewport: origin A1 cols 80 rows 24
+file: -
+dirty: false
+pending_g: false
+editor: "=B1*2+1" cursor=7
+command: "" cursor=0 target=-
+completion: [] index=0
+search: query="" matches=0 index=0 current=-
+search_input: "" preview=0
+help: open=false filter="" entries=0
+quit: false force_quit: false
+overlay: none
+external_prompt: none
+status_line: INSERT B2 edit="=B1*2+1"
+status_level: info
+visible_cells: 7
+  A1 | input=text "Name" | display="Name" | style=num=general,bold=false,fill=-,align=auto | error=-
+  B1 | input=number 10 | display="10" | style=num=general,bold=false,fill=-,align=auto | error=-
+  C1 | input=text "Score" | display="Score" | style=num=general,bold=false,fill=-,align=auto | error=-
+  A2 | input=text "Alpha" | display="Alpha" | style=num=general,bold=false,fill=-,align=auto | error=-
+  B2 | input=formula "=B1*2" | display="20" | style=num=general,bold=false,fill=-,align=auto | error=-
+  A3 | input=text "Beta" | display="Beta" | style=num=general,bold=false,fill=-,align=auto | error=-
+  B3 | input=formula "=B2+5" | display="25" | style=num=general,bold=false,fill=-,align=auto | error=-

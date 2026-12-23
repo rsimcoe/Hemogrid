@@ -1,0 +1,153 @@
+namespace hemo_ui.native
+
+// Semantic accessibility descriptor for the grid (Task P4B).
+//
+// The sheet is one logical focus target. Assistive technology receives the
+// current mode and the active cell's address, position, display value and
+// raw input/formula through plain data derived from `ViewportSnapshot`.
+// No per-cell focus stops are created.
+
+pub struct AccessibilityProperty {
+    pub key: str
+    pub value: str
+}
+
+pub struct AccessibilityDescriptor {
+    pub role: str
+    pub label: str
+    pub description: str
+    pub active_addr: str
+    pub active_value: str
+    pub active_input: str
+    pub active_formula: Option<str>
+    pub active_row: u64
+    pub active_col: u64
+    pub active_col_letters: str
+    pub mode: str
+    pub mode_key: str
+    pub selection: Option<str>
+    pub focused: bool
+    pub focus_targets: u64
+    pub properties: Vec<AccessibilityProperty>
+}
+
+fn a11y_active_parts(snapshot: hemo_ui.state.ViewportSnapshot) -> (str, str, Option<str>) {
+    match hemo_ui.state.visible_cell(snapshot, snapshot.active) {
+        .Some(cell) => {
+            let formula: Option<str> = match cell.input.clone() {
+                .Formula(f) => .Some(f)
+                _ => .None
+            }
+            let input_text: str = hemo_ui.state.input_to_edit_text(cell.input)
+            (cell.display.clone(), input_text, formula)
+        }
+        .None => ("", "", .None)
+    }
+}
+
+fn a11y_selection_text(snapshot: hemo_ui.state.ViewportSnapshot) -> Option<str> {
+    match snapshot.selection {
+        .Some(r) => .Some(commands.format_range(r))
+        .None => .None
+    }
+}
+
+pub fn accessibility(snapshot: hemo_ui.state.ViewportSnapshot) -> AccessibilityDescriptor {
+    let active = snapshot.active
+    let addr_text = model.format_cell_addr(active)
+    let row_number = active.row.to_u64() + 1
+    let col_number = active.col.to_u64() + 1
+    let col_letters = model.format_col(active.col)
+    let parts = a11y_active_parts(snapshot)
+    let value_text = parts.0
+    let input_text = parts.1
+    let formula = parts.2
+    let selection_text = a11y_selection_text(snapshot)
+    let m_name = mode_name(snapshot.mode)
+    let m_key = mode_key(snapshot.mode)
+
+    let desc: str = "Spreadsheet grid, single focus target. Mode "
+    std.text.push(mut desc, m_name)
+    std.text.push(mut desc, ". Active cell ")
+    std.text.push(mut desc, addr_text)
+    std.text.push(mut desc, ", row ")
+    std.text.push_u64(mut desc, row_number)
+    std.text.push(mut desc, ", column ")
+    std.text.push(mut desc, col_letters)
+    std.text.push(mut desc, ". Value: ")
+    if value_text.len() == 0 {
+        std.text.push(mut desc, "empty")
+    } else {
+        std.text.push(mut desc, value_text)
+    }
+    std.text.push(mut desc, ". Input: ")
+    if input_text.len() == 0 {
+        std.text.push(mut desc, "empty")
+    } else {
+        std.text.push(mut desc, input_text)
+    }
+    match selection_text.clone() {
+        .Some(sel) => {
+            std.text.push(mut desc, ". Selection: ")
+            std.text.push(mut desc, sel)
+        }
+        .None => {}
+    }
+
+    let props: Vec<AccessibilityProperty> = []
+    props.push(AccessibilityProperty { key: "role", value: "grid" })
+    props.push(AccessibilityProperty { key: "label", value: "Hemogrid grid" })
+    props.push(AccessibilityProperty { key: "description", value: desc.clone() })
+    props.push(AccessibilityProperty { key: "mode", value: m_name.clone() })
+    props.push(AccessibilityProperty { key: "active_address", value: addr_text.clone() })
+    props.push(AccessibilityProperty { key: "active_value", value: value_text.clone() })
+    props.push(AccessibilityProperty { key: "active_input", value: input_text.clone() })
+    match formula.clone() {
+        .Some(f) => props.push(AccessibilityProperty { key: "active_formula", value: f })
+        .None => props.push(AccessibilityProperty { key: "active_formula", value: "" })
+    }
+    let pos: str = "row "
+    std.text.push_u64(mut pos, row_number)
+    std.text.push(mut pos, ", column ")
+    std.text.push(mut pos, col_letters)
+    props.push(AccessibilityProperty { key: "active_position", value: pos })
+    match selection_text.clone() {
+        .Some(sel) => props.push(AccessibilityProperty { key: "selection", value: sel })
+        .None => props.push(AccessibilityProperty { key: "selection", value: "" })
+    }
+    props.push(AccessibilityProperty { key: "focus_targets", value: "1" })
+
+    AccessibilityDescriptor {
+        role: "grid"
+        label: "Hemogrid grid"
+        description: desc
+        active_addr: addr_text
+        active_value: value_text
+        active_input: input_text
+        active_formula: formula
+        active_row: row_number
+        active_col: col_number
+        active_col_letters: col_letters
+        mode: m_name
+        mode_key: m_key
+        selection: selection_text
+        focused: true
+        focus_targets: 1
+        properties: props
+    }
+}
+
+/// Alias used by shells that name the accessibility projection explicitly.
+pub fn accessibility_descriptor(snapshot: hemo_ui.state.ViewportSnapshot) -> AccessibilityDescriptor {
+    accessibility(snapshot)
+}
+
+/// Property value lookup for tests or assistive-property adapters.
+pub fn accessibility_property(desc: AccessibilityDescriptor, key: str) -> Option<str> {
+    for p in desc.properties {
+        if p.key == key {
+            return .Some(p.value.clone())
+        }
+    }
+    .None
+}

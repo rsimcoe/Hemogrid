@@ -1,0 +1,21 @@
+hemogrid snapshot
+mode: NORMAL
+active: Z50000
+selection: -
+viewport: origin A49977 cols 80 rows 24
+file: -
+dirty: false
+pending_g: false
+editor: "" cursor=0
+command: "" cursor=0 target=-
+completion: [] index=0
+search: query="" matches=0 index=0 current=-
+search_input: "" preview=0
+help: open=false filter="" entries=0
+quit: false force_quit: false
+overlay: none
+external_prompt: kind=external_change path=book.hemo message="Detected external change on disk"
+status_line: NORMAL Z50000 external-prompt | ok
+status_level: info
+visible_cells: 1
+  Z50000 | input=text "far" | display="far" | style=num=general,bold=false,fill=-,align=auto | error=-

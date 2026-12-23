@@ -1,0 +1,26 @@
+hemogrid snapshot
+mode: SEARCH
+active: A1
+selection: -
+viewport: origin A1 cols 80 rows 24
+file: -
+dirty: false
+pending_g: false
+editor: "" cursor=0
+command: "" cursor=0 target=-
+completion: [] index=0
+search: query="" matches=0 index=0 current=-
+search_input: "ap" preview=2
+help: open=false filter="" entries=0
+quit: false force_quit: false
+overlay: search
+external_prompt: none
+status_line: SEARCH A1 /ap (2 matches)
+status_level: info
+visible_cells: 6
+  A1 | input=text "apple" | display="apple" | style=num=general,bold=false,fill=-,align=auto | error=-
+  B1 | input=number 10 | display="10" | style=num=general,bold=false,fill=-,align=auto | error=-
+  A2 | input=text "Banana" | display="Banana" | style=num=general,bold=false,fill=-,align=auto | error=-
+  B2 | input=formula "=B1*2" | display="20" | style=num=general,bold=false,fill=-,align=auto | error=-
+  A3 | input=text "apricot" | display="apricot" | style=num=general,bold=false,fill=-,align=auto | error=-
+  B3 | input=formula "=LEN(A1)" | display="5" | style=num=general,bold=false,fill=-,align=auto | error=-

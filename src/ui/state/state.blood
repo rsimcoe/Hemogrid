@@ -1,0 +1,2228 @@
+namespace hemo_ui.state
+
+// Windowless modal UI state machine and 2D virtualized viewport (Task P4A).
+//
+// Strict purity invariants:
+// - No capability requirements and no host-service or windowing dependencies.
+// - Drive the entire state machine through plain keyboard input events:
+//   `handle_key(mut state, key) -> UiAction`.
+// - Mutations go through `commands.CommandSession` / `engine.Engine`; display
+//   strings, styles and undo/redo come from the shared engine.
+// - Command lines are executed by the shell: `handle_key` returns
+//   `UiAction.ExecuteCommand { line }`; the shell runs
+//   `commands.execute(mut state.session, line)` with its host providers and
+//   then calls `apply_command_result(mut state, result)`.
+//
+// Keyboard-only: there are no non-keyboard event types or handlers.
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+/// Default visible data-grid size. `viewport_cols` x `viewport_rows` sheet cells
+/// are represented in every snapshot (chrome such as the status line is extra).
+pub const DEFAULT_VIEWPORT_COLS: u16 = 80
+pub const DEFAULT_VIEWPORT_ROWS: u16 = 24
+
+/// Grid bounds (0-based), matching `src/model/` (A1 .. XFD1048576).
+pub const MAX_COL_INDEX: u32 = 16383
+pub const MAX_ROW_INDEX: u32 = 1048575
+
+// ---------------------------------------------------------------------------
+// Public data types: modes, keys, actions
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum Mode {
+    Normal
+    Insert
+    Visual
+    Command
+    Search
+}
+
+/// Plain keyboard key codes. Text entry is carried as `Char` (a UTF-8 scalar
+/// string, usually one byte in tests) so Insert mode receives ordinary typing
+/// without a separate text input channel.
+pub enum KeyCode {
+    Char(str)
+    Enter
+    Esc
+    Tab
+    Backspace
+    Delete
+    Left
+    Right
+    Up
+    Down
+    Home
+    End
+    PageUp
+    PageDown
+}
+
+/// Plain keyboard event.
+pub struct KeyEvent {
+    pub key: KeyCode
+    pub ctrl: bool
+    pub shift: bool
+    pub alt: bool
+}
+
+priv fn key_event(key: KeyCode, ctrl: bool, shift: bool, alt: bool) -> KeyEvent {
+    KeyEvent { key: key.clone(), ctrl: ctrl, shift: shift, alt: alt }
+}
+
+pub fn key_char(ch: str) -> KeyEvent {
+    KeyEvent { key: .Char(ch.clone()), ctrl: false, shift: false, alt: false }
+}
+
+pub fn key_ctrl(ch: str) -> KeyEvent {
+    KeyEvent { key: .Char(ch.clone()), ctrl: true, shift: false, alt: false }
+}
+
+pub fn key_special(key: KeyCode) -> KeyEvent {
+    KeyEvent { key: key.clone(), ctrl: false, shift: false, alt: false }
+}
+
+pub fn key_shift(key: KeyCode) -> KeyEvent {
+    KeyEvent { key: key.clone(), ctrl: false, shift: true, alt: false }
+}
+
+pub fn key_shift_char(ch: str) -> KeyEvent {
+    KeyEvent { key: .Char(ch.clone()), ctrl: false, shift: true, alt: false }
+}
+
+/// Result of processing one keyboard event.
+///
+/// - `None`: key ignored, no presentation state changed.
+/// - `Redraw`: state changed locally; the shell should refresh its view.
+/// - `ExecuteCommand { line }`: the shell MUST run
+///   `commands.execute(mut state.session, line)` (it asks for the host file-system
+///   provider) and then call `apply_command_result(mut state, result)`. The line already
+///   includes any Visual-selection range injection for `format`/`clear`/`copy`.
+pub enum UiAction {
+    None
+    Redraw
+    ExecuteCommand { line: str }
+}
+
+@derive(Copy, Eq)
+pub enum StatusLevel {
+    Info
+    Warning
+    Error
+}
+
+@derive(Copy, Eq)
+pub enum OverlayKind {
+    None
+    Help
+    Command
+    Search
+}
+
+@derive(Copy, Eq)
+pub enum ExternalPromptKind {
+    ExternalChange
+    RevisionConflict
+}
+
+@derive(Eq)
+pub struct ExternalPrompt {
+    pub kind: ExternalPromptKind
+    pub path: Option<str>
+    pub message: str
+}
+
+@derive(Eq)
+pub struct HelpEntry {
+    pub keys: str
+    pub description: str
+}
+
+// ---------------------------------------------------------------------------
+// UI state
+// ---------------------------------------------------------------------------
+
+pub struct UiState {
+    /// Session owns the engine, file path/revision, dirty flag and clipboard.
+    pub session: commands.CommandSession
+    pub mode: Mode
+    /// Active cell (also mirrored into `session.active` for optional command targets).
+    pub active: model.CellAddr
+    /// Visual selection anchor; `None` outside Visual (and Command opened from Visual).
+    pub selection_anchor: Option<model.CellAddr>
+    pub viewport_origin: model.CellAddr
+    pub viewport_cols: u16
+    pub viewport_rows: u16
+    // Insert mode editor buffer (prefilled from the cell input; `=` included for formulas).
+    pub editor_buffer: str
+    pub editor_cursor: u64
+    // `g` prefix pending in Normal mode (for `gg`).
+    pub pending_g: bool
+    // Command line buffer (leading `:` is the prompt, not stored in the buffer).
+    pub command_buffer: str
+    pub command_cursor: u64
+    pub completion_candidates: Vec<str>
+    pub completion_index: u64
+    pub completion_start: u64
+    pub completion_end: u64
+    pub command_target: Option<model.Range>
+    // Search input buffer (while in Search mode) and last committed search.
+    pub search_buffer: str
+    pub search_cursor: u64
+    pub search_preview: Vec<model.CellAddr>
+    pub search_query: str
+    pub search_matches: Vec<model.CellAddr>
+    pub search_index: u64
+    // `?` key reference overlay (searchable/filterable).
+    pub help_open: bool
+    pub help_filter: str
+    // Feedback for the status line.
+    pub status_message: str
+    pub status_level: StatusLevel
+    // File/session hints surfaced from command results.
+    pub quit_requested: bool
+    pub force_quit: bool
+    // Pending external-change prompt (wired by P4B with the host external-change check).
+    pub external_prompt: Option<ExternalPrompt>
+}
+
+// ---------------------------------------------------------------------------
+// Public snapshot data types
+// ---------------------------------------------------------------------------
+
+@derive(Eq)
+pub struct VisibleCell {
+    pub addr: model.CellAddr
+    pub input: model.CellInput
+    pub display: str
+    pub style: model.Style
+    pub error: Option<model.ErrorCode>
+}
+
+pub struct ViewportSnapshot {
+    pub mode: Mode
+    pub active: model.CellAddr
+    pub selection: Option<model.Range>
+    pub viewport_origin: model.CellAddr
+    pub viewport_cols: u16
+    pub viewport_rows: u16
+    pub visible_cells: Vec<VisibleCell>
+    pub editor_buffer: str
+    pub editor_cursor: u64
+    pub status_line: str
+    pub status_message: str
+    pub status_level: StatusLevel
+    pub pending_g: bool
+    pub command_buffer: str
+    pub command_cursor: u64
+    pub command_target: Option<model.Range>
+    pub completion_candidates: Vec<str>
+    pub completion_index: u64
+    pub search_query: str
+    pub search_matches: u64
+    pub search_index: u64
+    pub search_current: Option<model.CellAddr>
+    pub search_input: str
+    pub search_cursor: u64
+    pub search_preview: u64
+    pub help_open: bool
+    pub help_filter: str
+    pub help_entries: Vec<HelpEntry>
+    pub overlay: OverlayKind
+    pub file_path: Option<str>
+    pub dirty: bool
+    pub quit_requested: bool
+    pub force_quit: bool
+    pub external_prompt: Option<ExternalPrompt>
+}
+
+// ---------------------------------------------------------------------------
+// Small pure helpers
+// ---------------------------------------------------------------------------
+
+priv fn zero_col() -> model.Col {
+    let z: model.Col = 0
+    z
+}
+
+priv fn zero_row() -> model.Row {
+    let z: model.Row = 0
+    z
+}
+
+priv fn col_of(v: u32) -> model.Col {
+    match model.Col.check(v) {
+        .Some(c) => c
+        .None => zero_col()
+    }
+}
+
+priv fn row_of(v: u32) -> model.Row {
+    match model.Row.check(v) {
+        .Some(r) => r
+        .None => zero_row()
+    }
+}
+
+priv fn origin_addr() -> model.CellAddr {
+    model.CellAddr { col: zero_col(), row: zero_row() }
+}
+
+priv fn addr_of(col: u64, row: u64) -> model.CellAddr {
+    let c: u32 = if col > MAX_COL_INDEX.to_u64() { MAX_COL_INDEX } else { col.to_u32() }
+    let r: u32 = if row > MAX_ROW_INDEX.to_u64() { MAX_ROW_INDEX } else { row.to_u32() }
+    model.CellAddr { col: col_of(c), row: row_of(r) }
+}
+
+priv fn single_range(addr: model.CellAddr) -> model.Range {
+    model.Range { start: addr, end: addr }
+}
+
+priv fn range_text(r: model.Range) -> str {
+    commands.format_range(r)
+}
+
+priv fn u64_text(n: u64) -> str {
+    let s: str = ""
+    std.text.push_u64(mut s, n)
+    s
+}
+
+priv fn cat(a: str, b: str) -> str {
+    let out: str = ""
+    std.text.push(mut out, a)
+    std.text.push(mut out, b)
+    out
+}
+
+priv fn cat3(a: str, b: str, c: str) -> str {
+    let out: str = ""
+    std.text.push(mut out, a)
+    std.text.push(mut out, b)
+    std.text.push(mut out, c)
+    out
+}
+
+priv fn cmp_addr(a: model.CellAddr, b: model.CellAddr) -> std.Ordering {
+    let ar = a.row.to_u64()
+    let br = b.row.to_u64()
+    if ar < br {
+        return .Less
+    }
+    if ar > br {
+        return .Greater
+    }
+    let ac = a.col.to_u64()
+    let bc = b.col.to_u64()
+    if ac < bc {
+        return .Less
+    }
+    if ac > bc {
+        return .Greater
+    }
+    .Equal
+}
+
+priv fn active_sheet_index(e: engine.Engine) -> u64 {
+    let a = e.workbook.active_sheet.to_u64()
+    if a < e.workbook.sheets.len() {
+        a
+    } else {
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// String editing helpers (UTF-8 boundary aware)
+// ---------------------------------------------------------------------------
+
+priv fn is_cont_byte(b: u8) -> bool {
+    b >= 128 && b <= 191
+}
+
+priv fn prev_boundary(s: str, pos: u64) -> u64 {
+    if pos == 0 {
+        return 0
+    }
+    let i = pos - 1
+    while i > 0 && is_cont_byte(s.byte(i)) {
+        i -= 1
+    }
+    i
+}
+
+priv fn next_boundary(s: str, pos: u64) -> u64 {
+    let n = s.len()
+    if pos >= n {
+        return n
+    }
+    let i = pos + 1
+    while i < n && is_cont_byte(s.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+priv fn str_insert(s: str, at: u64, piece: str) -> str {
+    let out: str = ""
+    std.text.push(mut out, s[0..at])
+    std.text.push(mut out, piece)
+    std.text.push(mut out, s[at..s.len()])
+    out
+}
+
+priv fn str_delete_range(s: str, start: u64, end: u64) -> str {
+    let out: str = ""
+    std.text.push(mut out, s[0..start])
+    std.text.push(mut out, s[end..s.len()])
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Literal-input inference (documented to match `commands` `set` behavior)
+// ---------------------------------------------------------------------------
+
+priv fn is_ws_byte(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+priv fn lower_ascii(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' {
+        b + 32
+    } else {
+        b
+    }
+}
+
+priv fn eq_ascii_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if lower_ascii(a.byte(i)) != lower_ascii(b.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn contains_ci(haystack: str, needle: str) -> bool {
+    if needle.len() == 0 || needle.len() > haystack.len() {
+        return false
+    }
+    let last = haystack.len() - needle.len()
+    let i: u64 = 0
+    while i <= last {
+        let j: u64 = 0
+        let ok = true
+        while j < needle.len() && ok {
+            if lower_ascii(haystack.byte(i + j)) != lower_ascii(needle.byte(j)) {
+                ok = false
+            }
+            j += 1
+        }
+        if ok {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn parse_number_literal(s: str) -> Option<f64> {
+    if s.len() == 0 {
+        return .None
+    }
+    let i: u64 = 0
+    while i < s.len() {
+        if is_ws_byte(s.byte(i)) {
+            return .None
+        }
+        i += 1
+    }
+    let parsed: Option<f64> = try { .Some(std.num.parse_f64(s)?) } catch { std.Malformed { .. } => .None }
+    match parsed {
+        .Some(n) => {
+            if std.f64.is_finite(n) {
+                .Some(n)
+            } else {
+                .None
+            }
+        }
+        .None => .None
+    }
+}
+
+/// Infer a `CellInput` from raw editor text:
+/// - empty buffer clears the cell (`Empty`);
+/// - leading `=` becomes a `Formula` (including the `=`);
+/// - `true`/`false` (ASCII case-insensitive) become `Bool`;
+/// - whitespace-free finite numeric literals become `Number`;
+/// - everything else becomes `Text`.
+pub fn parse_edit_input(raw: str) -> model.CellInput {
+    if raw.len() == 0 {
+        return .Empty
+    }
+    if raw.byte(0) == '=' {
+        return .Formula(raw.clone())
+    }
+    if eq_ascii_ci(raw, "true") {
+        return .Bool(true)
+    }
+    if eq_ascii_ci(raw, "false") {
+        return .Bool(false)
+    }
+    match parse_number_literal(raw) {
+        .Some(n) => .Number(n)
+        .None => .Text(raw.clone())
+    }
+}
+
+priv fn number_to_text(n: f64) -> str {
+    if n == 0.0 {
+        return "0"
+    }
+    let out: str = ""
+    std.text.push_f64_shortest_compact(mut out, n)
+    out
+}
+
+/// Insert-mode prefill: `=` is included for formulas so committing round-trips.
+pub fn input_to_edit_text(input: model.CellInput) -> str {
+    match input {
+        .Empty => ""
+        .Text(s) => s.clone()
+        .Number(n) => number_to_text(n)
+        .Bool(b) => if b { "TRUE" } else { "FALSE" }
+        .Formula(f) => f.clone()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State construction & setters
+// ---------------------------------------------------------------------------
+
+pub fn UiState.new(move session: commands.CommandSession) -> UiState {
+    let active = session.active
+    let st = UiState {
+        session: session
+        mode: .Normal
+        active: active
+        selection_anchor: .None
+        viewport_origin: origin_addr()
+        viewport_cols: DEFAULT_VIEWPORT_COLS
+        viewport_rows: DEFAULT_VIEWPORT_ROWS
+        editor_buffer: ""
+        editor_cursor: 0
+        pending_g: false
+        command_buffer: ""
+        command_cursor: 0
+        completion_candidates: []
+        completion_index: 0
+        completion_start: 0
+        completion_end: 0
+        command_target: .None
+        search_buffer: ""
+        search_cursor: 0
+        search_preview: []
+        search_query: ""
+        search_matches: []
+        search_index: 0
+        help_open: false
+        help_filter: ""
+        status_message: ""
+        status_level: .Info
+        quit_requested: false
+        force_quit: false
+        external_prompt: .None
+    }
+    ensure_visible(mut st)
+    st
+}
+
+pub fn UiState.empty() -> UiState {
+    UiState.new(commands.CommandSession.empty())
+}
+
+pub fn UiState.with_engine(move eng: engine.Engine) -> UiState {
+    UiState.new(commands.CommandSession.new(move eng))
+}
+
+pub fn UiState.set_viewport_size(mut state: UiState, cols: u16, rows: u16) {
+    state.viewport_cols = if cols == 0 { 1 } else { cols }
+    state.viewport_rows = if rows == 0 { 1 } else { rows }
+    ensure_visible(mut state)
+}
+
+pub fn set_viewport_size(mut state: UiState, cols: u16, rows: u16) {
+    state.set_viewport_size(cols, rows)
+}
+
+/// Set a pending external-change prompt for the shell/prompt UI.
+pub fn UiState.set_external_prompt(mut state: UiState, prompt: ExternalPrompt) {
+    state.external_prompt = .Some(prompt.clone())
+}
+
+pub fn UiState.set_external_change(mut state: UiState, path: Option<str>, message: str) {
+    state.external_prompt = .Some(ExternalPrompt {
+        kind: .ExternalChange
+        path: path.clone()
+        message: message.clone()
+    })
+}
+
+pub fn UiState.clear_external_prompt(mut state: UiState) {
+    state.external_prompt = .None
+}
+
+// Free-function setter aliases for shells that prefer module form.
+pub fn set_external_prompt(mut state: UiState, prompt: ExternalPrompt) {
+    state.set_external_prompt(prompt)
+}
+
+pub fn clear_external_prompt(mut state: UiState) {
+    state.clear_external_prompt()
+}
+
+// ---------------------------------------------------------------------------
+// Viewport scrolling
+// ---------------------------------------------------------------------------
+
+pub fn ensure_visible(mut state: UiState) {
+    let cols: u64 = if state.viewport_cols == 0 { 1 } else { state.viewport_cols.to_u64() }
+    let rows: u64 = if state.viewport_rows == 0 { 1 } else { state.viewport_rows.to_u64() }
+    let ac = state.active.col.to_u64()
+    let ar = state.active.row.to_u64()
+    let oc = state.viewport_origin.col.to_u64()
+    let orow = state.viewport_origin.row.to_u64()
+
+    let new_oc: u64 = if ac < oc {
+        ac
+    } else if ac >= oc + cols {
+        ac + 1 - cols
+    } else {
+        oc
+    }
+    let new_orow: u64 = if ar < orow {
+        ar
+    } else if ar >= orow + rows {
+        ar + 1 - rows
+    } else {
+        orow
+    }
+    state.viewport_origin = addr_of(new_oc, new_orow)
+}
+
+priv fn move_active_to(mut state: UiState, target: model.CellAddr) {
+    state.active = target
+    state.session.active = target
+    ensure_visible(mut state)
+}
+
+priv fn clamp_row(v: i64) -> u64 {
+    let hi = MAX_ROW_INDEX.to_u64().to_i64()
+    if v < 0 {
+        0
+    } else if v > hi {
+        MAX_ROW_INDEX.to_u64()
+    } else {
+        v.to_u64()
+    }
+}
+
+priv fn clamp_col(v: i64) -> u64 {
+    let hi = MAX_COL_INDEX.to_u64().to_i64()
+    if v < 0 {
+        0
+    } else if v > hi {
+        MAX_COL_INDEX.to_u64()
+    } else {
+        v.to_u64()
+    }
+}
+
+priv fn move_active_col(mut state: UiState, delta: i64) {
+    let cur = state.active.col.to_u64().to_i64()
+    let nxt = clamp_col(cur + delta)
+    let target = addr_of(nxt, state.active.row.to_u64())
+    move_active_to(mut state, target)
+}
+
+priv fn move_active_row(mut state: UiState, delta: i64) {
+    let cur = state.active.row.to_u64().to_i64()
+    let nxt = clamp_row(cur + delta)
+    let target = addr_of(state.active.col.to_u64(), nxt)
+    move_active_to(mut state, target)
+}
+
+priv fn used_max_row(eng: engine.Engine) -> u64 {
+    let idx = active_sheet_index(eng)
+    let max: u64 = 0
+    for a in eng.workbook.sheets[idx].inputs.keys_view() {
+        let keep = match eng.workbook.sheets[idx].inputs.get_view(a) {
+            .Some(v) => !(v is .Empty)
+            .None => false
+        }
+        if keep {
+            let r = a.row.to_u64()
+            if r > max {
+                max = r
+            }
+        }
+    }
+    max
+}
+
+priv fn used_max_col(eng: engine.Engine) -> u64 {
+    let idx = active_sheet_index(eng)
+    let max: u64 = 0
+    for a in eng.workbook.sheets[idx].inputs.keys_view() {
+        let keep = match eng.workbook.sheets[idx].inputs.get_view(a) {
+            .Some(v) => !(v is .Empty)
+            .None => false
+        }
+        if keep {
+            let c = a.col.to_u64()
+            if c > max {
+                max = c
+            }
+        }
+    }
+    max
+}
+
+// ---------------------------------------------------------------------------
+// Key classification helpers
+// ---------------------------------------------------------------------------
+
+priv fn is_plain_char(key: KeyEvent, ch: str) -> bool {
+    if key.ctrl || key.alt {
+        return false
+    }
+    match key.key {
+        .Char(s) => s == ch
+        _ => false
+    }
+}
+
+priv fn is_ctrl_char(key: KeyEvent, ch: str) -> bool {
+    if !key.ctrl || key.alt {
+        return false
+    }
+    match key.key {
+        .Char(s) => s == ch
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Status helpers
+// ---------------------------------------------------------------------------
+
+priv fn clear_status(mut state: UiState) {
+    state.status_message = ""
+    state.status_level = .Info
+}
+
+priv fn set_status(mut state: UiState, level: StatusLevel, message: str) {
+    state.status_message = message.clone()
+    state.status_level = level
+}
+
+priv fn set_diag_status(mut state: UiState, level: StatusLevel, d: model.Diagnostic) {
+    let prefix = match level {
+        .Info => "info"
+        .Warning => "warning"
+        .Error => "error"
+    }
+    let msg: str = ""
+    std.text.push(mut msg, prefix)
+    std.text.push(mut msg, ": ")
+    std.text.push(mut msg, d.code)
+    std.text.push(mut msg, " ")
+    std.text.push(mut msg, d.message)
+    state.status_message = msg
+    state.status_level = level
+}
+
+// ---------------------------------------------------------------------------
+// Motion handling shared by Normal and Visual modes
+// ---------------------------------------------------------------------------
+
+/// Returns true when `key` was a cursor motion (and moves the active cell).
+/// In Visual mode the caller keeps the anchor, so the same motions extend the
+/// rectangular selection.
+priv fn handle_motion(mut state: UiState, key: KeyEvent) -> bool {
+    match key.key {
+        .Char(ch) => {
+            if key.ctrl || key.alt {
+                return false
+            }
+            if ch == "h" {
+                move_active_col(mut state, -1)
+                return true
+            }
+            if ch == "j" {
+                move_active_row(mut state, 1)
+                return true
+            }
+            if ch == "k" {
+                move_active_row(mut state, -1)
+                return true
+            }
+            if ch == "l" {
+                move_active_col(mut state, 1)
+                return true
+            }
+            false
+        }
+        .Left => {
+            move_active_col(mut state, -1)
+            true
+        }
+        .Right => {
+            move_active_col(mut state, 1)
+            true
+        }
+        .Up => {
+            move_active_row(mut state, -1)
+            true
+        }
+        .Down => {
+            move_active_row(mut state, 1)
+            true
+        }
+        .Home => {
+            let target = addr_of(0, state.active.row.to_u64())
+            move_active_to(mut state, target)
+            true
+        }
+        .End => {
+            let c = used_max_col(state.session.engine)
+            let target = addr_of(c, state.active.row.to_u64())
+            move_active_to(mut state, target)
+            true
+        }
+        .PageUp => {
+            let d = state.viewport_rows.to_u64().to_i64()
+            move_active_row(mut state, -d)
+            true
+        }
+        .PageDown => {
+            let d = state.viewport_rows.to_u64().to_i64()
+            move_active_row(mut state, d)
+            true
+        }
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Visual selection helpers
+// ---------------------------------------------------------------------------
+
+pub fn selection_range(state: UiState) -> Option<model.Range> {
+    match state.selection_anchor {
+        .Some(a) => .Some(model.Range.normalize(a, state.active))
+        .None => .None
+    }
+}
+
+priv fn enter_visual(mut state: UiState) {
+    state.mode = .Visual
+    state.selection_anchor = .Some(state.active)
+    state.pending_g = false
+    clear_status(mut state)
+}
+
+priv fn leave_visual(mut state: UiState) {
+    state.mode = .Normal
+    state.selection_anchor = .None
+    clear_status(mut state)
+}
+
+// ---------------------------------------------------------------------------
+// Editing actions (direct engine calls; pure)
+// ---------------------------------------------------------------------------
+
+priv fn do_copy(mut state: UiState, range: model.Range) {
+    let clip = state.session.engine.copy_range(range)
+    state.session.clipboard = .Some(clip)
+    let msg = cat("copied ", range_text(range))
+    set_status(mut state, .Info, msg)
+}
+
+priv fn do_clear(mut state: UiState, range: model.Range) {
+    let tr = state.session.engine.clear_range(range)
+    if tr.committed {
+        if tr.mutations_applied > 0 {
+            state.session.dirty = true
+        }
+        if tr.diagnostics.len() > 0 {
+            let d = tr.diagnostics[0].clone()
+            set_diag_status(mut state, .Warning, d)
+        } else {
+            let msg = cat("cleared ", range_text(range))
+            set_status(mut state, .Info, msg)
+        }
+    } else {
+        if tr.diagnostics.len() > 0 {
+            let d = tr.diagnostics[0].clone()
+            set_diag_status(mut state, .Error, d)
+        } else {
+            set_status(mut state, .Error, "error: clear rejected")
+        }
+    }
+}
+
+priv fn do_paste(mut state: UiState) {
+    let clip: engine.Clipboard = match state.session.clipboard.clone() {
+        .Some(c) => c
+        .None => {
+            set_status(mut state, .Error, "error: E_NO_CLIPBOARD clipboard is empty")
+            return
+        }
+    }
+    let area = clip.width.to_u64() * clip.height.to_u64()
+    if area > commands.MAX_RANGE_CELLS {
+        set_status(mut state, .Error, "error: E_RANGE_TOO_LARGE paste exceeds the 100000-cell limit")
+        return
+    }
+    let target = state.active
+    let tr = state.session.engine.paste(clip, target)
+    if tr.committed {
+        if tr.mutations_applied > 0 {
+            state.session.dirty = true
+        }
+        if tr.diagnostics.len() > 0 {
+            let d = tr.diagnostics[0].clone()
+            set_diag_status(mut state, .Warning, d)
+        } else {
+            let addr_text = model.format_cell_addr(target)
+            let msg = cat("pasted at ", addr_text)
+            set_status(mut state, .Info, msg)
+        }
+    } else {
+        if tr.diagnostics.len() > 0 {
+            let d = tr.diagnostics[0].clone()
+            set_diag_status(mut state, .Error, d)
+        } else {
+            set_status(mut state, .Error, "error: paste rejected")
+        }
+    }
+}
+
+priv fn do_undo(mut state: UiState) {
+    if state.session.engine.undo() {
+        state.session.dirty = true
+        set_status(mut state, .Info, "undo")
+    } else {
+        set_status(mut state, .Info, "nothing to undo")
+    }
+}
+
+priv fn do_redo(mut state: UiState) {
+    if state.session.engine.redo() {
+        state.session.dirty = true
+        set_status(mut state, .Info, "redo")
+    } else {
+        set_status(mut state, .Info, "nothing to redo")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Insert mode
+// ---------------------------------------------------------------------------
+
+priv fn enter_insert(mut state: UiState) {
+    state.mode = .Insert
+    state.editor_buffer = input_to_edit_text(engine.cell_input(state.session.engine, state.active))
+    state.editor_cursor = state.editor_buffer.len()
+    state.pending_g = false
+    clear_status(mut state)
+}
+
+priv fn cancel_insert(mut state: UiState) {
+    state.mode = .Normal
+    state.editor_buffer = ""
+    state.editor_cursor = 0
+    clear_status(mut state)
+}
+
+priv fn commit_insert_edit(mut state: UiState) {
+    let raw = state.editor_buffer.clone()
+    let input = parse_edit_input(raw)
+    let tr = state.session.engine.set_input(state.active, input)
+    if tr.committed {
+        if tr.mutations_applied > 0 {
+            state.session.dirty = true
+        }
+        if tr.diagnostics.len() > 0 {
+            let d = tr.diagnostics[0].clone()
+            set_diag_status(mut state, .Warning, d)
+        } else {
+            clear_status(mut state)
+        }
+    } else {
+        if tr.diagnostics.len() > 0 {
+            let d = tr.diagnostics[0].clone()
+            set_diag_status(mut state, .Error, d)
+        } else {
+            set_status(mut state, .Error, "error: edit rejected")
+        }
+    }
+    state.mode = .Normal
+    state.editor_buffer = ""
+    state.editor_cursor = 0
+}
+
+priv fn handle_insert_key(mut state: UiState, key: KeyEvent) -> UiAction {
+    if is_ctrl_char(key, "c") {
+        cancel_insert(mut state)
+        return .Redraw
+    }
+    if key.ctrl || key.alt {
+        return .None
+    }
+    match key.key {
+        .Char(ch) => {
+            let next = str_insert(state.editor_buffer, state.editor_cursor, ch)
+            state.editor_cursor = state.editor_cursor + ch.len()
+            state.editor_buffer = next
+            .Redraw
+        }
+        .Enter => {
+            commit_insert_edit(mut state)
+            let delta: i64 = if key.shift { -1 } else { 1 }
+            move_active_row(mut state, delta)
+            .Redraw
+        }
+        .Tab => {
+            commit_insert_edit(mut state)
+            let delta: i64 = if key.shift { -1 } else { 1 }
+            move_active_col(mut state, delta)
+            .Redraw
+        }
+        .Esc => {
+            commit_insert_edit(mut state)
+            .Redraw
+        }
+        .Backspace => {
+            if state.editor_cursor > 0 {
+                let start = prev_boundary(state.editor_buffer, state.editor_cursor)
+                let next = str_delete_range(state.editor_buffer, start, state.editor_cursor)
+                state.editor_buffer = next
+                state.editor_cursor = start
+            }
+            .Redraw
+        }
+        .Delete => {
+            if state.editor_cursor < state.editor_buffer.len() {
+                let end = next_boundary(state.editor_buffer, state.editor_cursor)
+                let next = str_delete_range(state.editor_buffer, state.editor_cursor, end)
+                state.editor_buffer = next
+            }
+            .Redraw
+        }
+        .Left => {
+            state.editor_cursor = prev_boundary(state.editor_buffer, state.editor_cursor)
+            .Redraw
+        }
+        .Right => {
+            state.editor_cursor = next_boundary(state.editor_buffer, state.editor_cursor)
+            .Redraw
+        }
+        .Home => {
+            state.editor_cursor = 0
+            .Redraw
+        }
+        .End => {
+            state.editor_cursor = state.editor_buffer.len()
+            .Redraw
+        }
+        _ => .None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Command mode
+// ---------------------------------------------------------------------------
+
+/// Expand a command line typed from Visual mode so target-taking commands apply
+/// to the selected range when no explicit target was typed:
+/// - `format <token>` becomes `format <range> <token>` (args length 1);
+/// - bare `clear` / `copy` become `clear <range>` / `copy <range>`.
+/// Explicit targets and all other lines are left unchanged.
+pub fn expand_command_line(line: str, target: Option<model.Range>) -> str {
+    let rng: model.Range = match target {
+        .Some(r) => r
+        .None => return line.clone()
+    }
+    let parsed: commands.ParsedCommand = match commands.parse_command_line(line) {
+        .Ok(p) => p
+        .Err(_) => return line.clone()
+    }
+    let name = parsed.name
+    let rt = range_text(rng)
+    if name == "format" && parsed.args.len() == 1 {
+        let out: str = "format "
+        std.text.push(mut out, rt)
+        std.text.push(mut out, " ")
+        std.text.push(mut out, parsed.args[0])
+        return out
+    }
+    if name == "clear" && parsed.args.len() == 0 {
+        let out: str = "clear "
+        std.text.push(mut out, rt)
+        return out
+    }
+    if name == "copy" && parsed.args.len() == 0 {
+        let out: str = "copy "
+        std.text.push(mut out, rt)
+        return out
+    }
+    line.clone()
+}
+
+priv fn enter_command(mut state: UiState) {
+    state.mode = .Command
+    state.command_buffer = ""
+    state.command_cursor = 0
+    state.completion_candidates = []
+    state.completion_index = 0
+    state.completion_start = 0
+    state.completion_end = 0
+    state.pending_g = false
+    state.command_target = selection_range(state)
+    clear_status(mut state)
+}
+
+priv fn reset_completion(mut state: UiState) {
+    state.completion_candidates = []
+    state.completion_index = 0
+    state.completion_start = 0
+    state.completion_end = 0
+}
+
+priv fn leave_command(mut state: UiState) {
+    state.mode = .Normal
+    state.command_buffer = ""
+    state.command_cursor = 0
+    reset_completion(mut state)
+    state.command_target = .None
+    state.selection_anchor = .None
+}
+
+priv fn command_token_start(s: str, cursor: u64) -> u64 {
+    let i = cursor
+    while i > 0 {
+        let b = s.byte(i - 1)
+        if is_ws_byte(b) {
+            return i
+        }
+        i -= 1
+    }
+    0
+}
+
+priv fn complete_command(mut state: UiState) {
+    if state.completion_candidates.len() == 0 {
+        let prefix: str = state.command_buffer[0..state.command_cursor]
+        let cands = commands.complete(prefix)
+        if cands.len() == 0 {
+            set_status(mut state, .Info, "no completions")
+            return
+        }
+        state.completion_candidates = cands
+        state.completion_index = 0
+        state.completion_start = command_token_start(state.command_buffer, state.command_cursor)
+        state.completion_end = state.command_cursor
+    }
+    let n = state.completion_candidates.len()
+    let idx = state.completion_index % n
+    let candidate = state.completion_candidates[idx].clone()
+    let start = state.completion_start
+    let end = state.completion_end
+    let before: str = state.command_buffer[0..start]
+    let after: str = state.command_buffer[end..state.command_buffer.len()]
+    let next: str = ""
+    std.text.push(mut next, before)
+    std.text.push(mut next, candidate)
+    std.text.push(mut next, after)
+    state.command_buffer = next
+    state.command_cursor = start + candidate.len()
+    state.completion_end = state.command_cursor
+    state.completion_index = (idx + 1) % n
+}
+
+priv fn handle_command_key(mut state: UiState, key: KeyEvent) -> UiAction {
+    if is_ctrl_char(key, "c") {
+        leave_command(mut state)
+        clear_status(mut state)
+        return .Redraw
+    }
+    if key.ctrl || key.alt {
+        return .None
+    }
+    match key.key {
+        .Char(ch) => {
+            let next = str_insert(state.command_buffer, state.command_cursor, ch)
+            state.command_cursor = state.command_cursor + ch.len()
+            state.command_buffer = next
+            reset_completion(mut state)
+            .Redraw
+        }
+        .Backspace => {
+            if state.command_cursor > 0 {
+                let start = prev_boundary(state.command_buffer, state.command_cursor)
+                let next = str_delete_range(state.command_buffer, start, state.command_cursor)
+                state.command_buffer = next
+                state.command_cursor = start
+                reset_completion(mut state)
+            }
+            .Redraw
+        }
+        .Delete => {
+            if state.command_cursor < state.command_buffer.len() {
+                let end = next_boundary(state.command_buffer, state.command_cursor)
+                let next = str_delete_range(state.command_buffer, state.command_cursor, end)
+                state.command_buffer = next
+                reset_completion(mut state)
+            }
+            .Redraw
+        }
+        .Left => {
+            state.command_cursor = prev_boundary(state.command_buffer, state.command_cursor)
+            reset_completion(mut state)
+            .Redraw
+        }
+        .Right => {
+            state.command_cursor = next_boundary(state.command_buffer, state.command_cursor)
+            reset_completion(mut state)
+            .Redraw
+        }
+        .Home => {
+            state.command_cursor = 0
+            reset_completion(mut state)
+            .Redraw
+        }
+        .End => {
+            state.command_cursor = state.command_buffer.len()
+            reset_completion(mut state)
+            .Redraw
+        }
+        .Tab => {
+            complete_command(mut state)
+            .Redraw
+        }
+        .Esc => {
+            leave_command(mut state)
+            clear_status(mut state)
+            .Redraw
+        }
+        .Enter => {
+            let trimmed = state.command_buffer.trim()
+            if trimmed.len() == 0 {
+                leave_command(mut state)
+                clear_status(mut state)
+                return .Redraw
+            }
+            let line = expand_command_line(state.command_buffer, state.command_target)
+            leave_command(mut state)
+            .ExecuteCommand { line: line }
+        }
+        _ => .None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+priv fn cell_matches(eng: engine.Engine, a: model.CellAddr, query: str) -> bool {
+    match engine.cell_input(eng, a) {
+        .Empty => false
+        .Formula(src) => {
+            let disp = engine.cell_display(eng, a)
+            if contains_ci(disp, query) {
+                true
+            } else {
+                contains_ci(src, query)
+            }
+        }
+        _ => {
+            let disp = engine.cell_display(eng, a)
+            contains_ci(disp, query)
+        }
+    }
+}
+
+/// Search across computed display values and raw formula sources on the active
+/// sheet, ASCII case-insensitively, in deterministic row-major order.
+pub fn find_matches(eng: engine.Engine, query: str) -> Vec<model.CellAddr> {
+    let out: Vec<model.CellAddr> = []
+    if query.len() == 0 {
+        return out
+    }
+    let idx = active_sheet_index(eng)
+    let keys: Vec<model.CellAddr> = []
+    for k in eng.workbook.sheets[idx].inputs.keys_view() {
+        keys.push(k)
+    }
+    keys.sort_by { a, b => cmp_addr(a, b) }
+    for a in keys {
+        if cell_matches(eng, a, query) {
+            out.push(a)
+        }
+    }
+    out
+}
+
+priv fn enter_search(mut state: UiState) {
+    state.mode = .Search
+    state.search_buffer = ""
+    state.search_cursor = 0
+    state.search_preview = []
+    state.pending_g = false
+    clear_status(mut state)
+}
+
+priv fn cancel_search(mut state: UiState) {
+    state.mode = .Normal
+    state.search_buffer = ""
+    state.search_cursor = 0
+    state.search_preview = []
+    clear_status(mut state)
+}
+
+priv fn update_search_preview(mut state: UiState) {
+    let preview = find_matches(state.session.engine, state.search_buffer)
+    state.search_preview = preview
+}
+
+priv fn commit_search(mut state: UiState) {
+    if state.search_buffer.len() == 0 {
+        cancel_search(mut state)
+        return
+    }
+    let query = state.search_buffer.clone()
+    let matches = find_matches(state.session.engine, query)
+    state.search_query = query.clone()
+    state.search_matches = matches
+    state.search_index = 0
+    state.search_buffer = ""
+    state.search_cursor = 0
+    state.search_preview = []
+    state.mode = .Normal
+    let count = state.search_matches.len()
+    if count > 0 {
+        let target = state.search_matches[0]
+        move_active_to(mut state, target)
+        let addr_text = model.format_cell_addr(target)
+        let msg: str = ""
+        std.text.push(mut msg, "/")
+        std.text.push(mut msg, query)
+        std.text.push(mut msg, ": ")
+        std.text.push_u64(mut msg, count)
+        std.text.push(mut msg, " matches (1/")
+        std.text.push_u64(mut msg, count)
+        std.text.push(mut msg, " at ")
+        std.text.push(mut msg, addr_text)
+        std.text.push(mut msg, ")")
+        set_status(mut state, .Info, msg)
+    } else {
+        let msg: str = ""
+        std.text.push(mut msg, "/")
+        std.text.push(mut msg, query)
+        std.text.push(mut msg, ": 0 matches")
+        set_status(mut state, .Info, msg)
+    }
+}
+
+priv fn do_search_step(mut state: UiState, direction: i64) {
+    let n = state.search_matches.len()
+    if n == 0 {
+        if state.search_query.len() == 0 {
+            set_status(mut state, .Info, "no previous search")
+        } else {
+            let msg: str = ""
+            std.text.push(mut msg, "/")
+            std.text.push(mut msg, state.search_query)
+            std.text.push(mut msg, ": 0 matches")
+            set_status(mut state, .Info, msg)
+        }
+        return
+    }
+    let cur = state.search_index.to_i64()
+    let len_i = n.to_i64()
+    let mut_idx = cur + direction
+    if mut_idx < 0 {
+        mut_idx = mut_idx + len_i
+    }
+    if mut_idx >= len_i {
+        mut_idx = mut_idx - len_i
+    }
+    let idx = clamp_index(mut_idx.to_u64(), n)
+    state.search_index = idx
+    let target = state.search_matches[idx]
+    move_active_to(mut state, target)
+    let addr_text = model.format_cell_addr(target)
+    let msg: str = ""
+    std.text.push(mut msg, "/")
+    std.text.push(mut msg, state.search_query)
+    std.text.push(mut msg, ": match ")
+    std.text.push_u64(mut msg, idx + 1)
+    std.text.push(mut msg, "/")
+    std.text.push_u64(mut msg, n)
+    std.text.push(mut msg, " at ")
+    std.text.push(mut msg, addr_text)
+    set_status(mut state, .Info, msg)
+}
+
+priv fn clamp_index(i: u64, n: u64) -> u64 {
+    if n == 0 {
+        0
+    } else if i >= n {
+        n - 1
+    } else {
+        i
+    }
+}
+
+priv fn handle_search_key(mut state: UiState, key: KeyEvent) -> UiAction {
+    if is_ctrl_char(key, "c") {
+        cancel_search(mut state)
+        return .Redraw
+    }
+    if key.ctrl || key.alt {
+        return .None
+    }
+    match key.key {
+        .Char(ch) => {
+            let next = str_insert(state.search_buffer, state.search_cursor, ch)
+            state.search_cursor = state.search_cursor + ch.len()
+            state.search_buffer = next
+            update_search_preview(mut state)
+            .Redraw
+        }
+        .Backspace => {
+            if state.search_cursor > 0 {
+                let start = prev_boundary(state.search_buffer, state.search_cursor)
+                let next = str_delete_range(state.search_buffer, start, state.search_cursor)
+                state.search_buffer = next
+                state.search_cursor = start
+                update_search_preview(mut state)
+            }
+            .Redraw
+        }
+        .Delete => {
+            if state.search_cursor < state.search_buffer.len() {
+                let end = next_boundary(state.search_buffer, state.search_cursor)
+                let next = str_delete_range(state.search_buffer, state.search_cursor, end)
+                state.search_buffer = next
+                update_search_preview(mut state)
+            }
+            .Redraw
+        }
+        .Left => {
+            state.search_cursor = prev_boundary(state.search_buffer, state.search_cursor)
+            .Redraw
+        }
+        .Right => {
+            state.search_cursor = next_boundary(state.search_buffer, state.search_cursor)
+            .Redraw
+        }
+        .Home => {
+            state.search_cursor = 0
+            .Redraw
+        }
+        .End => {
+            state.search_cursor = state.search_buffer.len()
+            .Redraw
+        }
+        .Enter => {
+            commit_search(mut state)
+            .Redraw
+        }
+        .Esc => {
+            cancel_search(mut state)
+            .Redraw
+        }
+        _ => .None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Help overlay (`?` searchable key reference)
+// ---------------------------------------------------------------------------
+
+pub fn key_help_entries() -> Vec<HelpEntry> {
+    let xs: Vec<HelpEntry> = []
+    xs.push(HelpEntry { keys: "h j k l / arrows", description: "Move active cell" })
+    xs.push(HelpEntry { keys: "gg / G", description: "Jump to A1 / last populated row" })
+    xs.push(HelpEntry { keys: "Home / End", description: "First column / last populated column" })
+    xs.push(HelpEntry { keys: "PageUp / PageDown", description: "Move one viewport page" })
+    xs.push(HelpEntry { keys: "i / Enter", description: "Edit active cell in Insert mode" })
+    xs.push(HelpEntry { keys: "v", description: "Enter Visual range selection" })
+    xs.push(HelpEntry { keys: "y", description: "Copy active cell or selected range" })
+    xs.push(HelpEntry { keys: "d", description: "Clear contents of active cell or selection" })
+    xs.push(HelpEntry { keys: "p", description: "Paste clipboard at active cell" })
+    xs.push(HelpEntry { keys: "u / Ctrl+r", description: "Undo / redo" })
+    xs.push(HelpEntry { keys: ":", description: "Open command line" })
+    xs.push(HelpEntry { keys: "/", description: "Search values and formulas" })
+    xs.push(HelpEntry { keys: "n / N", description: "Next / previous search match" })
+    xs.push(HelpEntry { keys: "?", description: "Open this searchable key reference" })
+    xs.push(HelpEntry { keys: "Esc", description: "Cancel pending input or close overlay" })
+    xs.push(HelpEntry { keys: "Insert: Esc", description: "Commit edit and return to Normal" })
+    xs.push(HelpEntry { keys: "Insert: Ctrl+c", description: "Discard edit and return to Normal" })
+    xs.push(HelpEntry { keys: "Insert: Enter / Shift+Enter", description: "Commit and move down / up" })
+    xs.push(HelpEntry { keys: "Insert: Tab / Shift+Tab", description: "Commit and move right / left" })
+    xs.push(HelpEntry { keys: "Insert: Left/Right/Home/End", description: "Move editor cursor" })
+    xs.push(HelpEntry { keys: "Insert: Backspace/Delete", description: "Delete character before / at cursor" })
+    xs.push(HelpEntry { keys: "Visual: motions", description: "Extend selection rectangle" })
+    xs.push(HelpEntry { keys: "Visual: y / d / :", description: "Copy / clear / command on selection" })
+    xs.push(HelpEntry { keys: "Visual: v / Esc", description: "Leave Visual mode" })
+    xs.push(HelpEntry { keys: "Command: Tab", description: "Complete command name or argument token" })
+    xs.push(HelpEntry { keys: "Command: Enter", description: "Execute command line" })
+    xs.push(HelpEntry { keys: "Command: Esc / Ctrl+c", description: "Cancel command line" })
+    xs.push(HelpEntry { keys: "Search: Enter", description: "Run search and jump to first match" })
+    xs.push(HelpEntry { keys: "Search: Esc / Ctrl+c", description: "Cancel search input" })
+    xs.push(HelpEntry { keys: "Help: typing / Backspace", description: "Filter key reference entries" })
+    xs.push(HelpEntry { keys: "Help: Esc", description: "Close key reference overlay" })
+    xs
+}
+
+pub fn help_entries_filtered(filter: str) -> Vec<HelpEntry> {
+    let all = key_help_entries()
+    if filter.len() == 0 {
+        return all
+    }
+    let out: Vec<HelpEntry> = []
+    for e in all {
+        if contains_ci(e.keys, filter) || contains_ci(e.description, filter) {
+            out.push(e.clone())
+        }
+    }
+    out
+}
+
+priv fn handle_help_key(mut state: UiState, key: KeyEvent) -> UiAction {
+    if is_ctrl_char(key, "c") {
+        state.help_open = false
+        state.help_filter = ""
+        return .Redraw
+    }
+    if key.ctrl || key.alt {
+        return .None
+    }
+    match key.key {
+        .Char(ch) => {
+            let next = cat(state.help_filter, ch)
+            state.help_filter = next
+            .Redraw
+        }
+        .Backspace => {
+            let n = state.help_filter.len()
+            if n > 0 {
+                let start = prev_boundary(state.help_filter, n)
+                let next = str_delete_range(state.help_filter, start, n)
+                state.help_filter = next
+            }
+            .Redraw
+        }
+        .Esc => {
+            state.help_open = false
+            state.help_filter = ""
+            .Redraw
+        }
+        _ => .None
+    }
+}
+
+priv fn open_help(mut state: UiState) {
+    state.help_open = true
+    state.help_filter = ""
+    state.pending_g = false
+    clear_status(mut state)
+}
+
+// ---------------------------------------------------------------------------
+// Normal mode
+// ---------------------------------------------------------------------------
+
+priv fn jump_to_row(mut state: UiState, row: u64) {
+    let target = addr_of(state.active.col.to_u64(), row)
+    move_active_to(mut state, target)
+}
+
+priv fn handle_normal_key(mut state: UiState, key: KeyEvent) -> UiAction {
+    let cleared_pending = state.pending_g
+    if state.pending_g {
+        state.pending_g = false
+        if !key.ctrl && !key.alt && !key.shift {
+            match key.key {
+                .Char(ch) => {
+                    if ch == "g" {
+                        move_active_to(mut state, origin_addr())
+                        return .Redraw
+                    }
+                }
+                .Esc => return .Redraw
+                _ => {}
+            }
+        } else {
+            match key.key {
+                .Esc => return .Redraw
+                _ => {}
+            }
+        }
+    }
+
+    if key.ctrl {
+        if is_ctrl_char(key, "r") {
+            do_redo(mut state)
+            return .Redraw
+        }
+        if is_ctrl_char(key, "c") {
+            clear_status(mut state)
+            return .Redraw
+        }
+        return if cleared_pending { .Redraw } else { .None }
+    }
+    if key.alt {
+        return if cleared_pending { .Redraw } else { .None }
+    }
+
+    // Motions (h/j/k/l and arrows, Home/End, PageUp/PageDown).
+    if handle_motion(mut state, key) {
+        return .Redraw
+    }
+
+    match key.key {
+        .Char(ch) => {
+            if ch == "i" {
+                enter_insert(mut state)
+                return .Redraw
+            }
+            if ch == "v" {
+                enter_visual(mut state)
+                return .Redraw
+            }
+            if ch == "d" {
+                do_clear(mut state, single_range(state.active))
+                return .Redraw
+            }
+            if ch == "y" {
+                do_copy(mut state, single_range(state.active))
+                return .Redraw
+            }
+            if ch == "p" {
+                do_paste(mut state)
+                return .Redraw
+            }
+            if ch == "u" {
+                do_undo(mut state)
+                return .Redraw
+            }
+            if ch == "g" && !key.shift {
+                state.pending_g = true
+                return .Redraw
+            }
+            if ch == "G" || (ch == "g" && key.shift) {
+                let r = used_max_row(state.session.engine)
+                jump_to_row(mut state, r)
+                return .Redraw
+            }
+            if ch == "n" && !key.shift {
+                do_search_step(mut state, 1)
+                return .Redraw
+            }
+            if ch == "N" || (ch == "n" && key.shift) {
+                do_search_step(mut state, -1)
+                return .Redraw
+            }
+            if ch == ":" {
+                enter_command(mut state)
+                return .Redraw
+            }
+            if ch == "/" {
+                enter_search(mut state)
+                return .Redraw
+            }
+            if ch == "?" {
+                open_help(mut state)
+                return .Redraw
+            }
+            if cleared_pending { .Redraw } else { .None }
+        }
+        .Enter => {
+            enter_insert(mut state)
+            .Redraw
+        }
+        .Esc => {
+            if state.status_message.len() > 0 || state.status_level != .Info || cleared_pending {
+                clear_status(mut state)
+                .Redraw
+            } else {
+                .None
+            }
+        }
+        _ => if cleared_pending { .Redraw } else { .None }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Visual mode
+// ---------------------------------------------------------------------------
+
+priv fn handle_visual_key(mut state: UiState, key: KeyEvent) -> UiAction {
+    if key.ctrl || key.alt {
+        return .None
+    }
+    if handle_motion(mut state, key) {
+        return .Redraw
+    }
+    match key.key {
+        .Esc => {
+            leave_visual(mut state)
+            .Redraw
+        }
+        .Char(ch) => {
+            if ch == "v" {
+                leave_visual(mut state)
+                return .Redraw
+            }
+            if ch == "y" {
+                let range = match selection_range(state) {
+                    .Some(r) => r
+                    .None => single_range(state.active)
+                }
+                do_copy(mut state, range)
+                state.selection_anchor = .None
+                state.mode = .Normal
+                return .Redraw
+            }
+            if ch == "d" {
+                let range = match selection_range(state) {
+                    .Some(r) => r
+                    .None => single_range(state.active)
+                }
+                do_clear(mut state, range)
+                state.selection_anchor = .None
+                state.mode = .Normal
+                return .Redraw
+            }
+            if ch == ":" {
+                enter_command(mut state)
+                return .Redraw
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Top-level keyboard handler
+// ---------------------------------------------------------------------------
+
+pub fn handle_key(mut state: UiState, key: KeyEvent) -> UiAction {
+    if state.help_open {
+        return handle_help_key(mut state, key)
+    }
+    match state.mode {
+        .Normal => handle_normal_key(mut state, key)
+        .Insert => handle_insert_key(mut state, key)
+        .Visual => handle_visual_key(mut state, key)
+        .Command => handle_command_key(mut state, key)
+        .Search => handle_search_key(mut state, key)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Command result application (shell calls this after commands.execute)
+// ---------------------------------------------------------------------------
+
+pub fn apply_command_result(mut state: UiState, result: commands.CommandResult) {
+    let hints = result.hints
+    state.session.dirty = hints.dirty
+    state.session.path = hints.file_path.clone()
+    state.session.revision = hints.file_revision
+    state.session.active = hints.active
+    move_active_to(mut state, hints.active)
+    match hints.navigate {
+        .Some(nav) => move_active_to(mut state, nav)
+        .None => {}
+    }
+
+    if hints.quit {
+        state.quit_requested = true
+        state.force_quit = hints.force_quit
+        if hints.force_quit {
+            set_status(mut state, .Info, "force quit")
+        } else {
+            set_status(mut state, .Info, "quit")
+        }
+    } else if result.diagnostics.len() > 0 {
+        let d = result.diagnostics[0].clone()
+        if result.mutations_applied > 0 {
+            set_diag_status(mut state, .Warning, d)
+        } else {
+            set_diag_status(mut state, .Error, d)
+        }
+    } else if result.mutations_applied > 0 {
+        let msg: str = "ok: "
+        let tail = u64_text(result.mutations_applied)
+        let full = cat3(msg, tail, " changes")
+        set_status(mut state, .Info, full)
+    } else {
+        set_status(mut state, .Info, "ok")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot construction
+// ---------------------------------------------------------------------------
+
+priv fn mode_name(m: Mode) -> str {
+    match m {
+        .Normal => "NORMAL"
+        .Insert => "INSERT"
+        .Visual => "VISUAL"
+        .Command => "COMMAND"
+        .Search => "SEARCH"
+    }
+}
+
+priv fn overlay_kind(state: UiState) -> OverlayKind {
+    if state.help_open {
+        return .Help
+    }
+    match state.mode {
+        .Command => .Command
+        .Search => .Search
+        _ => .None
+    }
+}
+
+priv fn build_status_line(state: UiState) -> str {
+    let s: str = ""
+    std.text.push(mut s, mode_name(state.mode))
+    std.text.push(mut s, " ")
+    std.text.push(mut s, model.format_cell_addr(state.active))
+    match selection_range(state) {
+        .Some(r) => {
+            std.text.push(mut s, " sel=")
+            std.text.push(mut s, range_text(r))
+        }
+        .None => {}
+    }
+    if state.pending_g {
+        std.text.push(mut s, " pending=g")
+    }
+    if state.mode == .Insert {
+        std.text.push(mut s, " edit=\"")
+        std.text.push(mut s, state.editor_buffer)
+        std.text.push(mut s, "\"")
+    }
+    if state.mode == .Command {
+        std.text.push(mut s, " :")
+        std.text.push(mut s, state.command_buffer)
+    }
+    if state.mode == .Search {
+        std.text.push(mut s, " /")
+        std.text.push(mut s, state.search_buffer)
+        std.text.push(mut s, " (")
+        std.text.push_u64(mut s, state.search_preview.len())
+        std.text.push(mut s, " matches)")
+    }
+    if state.help_open {
+        std.text.push(mut s, " help=")
+        std.text.push(mut s, state.help_filter)
+    }
+    if state.quit_requested {
+        std.text.push(mut s, " quit")
+    }
+    if state.session.dirty {
+        std.text.push(mut s, " dirty")
+    }
+    if state.external_prompt.is_some() {
+        std.text.push(mut s, " external-prompt")
+    }
+    if state.status_message.len() > 0 {
+        std.text.push(mut s, " | ")
+        std.text.push(mut s, state.status_message)
+    }
+    s
+}
+
+priv fn copy_str_vec(xs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in xs {
+        out.push(x.clone())
+    }
+    out
+}
+
+pub fn UiState.render_snapshot(state: UiState) -> ViewportSnapshot {
+    let cols: u64 = if state.viewport_cols == 0 { 1 } else { state.viewport_cols.to_u64() }
+    let rows: u64 = if state.viewport_rows == 0 { 1 } else { state.viewport_rows.to_u64() }
+    let origin_col = state.viewport_origin.col.to_u64()
+    let origin_row = state.viewport_origin.row.to_u64()
+    let visible: Vec<VisibleCell> = []
+    let r: u64 = 0
+    while r < rows {
+        let row_abs = origin_row + r
+        if row_abs <= MAX_ROW_INDEX.to_u64() {
+            let c: u64 = 0
+            while c < cols {
+                let col_abs = origin_col + c
+                if col_abs <= MAX_COL_INDEX.to_u64() {
+                    let addr = addr_of(col_abs, row_abs)
+                    let input = engine.cell_input(state.session.engine, addr)
+                    let style = engine.resolved_style(state.session.engine, addr)
+                    let nonempty = match input {
+                        .Empty => false
+                        _ => true
+                    }
+                    let styled = style != model.Style.default()
+                    if nonempty || styled {
+                        let display = engine.cell_display(state.session.engine, addr)
+                        let value = engine.cell_value(state.session.engine, addr)
+                        let err: Option<model.ErrorCode> = match value {
+                            .Error(e) => .Some(e)
+                            _ => .None
+                        }
+                        visible.push(VisibleCell {
+                            addr: addr
+                            input: input.clone()
+                            display: display
+                            style: style
+                            error: err
+                        })
+                    }
+                }
+                c += 1
+            }
+        }
+        r += 1
+    }
+
+    let sel = selection_range(state)
+    let matches_count = state.search_matches.len()
+    let current: Option<model.CellAddr> = if matches_count > 0 {
+        let idx = clamp_index(state.search_index, matches_count)
+        .Some(state.search_matches[idx])
+    } else {
+        .None
+    }
+    let help_list: Vec<HelpEntry> = if state.help_open {
+        help_entries_filtered(state.help_filter)
+    } else {
+        []
+    }
+    let cands = copy_str_vec(state.completion_candidates)
+    let overlay = overlay_kind(state)
+    ViewportSnapshot {
+        mode: state.mode
+        active: state.active
+        selection: sel
+        viewport_origin: state.viewport_origin
+        viewport_cols: state.viewport_cols
+        viewport_rows: state.viewport_rows
+        visible_cells: visible
+        editor_buffer: state.editor_buffer.clone()
+        editor_cursor: state.editor_cursor
+        status_line: build_status_line(state)
+        status_message: state.status_message.clone()
+        status_level: state.status_level
+        pending_g: state.pending_g
+        command_buffer: state.command_buffer.clone()
+        command_cursor: state.command_cursor
+        command_target: state.command_target
+        completion_candidates: cands
+        completion_index: state.completion_index
+        search_query: state.search_query.clone()
+        search_matches: matches_count
+        search_index: state.search_index
+        search_current: current
+        search_input: state.search_buffer.clone()
+        search_cursor: state.search_cursor
+        search_preview: state.search_preview.len()
+        help_open: state.help_open
+        help_filter: state.help_filter.clone()
+        help_entries: help_list
+        overlay: overlay
+        file_path: state.session.path.clone()
+        dirty: state.session.dirty
+        quit_requested: state.quit_requested
+        force_quit: state.force_quit
+        external_prompt: state.external_prompt.clone()
+    }
+}
+
+pub fn render_snapshot(state: UiState) -> ViewportSnapshot {
+    state.render_snapshot()
+}
+
+/// Look up a visible cell entry in a snapshot (only non-empty/styled visible
+/// window cells are stored; empty cells are omitted).
+pub fn visible_cell(snapshot: ViewportSnapshot, addr: model.CellAddr) -> Option<VisibleCell> {
+    for c in snapshot.visible_cells {
+        if c.addr == addr {
+            return .Some(c.clone())
+        }
+    }
+    .None
+}
+
+/// True when `addr` lies inside the snapshot's visible viewport window.
+pub fn snapshot_contains(snapshot: ViewportSnapshot, addr: model.CellAddr) -> bool {
+    let ac = addr.col.to_u64()
+    let ar = addr.row.to_u64()
+    let oc = snapshot.viewport_origin.col.to_u64()
+    let orow = snapshot.viewport_origin.row.to_u64()
+    let cols = snapshot.viewport_cols.to_u64()
+    let rows = snapshot.viewport_rows.to_u64()
+    ac >= oc && ac < oc + cols && ar >= orow && ar < orow + rows && ac <= MAX_COL_INDEX.to_u64() && ar <= MAX_ROW_INDEX.to_u64()
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic text renderer for golden snapshot tests
+// ---------------------------------------------------------------------------
+
+priv fn escape_text(s: str) -> str {
+    let t = s.replace("\\", "\\\\")
+    t = t.replace("\"", "\\\"")
+    t = t.replace("\n", "\\n")
+    t = t.replace("\r", "\\r")
+    t = t.replace("\t", "\\t")
+    t
+}
+
+priv fn number_format_text(f: model.NumberFormat) -> str {
+    match f {
+        .General => "general"
+        .Number(d) => {
+            let s: str = "number:"
+            std.text.push_u64(mut s, d.to_u64())
+            s
+        }
+        .Currency => "currency"
+        .Percent => "percent"
+    }
+}
+
+priv fn align_text(a: model.Alignment) -> str {
+    match a {
+        .Auto => "auto"
+        .Left => "left"
+        .Center => "center"
+        .Right => "right"
+    }
+}
+
+priv fn style_text(st: model.Style) -> str {
+    let s: str = "num="
+    std.text.push(mut s, number_format_text(st.num_fmt))
+    std.text.push(mut s, ",bold=")
+    if st.bold {
+        std.text.push(mut s, "true")
+    } else {
+        std.text.push(mut s, "false")
+    }
+    std.text.push(mut s, ",fill=")
+    match st.fill.clone() {
+        .Some(c) => std.text.push(mut s, c)
+        .None => std.text.push(mut s, "-")
+    }
+    std.text.push(mut s, ",align=")
+    std.text.push(mut s, align_text(st.align))
+    s
+}
+
+pub fn input_text(input: model.CellInput) -> str {
+    match input {
+        .Empty => "empty"
+        .Text(s) => {
+            let out: str = "text \""
+            std.text.push(mut out, escape_text(s))
+            std.text.push(mut out, "\"")
+            out
+        }
+        .Number(n) => cat("number ", number_to_text(n))
+        .Bool(b) => if b { "bool true" } else { "bool false" }
+        .Formula(f) => {
+            let out: str = "formula \""
+            std.text.push(mut out, escape_text(f))
+            std.text.push(mut out, "\"")
+            out
+        }
+    }
+}
+
+priv fn level_text(level: StatusLevel) -> str {
+    match level {
+        .Info => "info"
+        .Warning => "warning"
+        .Error => "error"
+    }
+}
+
+priv fn overlay_text(kind: OverlayKind) -> str {
+    match kind {
+        .None => "none"
+        .Help => "help"
+        .Command => "command"
+        .Search => "search"
+    }
+}
+
+priv fn prompt_kind_text(kind: ExternalPromptKind) -> str {
+    match kind {
+        .ExternalChange => "external_change"
+        .RevisionConflict => "revision_conflict"
+    }
+}
+
+priv fn opt_addr_text(a: Option<model.CellAddr>) -> str {
+    match a {
+        .Some(v) => model.format_cell_addr(v)
+        .None => "-"
+    }
+}
+
+priv fn opt_path_text(p: Option<str>) -> str {
+    match p {
+        .Some(s) => s.clone()
+        .None => "-"
+    }
+}
+
+pub fn ViewportSnapshot.render_text(snapshot: ViewportSnapshot) -> str {
+    let out: str = "hemogrid snapshot\n"
+    std.text.push(mut out, "mode: ")
+    std.text.push(mut out, mode_name(snapshot.mode))
+    std.text.push(mut out, "\nactive: ")
+    std.text.push(mut out, model.format_cell_addr(snapshot.active))
+    std.text.push(mut out, "\nselection: ")
+    match snapshot.selection {
+        .Some(r) => std.text.push(mut out, range_text(r))
+        .None => std.text.push(mut out, "-")
+    }
+    std.text.push(mut out, "\nviewport: origin ")
+    std.text.push(mut out, model.format_cell_addr(snapshot.viewport_origin))
+    std.text.push(mut out, " cols ")
+    std.text.push_u64(mut out, snapshot.viewport_cols.to_u64())
+    std.text.push(mut out, " rows ")
+    std.text.push_u64(mut out, snapshot.viewport_rows.to_u64())
+    std.text.push(mut out, "\nfile: ")
+    std.text.push(mut out, opt_path_text(snapshot.file_path))
+    std.text.push(mut out, "\ndirty: ")
+    if snapshot.dirty { std.text.push(mut out, "true") } else { std.text.push(mut out, "false") }
+    std.text.push(mut out, "\npending_g: ")
+    if snapshot.pending_g { std.text.push(mut out, "true") } else { std.text.push(mut out, "false") }
+    std.text.push(mut out, "\neditor: \"")
+    std.text.push(mut out, escape_text(snapshot.editor_buffer))
+    std.text.push(mut out, "\" cursor=")
+    std.text.push_u64(mut out, snapshot.editor_cursor)
+    std.text.push(mut out, "\ncommand: \"")
+    std.text.push(mut out, escape_text(snapshot.command_buffer))
+    std.text.push(mut out, "\" cursor=")
+    std.text.push_u64(mut out, snapshot.command_cursor)
+    std.text.push(mut out, " target=")
+    match snapshot.command_target {
+        .Some(r) => std.text.push(mut out, range_text(r))
+        .None => std.text.push(mut out, "-")
+    }
+    std.text.push(mut out, "\ncompletion: [")
+    let ci: u64 = 0
+    while ci < snapshot.completion_candidates.len() {
+        if ci > 0 {
+            std.text.push(mut out, ", ")
+        }
+        std.text.push(mut out, snapshot.completion_candidates[ci])
+        ci += 1
+    }
+    std.text.push(mut out, "] index=")
+    std.text.push_u64(mut out, snapshot.completion_index)
+    std.text.push(mut out, "\nsearch: query=\"")
+    std.text.push(mut out, escape_text(snapshot.search_query))
+    std.text.push(mut out, "\" matches=")
+    std.text.push_u64(mut out, snapshot.search_matches)
+    std.text.push(mut out, " index=")
+    std.text.push_u64(mut out, snapshot.search_index)
+    std.text.push(mut out, " current=")
+    std.text.push(mut out, opt_addr_text(snapshot.search_current))
+    std.text.push(mut out, "\nsearch_input: \"")
+    std.text.push(mut out, escape_text(snapshot.search_input))
+    std.text.push(mut out, "\" preview=")
+    std.text.push_u64(mut out, snapshot.search_preview)
+    std.text.push(mut out, "\nhelp: open=")
+    if snapshot.help_open { std.text.push(mut out, "true") } else { std.text.push(mut out, "false") }
+    std.text.push(mut out, " filter=\"")
+    std.text.push(mut out, escape_text(snapshot.help_filter))
+    std.text.push(mut out, "\" entries=")
+    std.text.push_u64(mut out, snapshot.help_entries.len())
+    std.text.push(mut out, "\nquit: ")
+    if snapshot.quit_requested { std.text.push(mut out, "true") } else { std.text.push(mut out, "false") }
+    std.text.push(mut out, " force_quit: ")
+    if snapshot.force_quit { std.text.push(mut out, "true") } else { std.text.push(mut out, "false") }
+    std.text.push(mut out, "\noverlay: ")
+    std.text.push(mut out, overlay_text(snapshot.overlay))
+    std.text.push(mut out, "\nexternal_prompt: ")
+    match snapshot.external_prompt.clone() {
+        .Some(p) => {
+            std.text.push(mut out, "kind=")
+            std.text.push(mut out, prompt_kind_text(p.kind))
+            std.text.push(mut out, " path=")
+            std.text.push(mut out, opt_path_text(p.path))
+            std.text.push(mut out, " message=\"")
+            std.text.push(mut out, escape_text(p.message))
+            std.text.push(mut out, "\"")
+        }
+        .None => std.text.push(mut out, "none")
+    }
+    std.text.push(mut out, "\nstatus_line: ")
+    std.text.push(mut out, snapshot.status_line)
+    std.text.push(mut out, "\nstatus_level: ")
+    std.text.push(mut out, level_text(snapshot.status_level))
+    std.text.push(mut out, "\nvisible_cells: ")
+    std.text.push_u64(mut out, snapshot.visible_cells.len())
+    std.text.push(mut out, "\n")
+    for c in snapshot.visible_cells {
+        std.text.push(mut out, "  ")
+        std.text.push(mut out, model.format_cell_addr(c.addr))
+        std.text.push(mut out, " | input=")
+        std.text.push(mut out, input_text(c.input))
+        std.text.push(mut out, " | display=\"")
+        std.text.push(mut out, escape_text(c.display))
+        std.text.push(mut out, "\" | style=")
+        std.text.push(mut out, style_text(c.style))
+        std.text.push(mut out, " | error=")
+        match c.error {
+            .Some(e) => std.text.push(mut out, e.as_str())
+            .None => std.text.push(mut out, "-")
+        }
+        std.text.push(mut out, "\n")
+    }
+    if snapshot.overlay == .Help {
+        for e in snapshot.help_entries {
+            std.text.push(mut out, "  help-entry: ")
+            std.text.push(mut out, e.keys)
+            std.text.push(mut out, " = ")
+            std.text.push(mut out, e.description)
+            std.text.push(mut out, "\n")
+        }
+    }
+    out
+}
+
+pub fn render_text(snapshot: ViewportSnapshot) -> str {
+    snapshot.render_text()
+}
