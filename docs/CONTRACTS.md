@@ -66,7 +66,7 @@ All modules share these pure, data-only types (no closures, no host effects):
   - `format <A1|Range> <general|number|number:<u8>|currency|percent|bold|align:left|align:center|align:right|fill:#RRGGBB>` (`number` is shorthand for `number:0`; decimals are `0-255`)
   - `width <ColLetters> <u16>`
   - `height <RowNumber> <u16>`
-- **Strictness:** Unknown declarations or trailing garbage fail loudly with `E_UNKNOWN_DECL` / `E_SYNTAX`. Computed values are NEVER written to disk.
+- **Strictness:** Unknown declarations or trailing garbage fail loudly with `E_UNKNOWN_DECL` / `E_SYNTAX`; invalid addresses carry `E_INVALID_ADDRESS` / `E_INVALID_COL` / `E_INVALID_ROW`; CSV failures use `E_SYNTAX`. Computed values are NEVER written to disk.
 - **Canonical Save Order:**
   1. `hemo 1`
   2. `sheet "<name>"`
@@ -84,8 +84,10 @@ All modules share these pure, data-only types (no closures, no host effects):
   - Every built-in function has the uniform signature: `fn(args: List<EvalArg>, ctx: &EvalContext) -> Value`
   - `EvalArg` is either `Scalar(Value)` or `Range(Range)` so aggregation/lookup functions can iterate ranges without copying entire sheets.
 - **Semantic Commands (`src/commands/`)**
-  - Registered in a central table with: `name`, `usage`, `help`, `arg_spec`, and `execute(engine, args) -> CommandResult`.
-  - `CommandResult` returns `{ mutations_applied: usize, diagnostics: List<Diagnostic>, payload: JsonValue }`.
+  - Registered in a central table with: `name`, `usage`, `help`, `arg_spec`, `kind`, and dispatch through shared session handlers.
+  - `CommandResult` returns `{ mutations_applied: u64, diagnostics: List<Diagnostic>, payload: JsonValue, hints: UiHints }`.
+  - Diagnostic codes: `E_UNKNOWN_COMMAND`, `E_COMMAND_SYNTAX`, `E_USAGE`, `E_INVALID_ARG`, `E_INVALID_FORMAT`, `E_RANGE_TOO_LARGE`, `E_NO_FILE`, `E_NO_CLIPBOARD`, `E_UNSAVED_CHANGES`; model/codec/formula/engine/effect codes propagate unchanged (including `E_CIRCULAR_REF`, `E_FORMULA_SYNTAX`, `E_PASTE_BOUNDS`, `E_REVISION_CONFLICT`).
+  - Limit `MAX_RANGE_CELLS = 100000`: `format` and `paste` reject ranges or areas with more cells than this before engine work with `E_RANGE_TOO_LARGE`.
 
 ---
 
@@ -93,6 +95,9 @@ All modules share these pure, data-only types (no closures, no host effects):
 
 - **Streams:** Machine-readable JSON goes to `stdout`. Structured diagnostics/errors go to `stderr`.
 - **Exit Codes:** `0` = success, `1` = validation/formula/command error, `2` = CLI usage error, `3` = I/O or revision conflict error.
+  - `2` uses diagnostic code `E_CLI_USAGE` (missing/unknown subcommand, malformed flags/positionals/`--range`/address, empty path).
+  - `1` is used for all other diagnostics, including `E_COMMAND_REJECTED` (a command disallowed inside `mutate`), commands-layer codes, formula/codec errors and engine `E_CIRCULAR_REF`.
+  - `3` covers `E_REVISION_CONFLICT`, `E_FILE_NOT_FOUND`, `E_IO`, `E_UTF8` (and takes precedence when mixed). `hemo mutate` and `hemo format` write with a revision check; a stale revision fails with `E_REVISION_CONFLICT` and leaves the file untouched, while `hemo mutate --force` overwrites.
 - **JSON Envelope (stdout):**
   ```json
   {
@@ -113,3 +118,4 @@ All modules share these pure, data-only types (no closures, no host effects):
   }
   ```
 - **MVP Subcommands:** `hemo check <file>`, `hemo read <file> [--range A1:D20]`, `hemo inspect <file> <A1>`, `hemo explain <file> <A1>`, `hemo mutate <file> --cmd "..." [--force]`, `hemo format <file>`, `hemo import <csv> <file>`, `hemo export <file> <csv>`.
+- **Native launch:** the same executable also serves the graphical shell as `hemo ui [file]` (not a headless subcommand); all other invocations follow the JSON contract above.

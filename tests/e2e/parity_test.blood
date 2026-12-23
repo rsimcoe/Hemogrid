@@ -1208,18 +1208,20 @@ test "e2e audit: no legacy product naming, pointer handlers or host effects in p
         assert ci_contains(cat("an Exc", "el sheet"), legacy)
         assert !ci_contains("plain workbook text", legacy)
 
-        // Legacy product naming: zero occurrences (any case) in commands and CLI sources.
+        // Legacy product naming: zero occurrences (any case) across every
+        // source file under src/ and the package manifest.
         let legacy_files: Vec<str> = []
         let command_files = collect_blood("src/commands")?
         let cli_files = collect_blood("src/cli")?
         assert command_files.len() >= 1
         assert cli_files.len() >= 1
-        for f in command_files {
+        let all_src_files = collect_blood("src")?
+        assert all_src_files.len() == 22
+        for f in all_src_files {
             legacy_files.push(f.clone())
         }
-        for f in cli_files {
-            legacy_files.push(f.clone())
-        }
+        legacy_files.push("package.blood")
+        assert legacy_files.len() == 23
         for f in legacy_files {
             let src = read_source_file(f)?
             assert src.len() > 0

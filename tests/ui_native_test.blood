@@ -589,6 +589,466 @@ priv fn read_source(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoErr
     std.sys.Fs.read_text(path)?
 }
 
+// ---------------------------------------------------------------------------
+// Native app shell (P6A)
+// ---------------------------------------------------------------------------
+
+priv fn app_step(mut w: ui.Scene<AppMsg>, state: AppState, mut sh: ui.Window) {
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn key_input(key: ui.KeyIn) -> ui.Input {
+    ui.Input.Key { key: key, mods: ui.Mods {} }
+}
+
+priv fn text_inputs(text: str) -> Vec<ui.Input> {
+    let out: Vec<ui.Input> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i).to_u32()
+        let key: ui.KeyIn = if b == 32u32 { .Space } else { .Char { ch: b } }
+        out.push(key_input(key))
+        i += 1
+    }
+    out
+}
+
+priv fn app_open(state: AppState, mut sh: ui.Window) -> ui.Scene<AppMsg> {
+    let w = ui.Scene.open<AppMsg>(256u64, 480.0, 320.0)
+    app_step(mut w, state, mut sh)
+    w
+}
+
+priv fn decl_text(w: ui.Scene<AppMsg>) -> str {
+    std.text.from_utf8_lossy(w.slab.v.decl.bytes.view_of())
+}
+
+test "native app: grid draws from frame view, exposes semantic grid descriptor and layout sizes" {
+    provide { effects.MockFs } {
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(3u16, 3u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+
+        let grid_id = ui.key("root").child("grid")
+        match w.a11y.node(grid_id) {
+            .Some(node) => assert node.role == ui.engine.Role.Grid
+            .None => assert false
+        }
+        let spoken = w.a11y.speak(grid_id)
+        assert spoken.contains("role: grid")
+        assert spoken.contains("label: Hemogrid grid")
+        assert spoken.contains("mode: NORMAL")
+        assert spoken.contains("active_address: A1")
+        assert spoken.contains("active_value: Name")
+        assert spoken.contains("active_input: Name")
+        assert spoken.contains("active_position: row 1, column A")
+        assert spoken.contains("focus_targets: 1")
+
+        let text = decl_text(w)
+        assert text.contains("Name")
+        assert text.contains("10")
+        assert text.contains("#DIV/0!")
+        assert text.contains("Alpha")
+        assert text.contains("20")
+        assert text.contains("NORMAL A1")
+
+        // Column/row headers and cell texts are present; widths/heights feed layout.
+        assert text.contains("A")
+        assert text.contains("B")
+        assert text.contains("C")
+        assert text.contains("1")
+        assert text.contains("2")
+        assert text.contains("3")
+        // Workbook A width 24 -> 24*8 = 192pt, row 1 height 30pt; grid helper agrees.
+        assert col_width_pt(24u16) == 192.0
+        assert row_height_pt(30u16) == 30.0
+        let (vcols, vrows) = viewport_for_window(WINDOW_WIDTH, WINDOW_HEIGHT)
+        assert vcols >= 1u16 && vrows >= 1u16
+        assert viewport_for_window(1120.0, 720.0) == (vcols, vrows)
+    }
+}
+
+test "native app: host keys route to normal motions and field edits reach state buffers" {
+    provide { effects.MockFs } {
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(3u16, 3u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+
+        // Normal motion j -> A2.
+        let seq_j = [key_input(.Char { ch: 'j' })]
+        for ev in seq_j {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.active == ta("A2")
+        assert state.ui.mode == .Normal
+
+        // Move to empty A3 so Insert starts with an empty buffer.
+        let seq_j2 = [key_input(.Char { ch: 'j' })]
+        for ev in seq_j2 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.active == ta("A3")
+
+        // Enter Insert: field takes focus; typing edits the buffer, not shortcuts.
+        let seq_enter = [key_input(.Enter)]
+        for ev in seq_enter {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Insert
+        assert w.focused() == field_id(EDITOR_FIELD_KEY)
+        let seq_type1 = text_inputs("=1+1")
+        for ev in seq_type1 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.editor_buffer == "=1+1"
+        assert state.ui.editor_cursor == 4u64
+        // 'j' is a normal shortcut in Normal mode, but ordinary text in Insert mode.
+        let seq_type2 = text_inputs("j")
+        for ev in seq_type2 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.editor_buffer == "=1+1j"
+        assert state.ui.active == ta("A3")
+        // Backspace is handled by the Blood text control.
+        let seq_bs = [key_input(.Backspace)]
+        for ev in seq_bs {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.editor_buffer == "=1+1"
+        // Esc commits and returns to Normal, clearing field focus.
+        let seq_esc = [key_input(.Escape)]
+        for ev in seq_esc {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Normal
+        assert engine.cell_input(state.ui.session.engine, ta("A3")) == model.CellInput.Formula("=1+1")
+        assert engine.cell_display(state.ui.session.engine, ta("A3")) == "2"
+        assert w.focused() == ui.Id.none()
+
+        // Command bar: ':' opens/focuses the command field; typed text reaches
+        // command_buffer and Enter executes it through the shell.
+        let seq_colon = [key_input(.Char { ch: ':' })]
+        for ev in seq_colon {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Command
+        assert w.focused() == field_id(COMMAND_FIELD_KEY)
+        let seq_cmd = text_inputs("set C1 42")
+        for ev in seq_cmd {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.command_buffer == "set C1 42"
+        assert state.ui.command_cursor == 9u64
+        let seq_cmd_enter = [key_input(.Enter)]
+        for ev in seq_cmd_enter {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Normal
+        assert engine.cell_input(state.ui.session.engine, ta("C1")) == model.CellInput.Number(42.0)
+        assert engine.cell_display(state.ui.session.engine, ta("C1")) == "42"
+        assert w.focused() == ui.Id.none()
+
+        // Search bar: '/' opens/focuses; preview refreshes from field changes;
+        // Enter commits and jumps to the matching cell.
+        let seq_slash = [key_input(.Char { ch: '/' })]
+        for ev in seq_slash {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Search
+        assert w.focused() == field_id(SEARCH_FIELD_KEY)
+        let seq_search = text_inputs("42")
+        for ev in seq_search {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.search_buffer == "42"
+        assert state.ui.search_preview.len() >= 1u64
+        match frame_view(state.ui).search {
+            .Some(sb) => assert sb.preview_count >= 1u64
+            .None => assert false
+        }
+        let seq_search_enter = [key_input(.Enter)]
+        for ev in seq_search_enter {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Normal
+        assert state.ui.active == ta("C1")
+
+        // Help overlay: '?' opens/focuses; text filters entries; Esc closes.
+        let seq_q = [key_input(.Char { ch: '?' })]
+        for ev in seq_q {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.help_open
+        assert w.focused() == field_id(HELP_FIELD_KEY)
+        let all_entries = frame_view(state.ui).help
+        let seq_help = text_inputs("gg")
+        for ev in seq_help {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.help_filter == "gg"
+        match frame_view(state.ui).help {
+            .Some(h) => {
+                assert h.field.value == "gg"
+                assert h.entries.len() > 0u64
+                match all_entries {
+                    .Some(all) => assert h.entries.len() <= all.entries.len()
+                    .None => assert false
+                }
+            }
+            .None => assert false
+        }
+        assert decl_text(w).contains("Key reference")
+        let seq_help_esc = [key_input(.Escape)]
+        for ev in seq_help_esc {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert !state.ui.help_open
+        assert state.ui.mode == .Normal
+        assert w.focused() == ui.Id.none()
+    }
+}
+
+test "native app: visual selection highlights draw from snapshot selection" {
+    provide { effects.MockFs } {
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(3u16, 3u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+        let seq_v = text_inputs("vlj")
+        for ev in seq_v {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Visual
+        assert state.ui.selection_anchor == .Some(ta("A1"))
+        assert state.ui.active == ta("B2")
+        let snap = hemo_ui.state.render_snapshot(state.ui)
+        let frame = frame_from_snapshot(snap, state.ui)
+        assert frame.selection == .Some(model.Range.normalize(ta("A1"), ta("B2")))
+        // Visual mode ':' command bar carries the selection target.
+        let seq_vc = [key_input(.Char { ch: ':' })]
+        for ev in seq_vc {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        match frame_view(state.ui).command {
+            .Some(cmd) => {
+                assert cmd.target_text == .Some("A1:B2")
+                assert w.focused() == field_id(COMMAND_FIELD_KEY)
+            }
+            .None => assert false
+        }
+    }
+}
+
+test "native app: external-change polling surfaces keyboard prompt and e! clears it" {
+    provide { effects.MockFs } {
+        let path = "book.hemo"
+        let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
+        let changed = "hemo 1\nsheet \"Budget\"\n\nA1: number 20\n"
+        let st = seed_file_state(path, initial)
+        let state = AppState.from_ui(st)
+        state.ui.set_viewport_size(3u16, 3u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+
+        // Focus poll detects external write and surfaces a prompt with actions.
+        effects.MockFs.external_write(path, changed)
+        let cmds = ui.Cmds.new<AppMsg>()
+        on(mut state, AppMsg.WindowChanged { focused: true, cols: 3u16, rows: 3u16 }, mut cmds)
+        w.invalidate()
+        app_step(mut w, state, mut sh)
+        match state.ui.external_prompt {
+            .Some(p) => assert p.kind == .ExternalChange
+            .None => assert false
+        }
+        let text = decl_text(w)
+        assert text.contains("changed on disk")
+        assert text.contains(":e!")
+        assert text.contains(":w!")
+        match frame_view(state.ui).external_prompt {
+            .Some(pv) => {
+                assert pv.actions.len() == 2u64
+                assert pv.actions[0].command == "e!"
+                assert pv.actions[1].command == "w!"
+            }
+            .None => assert false
+        }
+
+        // Keyboard :e! reloads through the command bar and clears the prompt.
+        let seq_colon = [key_input(.Char { ch: ':' })]
+        for ev in seq_colon {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Command
+        let seq_reload = text_inputs("e!")
+        for ev in seq_reload {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.command_buffer == "e!"
+        let seq_reload_enter = [key_input(.Enter)]
+        for ev in seq_reload_enter {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.external_prompt.is_none()
+        assert engine.cell_display(state.ui.session.engine, ta("A1")) == "20"
+
+        // Tick poll detects a second external change too.
+        effects.MockFs.external_write(path, "hemo 1\nsheet \"Budget\"\n\nA1: number 33\n")
+        let cmds2 = ui.Cmds.new<AppMsg>()
+        on(mut state, AppMsg.Tick, mut cmds2)
+        w.invalidate()
+        app_step(mut w, state, mut sh)
+        assert state.ui.external_prompt.is_some()
+        assert decl_text(w).contains("external-prompt")
+    }
+}
+
+test "native app: quit message and quit key outcome emit Cmds.quit" {
+    provide { effects.MockFs } {
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(3u16, 3u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+
+        // Typing :q routes through host keys and sets quit_requested.
+        let seq_colon = [key_input(.Char { ch: ':' })]
+        for ev in seq_colon {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Command
+        assert w.focused() == field_id(COMMAND_FIELD_KEY)
+        let seq_q = text_inputs("q")
+        for ev in seq_q {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.command_buffer == "q"
+        let seq_q_enter = [key_input(.Enter)]
+        for ev in seq_q_enter {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.quit_requested
+
+        // AppMsg.Quit directly queues a quit effect.
+        let cmds = ui.Cmds.new<AppMsg>()
+        on(mut state, AppMsg.Quit, mut cmds)
+        match cmds.pop() {
+            .Some(effect) => match effect {
+                .Quit => {}
+                _ => assert false
+            }
+            .None => assert false
+        }
+    }
+}
+
+test "native app: open_initial loads workbook paths and reports missing files" {
+    provide { effects.MockFs } {
+        let path = "my budget.hemo"
+        let doc = "hemo 1\nsheet \"Budget\"\n\nA1: text \"Rent\"\nB1: number 1200\n"
+        effects.MockFs.seed(path, doc)
+
+        let loaded = AppState.open_initial(.Some(path.clone()))
+        assert loaded.ui.session.path == .Some(path)
+        assert engine.cell_display(loaded.ui.session.engine, ta("A1")) == "Rent"
+        assert engine.cell_display(loaded.ui.session.engine, ta("B1")) == "1200"
+
+        let missing = AppState.open_initial(.Some("does-not-exist.hemo"))
+        assert missing.ui.status_level == .Error
+        assert missing.ui.status_message.contains("E_FILE_NOT_FOUND")
+    }
+}
+
+test "native app: scene handles non-empty insert, command tab completion and capped help overlay" {
+    provide { effects.MockFs } {
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(3u16, 3u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+
+        // Move to non-empty B1 ("10"), enter Insert, append "5" -> "105", commit with Esc.
+        let seq_move = [key_input(.Char { ch: 'l' }), key_input(.Enter)]
+        for ev in seq_move {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.active == ta("B1")
+        assert state.ui.mode == .Insert
+        assert state.ui.editor_buffer == "10"
+        let seq_append = [key_input(.Char { ch: '5' }), key_input(.Escape)]
+        for ev in seq_append {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Normal
+        assert engine.cell_display(state.ui.session.engine, ta("B1")) == "105"
+
+        // Command mode Tab completion inside ui.Scene updates the focused field.
+        let seq_colon = [key_input(.Char { ch: ':' })]
+        for ev in seq_colon {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let seq_se = text_inputs("se")
+        for ev in seq_se {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let seq_tab = [key_input(.Tab)]
+        for ev in seq_tab {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.command_buffer == "set"
+        let seq_cancel = [key_input(.Escape)]
+        for ev in seq_cancel {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Normal
+
+        // Unfiltered Help overlay caps rendered rows and displays the overflow hint.
+        let seq_help = [key_input(.Char { ch: '?' })]
+        for ev in seq_help {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let text = decl_text(w)
+        assert text.contains("more (type to filter)")
+        // Filtering narrows below HELP_MAX_VISIBLE_ENTRIES and removes the overflow hint.
+        let seq_filter = text_inputs("gg")
+        for ev in seq_filter {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert !decl_text(w).contains("more (type to filter)")
+    }
+}
+
 test "native: source has no host-effect calls or non-keyboard input handlers" {
     provide { effects.MockFs, std.sys.Host } {
         let forbidden: Vec<str> = []
@@ -608,6 +1068,7 @@ test "native: source has no host-effect calls or non-keyboard input handlers" {
         paths.push("src/ui/native/view.blood")
         paths.push("src/ui/native/a11y.blood")
         paths.push("src/ui/native/shell.blood")
+        paths.push("src/ui/native/app.blood")
         for p in paths {
             let text = read_source(p)?
             for word in forbidden {

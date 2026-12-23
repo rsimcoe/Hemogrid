@@ -677,9 +677,10 @@ test "property: malformed .hemo corpus and seeded fuzz return structured diagnos
     }
 
     // Seeded fuzz: combine guaranteed-invalid fragments and uppercase/symbol
-    // garbage lines (no lowercase keywords, no # comments) with a valid prefix.
+    // garbage lines (no lowercase keywords, no # comments, no whitespace, so a
+    // generated line can never degenerate to a blank line) with a valid prefix.
     let rng: u64 = FUZZ_SEED
-    let alphabet: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 :\"\\()[]{}+-*/.,!$%&;<>?="
+    let alphabet: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:\"\\()[]{}+-*/.,!$%&;<>?="
     let alen = alphabet.len()
     let trial: u64 = 0
     while trial < FUZZ_TRIALS {

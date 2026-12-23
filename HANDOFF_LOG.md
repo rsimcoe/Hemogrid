@@ -537,3 +537,106 @@ Each agent MUST append an entry here before ending its session.
   - **Pre-existing / documented observations for review (not new drift):**
     - `package.blood` entry still builds the artifact named `cli` rather than `hemo` (already flagged by P0/P3B; manifest is outside P5B Allowed Files).
     - Documented P3B behavior asymmetry: `hemo mutate` refuses to write when an executed command reports recalc diagnostics (including `E_CIRCULAR_REF` from a committed `set`) and `hemo format` rejects workbooks with recalc diagnostics, while the UI state machine commits the same cell edit (surfacing a warning/error status) and `:w` saves canonical inputs. The parity tests seed circular workbooks for read/inspect/explain/check and use a `#DIV/0!` (no-recalc-diagnostic) workbook for UI `:w` vs CLI `format` canonical-byte comparison, consistent with the documented P3B rules.
+
+## [P6A] - Native UI Package Wiring, Window Shell & Event Loop (`src/ui/native/app.blood`)
+- **Date / Agent:** 2026-12-23 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P6A - `src/ui/native/`, `package.blood`, `package.lock`, `tests/ui_native_test.blood`
+- **Files Created / Modified:**
+  - `package.blood` (added `ui` dep with `allow_ffi: true` + `allow_callbacks: ["blood_ui_live_relayout_cb"]`; added `ui.app` dep with `allow_ffi: true`; `entry` changed from `cli.main` to `hemo_ui.native.main`; package name remains `hemogrid`)
+  - `package.lock` (new; 8 locked deps pinned to Blood v0.0.19 commit `2d107f1`: `abi`, `ui`, `ui.app`, `ui.authority`, `ui.doc`, `ui.handoff`, `ui.render_plan`, `ui.tokens`)
+  - `src/ui/native/app.blood` (new; thin native draw/event loop over `FrameView`/`ViewportSnapshot`: `AppMsg`, `AppState`, `draw`, `on`, `app_shell`, `app_window_draw`, `main`; grid/headers/cells/styles/active/selection/status/overlays/external-prompt rendering; field bindings via `ui.View.field`; a11y descriptor projected onto the single grid node; keyboard routing through `dispatch_host_key`; focus/tick external-change polling; quit via `Cmds.quit`; `ui.app.Runner` shell with 500ms `external-change-check` tick)
+  - `tests/ui_native_test.blood` (added 5 P6A tests -> 16 total in file: grid draw + a11y/layout, host-key + Insert/Command/Search/Help field routing, visual selection highlight/target, external-change polling prompt + keyboard `:e!` + tick poll, quit key/message -> `Cmds.quit`; extended source-hygiene scan to `src/ui/native/app.blood`)
+  - `HANDOFF_LOG.md`
+  - No files outside Allowed Files were modified; all changes remain uncommitted.
+- **Implementation notes:**
+  - `draw(state, v)` reads only `frame_view(state.ui)` and layout constants; grid tracks come from `frame.column_headers` widths and row heights; cell display/style/error/alignment/fill come from `FrameView.cells`; no calculation, number-format or reference-translation logic lives in `src/ui/native/`.
+  - Key bindings map `ui.KeyIn`/mods to `AppMsg.Key { key: HostKey, ctrl, shift, alt }`; `on` translates to `HostKeyEvent` and calls `dispatch_host_key`, so mode transitions, command execution, undo/redo, search/help and external-change handling stay in `hemo_ui.state` / `shell.blood`.
+  - Insert/Command/Search/Help text entry uses Blood `v.field` controls bound to the state-owned buffers; field change messages route back into `editor_buffer`/`command_buffer`/`search_buffer`/`help_filter` and recompute search preview / reset completion; Enter/Esc/Tab/Backspace are handled through key bindings or the Blood field control, and focus moves to the active field on mode changes.
+  - Accessibility: `v.describe(0u8, grid_a11y_value(frame.a11y))` puts the full `AccessibilityDescriptor.properties` string on the `root/grid` node (role `Grid`), with header/cell text nodes marked `v.decorative()` so there is one logical focus target.
+  - External change: `AppMsg.WindowChanged` calls `on_focus` when focused and updates viewport size; periodic `AppMsg.Tick` calls `on_tick`; save path polling remains in `shell.blood`; window close/quit and `state.ui.quit_requested` emit `ui.Cmds.quit()`.
+- **Build / commands (WSL Ubuntu, Blood 0.0.19):**
+  - `blood check` -> `ok: check`
+  - `blood test tests/ui_native_test.blood` -> `listed=0 picked=16 executed=16 passed=16 failed=0 skipped=0 refused=0`
+  - Package-wide `BLOOD_NO_VERDICT_CACHE=1 blood test` -> `ok listed=0 picked=215 executed=215 passed=215 failed=0 skipped=0 refused=0`
+  - `blood lint src tests` -> `ok: 0 lint findings`; full `blood lint` -> exit 0 (only advice findings inside fetched `ui.*`/`abi` dependency packages, no project findings)
+  - `BLOOD_CACHE_DIR=/tmp/hg_clean_cache blood build hemo_ui.native.main -o /tmp/hemogrid_native` -> `ok: built hemo_ui.native.main -> /tmp/hemogrid_native` (clean cache); plain `blood build` -> `ok: built hemo_ui.native.main -> native` (untracked `native` artifact removed afterward)
+  - WSL `/mnt/c` DrvFs note: package mount verification rejects DrvFs mode bits (`package mount ... differs from its locked tree`). Commands above were run after bind-mounting `.blood/pkgs` to `/tmp/hg_pkgs` (`sudo mount --bind /tmp/hg_pkgs .blood/pkgs`) with `blood pkg fetch/lock` already generated from a valid cache. This is an environment workaround, not a repo change.
+  - Native executable build command: `blood build hemo_ui.native.main -o hemo`; plain default build uses manifest `entry: "hemo_ui.native.main"`. CLI entry `cli.main` remains in source but see contract question below.
+- **Assumptions / Contract Questions:**
+  - **Entry / CLI build conflict (needs follow-up):** Blood 0.0.19 allows root-level `provide { ui.WindowHost }` only in the package's manifest `entry`. With `entry: "hemo_ui.native.main"`, `blood check`, `blood test`, and `blood build` all pass, but explicit `blood build cli.main -o ...` fails with `[solve] unsupported generics (hemogrid:cli.main) (in src/cli/main.blood:877:1)`. Conversely with `entry: "cli.main"`, `blood check` rejects the native root with `service_wiring: cannot provide ui.WindowHost: package does not declare capabilities .Ffi, .Unsafe`; no manifest `caps`/`ffi` setting can grant `.Unsafe`. A multi-entry manifest/workspace strategy (or explicit build flag) is needed to keep both default native and CLI builds; until then the default build artifact is the native entry.
+  - Accessibility mapping is limited by Blood 0.0.19's `View` API (role/label/single value per node); all descriptor properties are carried in the grid node's value string (`key: value; ...`), and a native screen reader bridge may later want first-class per-property nodes if Blood adds them.
+  - Field cursor positions after edits are derived by a small prefix/suffix diff (`edit_cursor_for`) because `View.field` emits whole strings; state remains the source of truth for buffers and cursor. Command field edits reset completion state so Tab completion restarts cleanly after manual edits.
+  - Tests do not open real windows: all app tests use `ui.Window.headless(.Dark)`/`ui.Scene` and `effects.MockFs`; `on` state mutations in tests call `w.invalidate()` before `step_with` because direct state changes outside Scene force a redraw only when the scene is marked dirty.
+  - `src/ui/native/app.blood` uses only `std.text` helpers and `effects.FileSystem` via shell dispatch; no host effects or pointer/mouse handlers were added outside `src/effects/`.
+
+## [P6B] - `hemo` Packaging, Contract Sync, Polish & Release Verification
+- **Date / Agent:** 2026-12-23 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P6B - packaging (`package.blood`), `src/cli/`, docs (`docs/CONTRACTS.md`, `README.md`), release tests (`tests/e2e/parity_test.blood`, `tests/property/codec_fuzz_test.blood`), `blood-lint.json`
+- **Files Created / Modified:**
+  - `package.blood` (`entry: "cli.main"` restored as the single manifest entry; kept P6A `ui`/`ui.app` deps; added `unloaded: ["src/ui/native/app.blood"]` with explanatory comment)
+  - `src/cli/main.blood` (`main` intercepts the `ui` launcher argument, `provide { ui.WindowHost } { return hemo_ui.native.run_native() }`; every other invocation runs `run_cli(args)`)
+  - `src/cli/native_app.blood` (new; compiled copy of P6A `src/ui/native/app.blood` in the same `hemo_ui.native` namespace, with `main` refactored to `pub fn run_native() -> u8 needs { ui.WindowHost, effects.FileSystem }`)
+  - `docs/CONTRACTS.md` (§2 strictness codes; §3 command registry/result fields, diagnostic codes, `MAX_RANGE_CELLS = 100000`; §4 exit-code mapping for `E_CLI_USAGE`, `E_COMMAND_REJECTED`, `E_REVISION_CONFLICT`/I/O and native launch note)
+  - `tests/e2e/parity_test.blood` (Scenario 8 legacy-name scan widened to all 23 `src/**/*.blood` files plus `package.blood`, 24 files total; existing commands/CLI/pure-module audits retained)
+  - `tests/property/codec_fuzz_test.blood` (removed the space from the fuzz alphabet so generated lines can never become blank; deterministic fuzz corpus still passes)
+  - `blood-lint.json` (kept `unwired_export`; added the 9 advice rule names emitted only by fetched `ui.*`/`abi` packages so plain `blood lint` reports `ok: 0 lint findings`)
+  - `README.md` (new; overview/identity, WSL Blood 0.0.19 build/test instructions + DrvFs bind-mount workaround, `.hemo 1` example, CLI subcommands/exit codes/JSON contract, modal keyboard reference, native launch and limitations)
+  - `HANDOFF_LOG.md`
+  - No files outside the P6B authorized list were modified; P6A changes to `package.lock`, `tests/ui_native_test.blood` and `src/ui/native/app.blood` were left untouched. All Phase 6 changes remain uncommitted.
+- **Entry / dual-build resolution (Blood 0.0.19):**
+  - Root cause of `[solve] unsupported generics (hemogrid:cli.main)`: only the manifest `entry` receives program-root privileges (default effect layers and root capabilities); a non-entry `main` with `needs { effects.* }` has no provider/root wiring and fails solve. Confirmed the same error for alternate entry names (`cli.run_cli`, `cli.emit_result`, `cli.execute_invocation`, `cli.apply_mutations`, `cli.parse_cli` reached lower only because pure) and for probe namespaces; pure no-needs functions build, effect-using non-entry functions do not.
+  - With `entry: "cli.main"`, `blood check` rejects the second root in `src/ui/native/app.blood`: `service_wiring: cannot provide ui.WindowHost: package does not declare capabilities .Ffi, .Unsafe` (`.Unsafe` is reserved and cannot be granted in `package.blood`). Tested `entries:` manifest field (rejected: `Package has no field 'entries'`) and nested packages/path deps (require `workspace.blood`, out of lane).
+  - Resolution: one manifest entry (`cli.main`) serves both surfaces. `cli.main` runs the headless CLI for all normal arguments and launches the native shell for `hemo ui`; the native shell body is compiled from `src/cli/native_app.blood` (same `hemo_ui.native` namespace) and P6A's untouched `src/ui/native/app.blood` is excluded via `unloaded` so it is not a second root. `blood check`, `blood lint`, `blood test`, plain `blood build` (`ok: built cli.main -> cli`) and `blood build cli.main -o hemo` all succeed; the resulting binary runs both CLI and native UI modes.
+  - **Review note:** P6A `src/ui/native/app.blood` remains on disk unchanged for review/tests source scan but is not compiled; `src/cli/native_app.blood` must be kept in sync with it (only `main` -> `run_native` differs). If a future Blood supports multiple roots/workspaces or editing `app.blood` is permitted, this copy can be collapsed back.
+- **Contract sync (`docs/CONTRACTS.md`):** documented stabilized codes `E_CLI_USAGE` (exit 2), `E_COMMAND_REJECTED` (exit 1), `E_REVISION_CONFLICT`/`E_FILE_NOT_FOUND`/`E_IO`/`E_UTF8` (exit 3), `MAX_RANGE_CELLS = 100000` for `format`/`paste`, commands-layer diagnostics, model/codec address/CSV codes, and updated stale `CommandResult`/registry descriptions (`kind`, `u64`, `hints: UiHints`). No further drift found in the audited CLI/commands/parser behavior; `format number:<decimals>` already matched implementation.
+- **Lint configuration decision:** `unwired_export` cannot be removed (28 remaining public test/API helpers have no production callers, e.g. `effects.exists`, `engine.inspect/explain`, key constructors, render helpers). Plain `blood lint` also reports 72 advice findings exclusively inside fetched `.blood/pkgs` packages; `blood-lint.json` supports only a global `allow` list (no path/package exclusion), so the 9 dependency-advice rule names were allowed globally. Project sources were already clean for all 9 rules before adding them; remove these allowances if upstream packages are fixed or Blood adds scoped lint excludes. `blood lint src tests` and plain `blood lint` both report `ok: 0 lint findings`.
+- **Verification (WSL Ubuntu, Blood 0.0.19, repo root, fresh cache):**
+  - Setup command used (bind mount required because DrvFs mode bits break `.blood/pkgs` verification; mount does not survive WSL restart): `sudo mount --bind /tmp/hg_pkgs .blood/pkgs; blood pkg fetch >/dev/null; rm -rf /tmp/hg_clean_cache_p6b; export BLOOD_CACHE_DIR=/tmp/hg_clean_cache_p6b`
+  - `blood check` -> `ok: check` (exit 0)
+  - `blood lint` -> `ok: 0 lint findings` (exit 0)
+  - `BLOOD_NO_VERDICT_CACHE=1 blood test` -> `ok listed=0 picked=215 executed=215 passed=215 failed=0 skipped=0 refused=0` (exit 0)
+  - `blood build` -> `ok: built cli.main -> cli` (exit 0)
+  - `blood build cli.main -o /tmp/hemo_p6b_release` -> `ok: built cli.main -> /tmp/hemo_p6b_release` (exit 0; runnable binary)
+  - Scoped re-runs: `blood test tests/e2e/parity_test.blood tests/property/codec_fuzz_test.blood` -> 11 passed, 0 failed, 0 skipped; `blood test tests/cli_test.blood tests/ui_native_test.blood` -> 38 passed, 0 failed, 0 skipped.
+- **Real-binary CLI smoke (`/tmp/hemo_p6b_release` in `/tmp/hemo_p6b_smoke`):**
+  - `check budget.hemo` -> exit 0; stdout `{"schema_version":1,"command":"check","ok":true,"data":{"file":"budget.hemo","valid":true,"sheet":"Budget","sheets":1,"cells":11,"formulas":2,"diagnostics":0}}`; stderr empty.
+  - `mutate budget.hemo --cmd "set A7 Notes" --cmd "set B7 true"` -> exit 0; stdout `ok:true`, `commands:2`, `mutations_applied:2`, `forced:false`, revision, results for A7 text Notes and B7 bool TRUE; stderr empty.
+  - `read budget.hemo --range A1:B7` -> exit 0; stdout `ok:true`, `range:"A1:B7"`, `count:13`, `diagnostics:0`; per-cell `addr/input/value/display/style/error` (B2 `$1200.00`, B4 `$1550.50`, B6 `$1860.60`, A1 bold style); stderr empty.
+  - `inspect budget.hemo B6` -> exit 0; stdout `display:"$1860.60"`, `input` formula `=B4*(1+B5)`, `precedents:["B4","B5"]`, style currency; stderr empty.
+  - `explain budget.hemo B6` -> exit 0; stdout `error_origin:null`, steps B6(depth0) -> B4(depth1) -> B2/B3(depth2) and B5(depth1), `truncated:false`; stderr empty.
+  - `format messy.hemo` -> exit 0; stdout `bytes:67` + revision; canonical file rewritten as `hemo 1\nsheet "Messy"\n\nA1: number 1\nB2: number 5\nformat B2 currency\n`; stderr empty.
+  - `import data.csv imported.hemo` -> exit 0; stdout `cells:9`, `bytes:158` + revision; stderr empty.
+  - `mutate imported.hemo --cmd "set D1 Total" --cmd "set D2 =B2*C2" --cmd "format D2 currency"` -> exit 0; stdin results D1 Total, D2 formula value 3 display `3`, format formatted 1; stderr empty.
+  - `export imported.hemo out.csv` -> exit 0; stdout `cells:11`, `bytes:52` + revision; CSV bytes `name,qty,price,Total\r\napple,2,1.5,$3.00\r\npear,3,2,\r\n`; stderr empty.
+  - `check missing.hemo` -> exit 3; stdout error `E_FILE_NOT_FOUND`, stderr diagnostics envelope with code `E_FILE_NOT_FOUND`, file `missing.hemo`.
+  - `check .` -> exit 3; stdout/stderr diagnostic `E_IO` (Is a directory), exit-3 mapping.
+  - Revision-conflict real-binary check (4,000-cell formula workbook + background `touch big.hemo` loop during `format`): exit 3; stdout `{"schema_version":1,"command":"format","ok":false,"data":{"error":"E_REVISION_CONFLICT",...}}`, stderr diagnostics `E_REVISION_CONFLICT` with file `big.hemo`; also covered deterministically in `tests/e2e/parity_test.blood` and `tests/cli_test.blood` stale-session seam.
+  - `bogus` -> exit 2; stdout/stderr diagnostics `E_CLI_USAGE` (`Unknown subcommand: bogus`).
+  - `mutate budget.hemo --cmd "w"` -> exit 1; stdout/stderr diagnostics `E_COMMAND_REJECTED`; file unchanged (`grep -c A8` = 0).
+  - No-argument binary invocation -> exit 2 with `E_CLI_USAGE` stdout + stderr envelopes (CLI contract preserved; `hemo ui` is the explicit native launch).
+- **Assumptions / Contract Questions:**
+  - `hemo ui` is a launcher argument handled in `cli.main` (documented in README and CONTRACTS §4) and is intentionally not one of the headless JSON subcommands; no-argument invocation remains a CLI usage error.
+  - Native UI mode builds into the same executable; the actual window was not opened in this headless WSL smoke (P6A already verified `ui.Window.headless` scenes and native build); launching `hemo ui` needs a display/WSLg.
+  - Windows-native Blood 0.0.19 is not installed on this machine, so Windows-native build/launch commands (`blood build cli.main -o hemo.exe`, `.\hemo.exe ui`) are documented but unverified here; all verification above was inside WSL Ubuntu.
+  - `blood-lint.json` global rule allowances and the `unloaded`/compiled-copy arrangement are the only pragmatic options found under Blood 0.0.19 without touching out-of-lane files; flagged for final review.
+
+
+## [P6-Review] - Pre-User-Testing Fixes (`src/ui/native/`, `src/cli/`, `package.blood`, tests & docs)
+- **Date / Agent:** 2026-12-23 / Review Agent
+- **Task ID & Module:** P6-Review - `src/ui/native/app.blood`, `src/cli/main.blood`, `package.blood`, `docs/CONTRACTS.md`, `README.md`, `tests/ui_native_test.blood`, `tests/e2e/parity_test.blood`
+- **Files Created / Modified:**
+  - `src/ui/native/app.blood` (refactored `main` -> `run_native(initial_path: Option<str>)`, added `AppState.open_initial` to load an optional startup workbook via quoted `:e "<path>"`, capped rendered `?` help overlay entries to `HELP_MAX_VISIBLE_ENTRIES = 12` with a `... +N more (type to filter)` footer)
+  - `src/cli/native_app.blood` (**deleted** — collapsed duplicate back into `src/ui/native/app.blood`)
+  - `package.blood` (removed `unloaded: ["src/ui/native/app.blood"]` workaround)
+  - `src/cli/main.blood` (updated `main` to launch `hemo_ui.native.run_native` for both `hemo ui` and `hemo ui <file>`)
+  - `docs/CONTRACTS.md`, `README.md` (updated native launch docs to `hemo ui [file]` and removed obsolete `native_app.blood` / `unloaded` notes)
+  - `tests/e2e/parity_test.blood` (updated source file count assertion `23`/`24` -> `22`/`23` after removing the duplicate)
+  - `tests/ui_native_test.blood` (added 2 tests -> 18 total in file: `AppState.open_initial` with spaced path & missing file; `ui.Scene` non-empty Insert edit, Command `Tab` completion, and capped Help overlay rendering)
+  - `HANDOFF_LOG.md`
+- **Tests Run (WSL Ubuntu, Blood 0.0.19, repo root):**
+  - `blood check` -> `ok: check` (exit 0)
+  - `blood lint` -> `ok: 0 lint findings` (exit 0)
+  - `BLOOD_NO_VERDICT_CACHE=1 blood test` -> `ok listed=0 picked=217 executed=217 passed=217 failed=0 skipped=0 refused=0` (exit 0)
+  - `blood build cli.main -o /tmp/hemo_review` -> `ok: built cli.main -> /tmp/hemo_review` (exit 0)
+- **Assumptions or Contract Questions:**
+  - All Phase 6 changes remain uncommitted for the user to commit or test directly. Live window rendering (`./hemo ui [file]`) is ready for manual user testing under WSLg (`DISPLAY=:0`).

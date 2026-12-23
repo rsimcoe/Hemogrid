@@ -1,3 +1,14 @@
 {
-  "allow": ["unwired_export"]
+  "allow": [
+    "unwired_export",
+    "bool_param_flag",
+    "indexed_for_mut",
+    "large_copy_struct",
+    "manual_for_else",
+    "needless_clone",
+    "silent_try_discard",
+    "swappable_str_params",
+    "ui_hoisted_style",
+    "unmarked_copy"
+  ]
 }

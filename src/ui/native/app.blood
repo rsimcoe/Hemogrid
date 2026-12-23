@@ -1,0 +1,964 @@
+namespace hemo_ui.native
+
+// Native Blood UI window shell for Hemogrid (Task P6A).
+//
+// This file is the thin draw/event loop over the windowless state machine:
+// - Draw reads only `frame_view(state.ui)` (a `FrameView` built from
+//   `hemo_ui.state.ViewportSnapshot`) plus layout constants.
+// - Keys are routed into `dispatch_host_key` -> `hemo_ui.state.handle_key`.
+// - Ordinary text in Insert/Command/Search/Help modes is edited by Blood's
+//   own `ui.View.field` control (engine-held `ui.TextField`), and field
+//   changes are routed back into the state buffers.
+// - There are no calculation, formatting or reference-translation routines here.
+
+pub const WINDOW_TITLE: str = "Hemogrid"
+pub const WINDOW_WIDTH: f32 = 1120.0
+pub const WINDOW_HEIGHT: f32 = 720.0
+
+pub const COL_UNIT_PT: f32 = 8.0
+pub const MIN_COL_PT: f32 = 24.0
+pub const ROW_UNIT_PT: f32 = 1.0
+pub const MIN_ROW_PT: f32 = 18.0
+pub const ROW_HEADER_WIDTH_PT: f32 = 44.0
+pub const COL_HEADER_HEIGHT_PT: f32 = 24.0
+pub const STATUS_HEIGHT_PT: f32 = 24.0
+pub const FIELD_HEIGHT_PT: f32 = 32.0
+pub const BODY_PT: f32 = 13.0
+pub const HEADER_PT: f32 = 12.0
+pub const HELP_ENTRY_PT: f32 = 12.0
+pub const HELP_MAX_VISIBLE_ENTRIES: u64 = 12u64
+pub const EXTERNAL_CHECK_MS: i64 = 500i64
+
+// Presentation palette (standalone dark tokens; no business state).
+priv fn color_bg() -> ui.Color { ui.Color.from_rgb(0x111113u32, 1.0) }
+priv fn color_surface() -> ui.Color { ui.Color.from_rgb(0x18181bu32, 1.0) }
+priv fn color_header() -> ui.Color { ui.Color.from_rgb(0x202024u32, 1.0) }
+priv fn color_border() -> ui.Color { ui.Color.from_rgb(0x2e2e33u32, 1.0) }
+priv fn color_text() -> ui.Color { ui.Color.from_rgb(0xf4f4f5u32, 1.0) }
+priv fn color_muted() -> ui.Color { ui.Color.from_rgb(0xa1a1aau32, 1.0) }
+priv fn color_accent() -> ui.Color { ui.Color.from_rgb(0xdc2626u32, 1.0) }
+priv fn color_selection_bg() -> ui.Color { ui.Color.from_rgb(0x2a1c2eu32, 1.0) }
+priv fn color_selection_edge() -> ui.Color { ui.Color.from_rgb(0x8b5cf6u32, 1.0) }
+priv fn color_warning() -> ui.Color { ui.Color.from_rgb(0xf59e0bu32, 1.0) }
+priv fn color_error() -> ui.Color { ui.Color.from_rgb(0xf87171u32, 1.0) }
+priv fn color_prompt_bg() -> ui.Color { ui.Color.from_rgb(0x3b2513u32, 1.0) }
+
+// ---------------------------------------------------------------------------
+// Public app message type and state
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum HostKey {
+    Char(u32)
+    Space
+    Enter
+    Escape
+    Tab
+    Backspace
+    Delete
+    Left
+    Right
+    Up
+    Down
+    Home
+    End
+    PageUp
+    PageDown
+}
+
+pub enum AppMsg {
+    Key {
+        pub key: HostKey
+        pub ctrl: bool
+        pub shift: bool
+        pub alt: bool
+    }
+    EditorChanged { pub value: str }
+    CommandChanged { pub value: str }
+    SearchChanged { pub value: str }
+    HelpChanged { pub value: str }
+    Tick
+    WindowChanged {
+        pub focused: bool
+        pub cols: u16
+        pub rows: u16
+    }
+    Quit
+}
+
+pub struct AppState {
+    pub ui: hemo_ui.state.UiState
+}
+
+// ---------------------------------------------------------------------------
+// Window metrics and viewport sizing
+// ---------------------------------------------------------------------------
+
+pub fn col_width_pt(units: u16) -> f32 {
+    let v = units.to_f32() * COL_UNIT_PT
+    if v < MIN_COL_PT { MIN_COL_PT } else { v }
+}
+
+pub fn row_height_pt(units: u16) -> f32 {
+    let v = units.to_f32() * ROW_UNIT_PT
+    if v < MIN_ROW_PT { MIN_ROW_PT } else { v }
+}
+
+fn clamp_u32(v: u32, lo: u32, hi: u32) -> u32 {
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
+/// Visible data-grid size for a window of `w` x `h` logical points.
+pub fn viewport_for_window(w: f32, h: f32) -> (u16, u16) {
+    let usable_w = if w > ROW_HEADER_WIDTH_PT { w - ROW_HEADER_WIDTH_PT } else { 0.0 }
+    let cell_w = col_width_pt(DEFAULT_COL_WIDTH)
+    let cols_raw = if usable_w > 0.0 && cell_w > 0.0 { (usable_w / cell_w).to_u32() } else { 1u32 }
+    let cols = clamp_u32(cols_raw, 1u32, 16384u32)
+
+    let chrome_h = COL_HEADER_HEIGHT_PT + STATUS_HEIGHT_PT
+    let usable_h = if h > chrome_h { h - chrome_h } else { 0.0 }
+    let row_h = row_height_pt(DEFAULT_ROW_HEIGHT)
+    let rows_raw = if usable_h > 0.0 && row_h > 0.0 { (usable_h / row_h).to_u32() } else { 1u32 }
+    let rows = clamp_u32(rows_raw, 1u32, 65535u32)
+
+    (cols.to_u16(), rows.to_u16())
+}
+
+pub fn AppState.new() -> AppState {
+    let ui = hemo_ui.state.UiState.empty()
+    let (cols, rows) = viewport_for_window(WINDOW_WIDTH, WINDOW_HEIGHT)
+    ui.set_viewport_size(cols, rows)
+    AppState { ui: ui }
+}
+
+priv fn quote_command_arg(raw: str) -> str {
+    let out: str = "\""
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == '\\' {
+            std.text.push(mut out, "\\\\")
+        } else if b == '"' {
+            std.text.push(mut out, "\\\"")
+        } else {
+            std.text.push(mut out, raw[i..i + 1])
+        }
+        i += 1
+    }
+    std.text.push(mut out, "\"")
+    out
+}
+
+/// Create the initial native app state, optionally loading a workbook path via
+/// the shared `:e <path>` command so load errors surface in the status line.
+pub fn AppState.open_initial(initial_path: Option<str>) -> AppState needs { effects.FileSystem } {
+    let state = AppState.new()
+    match initial_path {
+        .Some(path) => {
+            if path.len() > 0 {
+                let line: str = "e "
+                std.text.push(mut line, quote_command_arg(path))
+                let _ = execute_command_line(mut state.ui, line)
+            }
+        }
+        .None => {}
+    }
+    state
+}
+
+/// Wrap an existing state without changing its viewport.
+pub fn AppState.from_ui(move ui: hemo_ui.state.UiState) -> AppState {
+    AppState { ui: move ui }
+}
+
+/// Focus identity of a text field rendered directly under the root column.
+pub fn field_id(key: str) -> ui.Id {
+    ui.key("root").child(key)
+}
+
+fn active_field_key(state: hemo_ui.state.UiState) -> Option<str> {
+    if state.help_open {
+        return .Some(HELP_FIELD_KEY.clone())
+    }
+    match state.mode {
+        .Insert => .Some(EDITOR_FIELD_KEY.clone())
+        .Command => .Some(COMMAND_FIELD_KEY.clone())
+        .Search => .Some(SEARCH_FIELD_KEY.clone())
+        _ => .None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Key binding helpers
+// ---------------------------------------------------------------------------
+
+fn mods_none() -> ui.Mods { ui.engine.mac_mods(0u32) }
+fn mods_shift() -> ui.Mods { ui.engine.mac_mods(2u32) }
+fn mods_primary() -> ui.Mods { ui.engine.mac_mods(1u32) }
+
+fn key_in(key: HostKey) -> ui.KeyIn {
+    match key {
+        .Char(ch) => ui.KeyIn.Char { ch: ch }
+        .Space => ui.KeyIn.Space
+        .Enter => ui.KeyIn.Enter
+        .Escape => ui.KeyIn.Escape
+        .Tab => ui.KeyIn.Tab
+        .Backspace => ui.KeyIn.Backspace
+        .Delete => ui.KeyIn.Delete
+        .Left => ui.KeyIn.Left
+        .Right => ui.KeyIn.Right
+        .Up => ui.KeyIn.Up
+        .Down => ui.KeyIn.Down
+        .Home => ui.KeyIn.Home
+        .End => ui.KeyIn.End
+        .PageUp => ui.KeyIn.PageUp
+        .PageDown => ui.KeyIn.PageDown
+    }
+}
+
+fn key_code(key: HostKey) -> hemo_ui.state.KeyCode {
+    match key {
+        .Char(ch) => .Char(std.text.from_scalar(ch))
+        .Space => .Char(" ")
+        .Enter => .Enter
+        .Escape => .Esc
+        .Tab => .Tab
+        .Backspace => .Backspace
+        .Delete => .Delete
+        .Left => .Left
+        .Right => .Right
+        .Up => .Up
+        .Down => .Down
+        .Home => .Home
+        .End => .End
+        .PageUp => .PageUp
+        .PageDown => .PageDown
+    }
+}
+
+priv fn bind_key(mut v: ui.View<AppMsg>, key: HostKey, mods: ui.Mods, ctrl: bool, shift: bool, alt: bool) {
+    v.key(key_in(key), mods, AppMsg.Key {
+        key: key
+        ctrl: ctrl
+        shift: shift
+        alt: alt
+    })
+}
+
+priv fn bind_char(mut v: ui.View<AppMsg>, ch: u32, mods: ui.Mods, ctrl: bool, shift: bool, alt: bool) {
+    bind_key(mut v, HostKey.Char(ch), mods, ctrl, shift, alt)
+}
+
+fn bind_navigation_and_normal(mut v: ui.View<AppMsg>) {
+    let none = mods_none()
+    let shift_mods = mods_shift()
+    let primary = mods_primary()
+
+    let chars: [u32; 15] = ['h', 'j', 'k', 'l', 'i', 'v', 'd', 'y', 'p', 'u', 'g', 'n', ':', '/', '?']
+    for ch in chars {
+        bind_char(mut v, ch, none, false, false, false)
+        bind_char(mut v, ch, shift_mods, false, true, false)
+    }
+    let caps: [u32; 2] = ['G', 'N']
+    for ch in caps {
+        bind_char(mut v, ch, none, false, false, false)
+        bind_char(mut v, ch, shift_mods, false, true, false)
+    }
+
+    bind_key(mut v, .Left, none, false, false, false)
+    bind_key(mut v, .Right, none, false, false, false)
+    bind_key(mut v, .Up, none, false, false, false)
+    bind_key(mut v, .Down, none, false, false, false)
+    bind_key(mut v, .Home, none, false, false, false)
+    bind_key(mut v, .End, none, false, false, false)
+    bind_key(mut v, .PageUp, none, false, false, false)
+    bind_key(mut v, .PageDown, none, false, false, false)
+    bind_key(mut v, .Enter, none, false, false, false)
+    bind_key(mut v, .Escape, none, false, false, false)
+    bind_char(mut v, 'r', primary, true, false, false)
+    bind_char(mut v, 'c', primary, true, false, false)
+}
+
+fn bind_insert_keys(mut v: ui.View<AppMsg>) {
+    let none = mods_none()
+    let shift_mods = mods_shift()
+    let primary = mods_primary()
+    bind_key(mut v, .Enter, none, false, false, false)
+    bind_key(mut v, .Enter, shift_mods, false, true, false)
+    bind_key(mut v, .Tab, none, false, false, false)
+    bind_key(mut v, .Tab, shift_mods, false, true, false)
+    bind_key(mut v, .Escape, none, false, false, false)
+    bind_char(mut v, 'c', primary, true, false, false)
+}
+
+fn bind_command_keys(mut v: ui.View<AppMsg>) {
+    let none = mods_none()
+    let primary = mods_primary()
+    bind_key(mut v, .Enter, none, false, false, false)
+    bind_key(mut v, .Escape, none, false, false, false)
+    bind_key(mut v, .Tab, none, false, false, false)
+    bind_char(mut v, 'c', primary, true, false, false)
+}
+
+fn bind_search_keys(mut v: ui.View<AppMsg>) {
+    let none = mods_none()
+    let primary = mods_primary()
+    bind_key(mut v, .Enter, none, false, false, false)
+    bind_key(mut v, .Escape, none, false, false, false)
+    bind_char(mut v, 'c', primary, true, false, false)
+}
+
+fn bind_help_keys(mut v: ui.View<AppMsg>) {
+    let none = mods_none()
+    let primary = mods_primary()
+    bind_key(mut v, .Escape, none, false, false, false)
+    bind_char(mut v, 'c', primary, true, false, false)
+}
+
+fn draw_shortcuts(frame: FrameView, mut v: ui.View<AppMsg>) {
+    if frame.help.is_some() {
+        bind_help_keys(mut v)
+        return
+    }
+    match frame.mode {
+        .Normal | .Visual => bind_navigation_and_normal(mut v)
+        .Insert => bind_insert_keys(mut v)
+        .Command => bind_command_keys(mut v)
+        .Search => bind_search_keys(mut v)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Styles and presentation helpers
+// ---------------------------------------------------------------------------
+
+fn hex_val(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' {
+        .Some((b - '0').to_u32())
+    } else if b >= 'a' && b <= 'f' {
+        .Some((b - 'a' + 10u8).to_u32())
+    } else if b >= 'A' && b <= 'F' {
+        .Some((b - 'A' + 10u8).to_u32())
+    } else {
+        .None
+    }
+}
+
+fn parse_fill(fill: Option<str>) -> Option<ui.Color> {
+    match fill {
+        .Some(s) => {
+            if s.len() != 7 || s.byte(0) != '#' {
+                return .None
+            }
+            let r = hex_val(s.byte(1))
+            let g = hex_val(s.byte(2))
+            let b = hex_val(s.byte(3))
+            let r2 = hex_val(s.byte(4))
+            let g2 = hex_val(s.byte(5))
+            let b2 = hex_val(s.byte(6))
+            match (r, g, b, r2, g2, b2) {
+                (.Some(rv), .Some(gv), .Some(bv), .Some(r2v), .Some(g2v), .Some(b2v)) => {
+                    let r8 = (rv * 16u32 + r2v) & 255u32
+                    let g8 = (gv * 16u32 + g2v) & 255u32
+                    let b8 = (bv * 16u32 + b2v) & 255u32
+                    .Some(ui.Color.from_rgb((r8 << 16u32) | (g8 << 8u32) | b8, 1.0))
+                }
+                _ => .None
+            }
+        }
+        .None => .None
+    }
+}
+
+fn text_align_for(align: model.Alignment) -> ui.TextAlign {
+    match align {
+        .Center => .Center
+        .Right => .Right
+        .Left => .Left
+        .Auto => .Left
+    }
+}
+
+fn root_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(color_bg())
+        pad: ui.Insets.zero()
+    })
+}
+
+fn grid_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(color_bg())
+        pad: ui.Insets.zero()
+    })
+}
+
+fn header_style_id(mut v: ui.View<AppMsg>, is_row: bool) -> ui.StyleId {
+    let align: ui.TextAlign = if is_row { .Right } else { .Center }
+    let font = ui.Font.aligned(HEADER_PT, ui.FACE_SEMIBOLD, align)
+    v.style(ui.Style {
+        font: font
+        color: .Some(color_muted())
+        bg: .Some(color_header())
+        border_w: 0.5
+        border: .Some(color_border())
+        pad: ui.Insets.xy(4.0, 2.0)
+        text_trim: .Cap
+    })
+}
+
+priv fn cell_style_id(
+    mut v: ui.View<AppMsg>,
+    bold: bool,
+    align: model.Alignment,
+    fill: Option<str>,
+    is_error: bool,
+    active: bool,
+    selected: bool
+) -> ui.StyleId {
+    let face: u8 = if bold { ui.FACE_BOLD } else { ui.FACE_REGULAR }
+    let talign = text_align_for(align)
+    let font = ui.Font.aligned(BODY_PT, face, talign)
+    let fg = if is_error { color_error() } else { color_text() }
+    let fill_bg = parse_fill(fill)
+    let bg: Option<ui.Color> = if active {
+        match fill_bg {
+            .Some(c) => .Some(c)
+            .None => .Some(color_accent().with_alpha(0.22))
+        }
+    } else if selected {
+        match fill_bg {
+            .Some(c) => .Some(c)
+            .None => .Some(color_selection_bg())
+        }
+    } else {
+        fill_bg
+    }
+    let border_w: f32 = if active {
+        2.0
+    } else if selected {
+        1.5
+    } else {
+        0.5
+    }
+    let border_col: ui.Color = if active {
+        color_accent()
+    } else if selected {
+        color_selection_edge()
+    } else {
+        color_border()
+    }
+    v.style(ui.Style {
+        font: font
+        color: .Some(fg)
+        bg: bg
+        border_w: border_w
+        border: .Some(border_col)
+        pad: ui.Insets.xy(4.0, 2.0)
+        text_align: .Some(talign)
+        text_trim: .Cap
+    })
+}
+
+fn panel_style_id(mut v: ui.View<AppMsg>, bg: ui.Color, border: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(bg)
+        border_w: 1.0
+        border: .Some(border)
+        pad: ui.Insets.xy(8.0, 4.0)
+    })
+}
+
+fn text_style_id(mut v: ui.View<AppMsg>, size_pt: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.aligned(size_pt, face, .Left)
+        color: .Some(color)
+        pad: ui.Insets.xy(8.0, 2.0)
+        text_trim: .Cap
+    })
+}
+
+fn status_style_id(mut v: ui.View<AppMsg>, level: hemo_ui.state.StatusLevel) -> ui.StyleId {
+    let fg = match level {
+        .Error => color_error()
+        .Warning => color_warning()
+        .Info => color_text()
+    }
+    v.style(ui.Style {
+        font: ui.Font.aligned(HEADER_PT, ui.FACE_MEDIUM, .Left)
+        color: .Some(fg)
+        bg: .Some(color_surface())
+        border_w: 1.0
+        border: .Some(color_border())
+        pad: ui.Insets.xy(8.0, 4.0)
+        text_trim: .Cap
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Accessibility projection for the grid container
+// ---------------------------------------------------------------------------
+
+/// One semantic value string for the single logical grid focus target. Blood
+/// 0.0.19 exposes role, label and a single value per node; the value carries
+/// every `AccessibilityDescriptor` property as `key: value; ...`.
+pub fn grid_a11y_value(desc: AccessibilityDescriptor) -> str {
+    let s: str = ""
+    let i: u64 = 0
+    while i < desc.properties.len() {
+        if i > 0 {
+            std.text.push(mut s, "; ")
+        }
+        let p = desc.properties[i]
+        std.text.push(mut s, p.key)
+        std.text.push(mut s, ": ")
+        std.text.push(mut s, p.value)
+        i += 1
+    }
+    s
+}
+
+// ---------------------------------------------------------------------------
+// Draw
+// ---------------------------------------------------------------------------
+
+fn index_key(prefix: str, ix: u64) -> str {
+    let s: str = ""
+    std.text.push(mut s, prefix)
+    std.text.push_u64(mut s, ix)
+    s
+}
+
+fn draw_grid_cells(frame: FrameView, mut v: ui.View<AppMsg>, grid_st: ui.StyleId) {
+    let cols: Vec<ui.GridTrack> = []
+    cols.push(ui.GridTrack.Fixed { pt: ROW_HEADER_WIDTH_PT })
+    for ch in frame.column_headers {
+        cols.push(ui.GridTrack.Fixed { pt: col_width_pt(ch.width) })
+    }
+    let hstyle_col = header_style_id(mut v, false)
+    let hstyle_row = header_style_id(mut v, true)
+    v.grid("grid", ui.Box { w: .Fill, h: .Fill, style: grid_st, gap: 0.0 }, cols.view_of(), |mut v| {
+    v.describe(0u8, grid_a11y_value(frame.a11y))
+
+    // Column header row: corner + column labels.
+    v.text_box("hdr-corner", "", .Fill, .Fixed { pt: COL_HEADER_HEIGHT_PT }, hstyle_col)
+    v.decorative()
+    let cix: u64 = 0
+    while cix < frame.column_headers.len() {
+        let ch = frame.column_headers[cix]
+        v.text_box(index_key("hdr-col-", cix), ch.label, .Fill, .Fixed { pt: COL_HEADER_HEIGHT_PT }, hstyle_col)
+        v.decorative()
+        cix += 1
+    }
+
+    // Visible data rows, matched against the row-major visible cell list.
+    let cell_ix: u64 = 0
+    let rix: u64 = 0
+    while rix < frame.row_headers.len() {
+        let rh = frame.row_headers[rix]
+        let row_h = row_height_pt(rh.height)
+        v.text_box(index_key("hdr-row-", rix), rh.label, .Fill, .Fixed { pt: row_h }, hstyle_row)
+        v.decorative()
+
+        let cj: u64 = 0
+        while cj < frame.column_headers.len() {
+            let ch = frame.column_headers[cj]
+            let row_number = rh.row.to_u64()
+            let col_number = ch.col.to_u64()
+            while cell_ix < frame.cells.len() {
+                let cc = frame.cells[cell_ix]
+                let cr = cc.addr.row.to_u64()
+                let ccol = cc.addr.col.to_u64()
+                if cr < row_number || (cr == row_number && ccol < col_number) {
+                    cell_ix += 1
+                } else {
+                    break
+                }
+            }
+            let found: Option<u64> = .None
+            if cell_ix < frame.cells.len() {
+                let cc = frame.cells[cell_ix]
+                if cc.addr.row.to_u64() == row_number && cc.addr.col.to_u64() == col_number {
+                    found = .Some(cell_ix)
+                    cell_ix += 1
+                }
+            }
+            let addr = model.CellAddr { col: ch.col, row: rh.row }
+            let is_active = row_number == frame.active.row.to_u64() && col_number == frame.active.col.to_u64()
+            let is_selected = match frame.selection {
+                .Some(rng) => model.Range.contains(rng, addr)
+                .None => false
+            }
+            let display = ""
+            let bold = false
+            let align: model.Alignment = .Auto
+            let fill: Option<str> = .None
+            let is_error = false
+            let is_number = false
+            match found {
+                .Some(i) => {
+                    let cv = frame.cells[i]
+                    display = cv.display.clone()
+                    bold = cv.style.bold
+                    align = cv.style.align
+                    fill = cv.style.fill.clone()
+                    is_error = cv.error is .Some(_)
+                    is_number = cv.input is .Number(_)
+                }
+                .None => {}
+            }
+            if align == .Auto && is_number {
+                align = .Right
+            }
+            let style_id = cell_style_id(mut v, bold, align, fill, is_error, is_active, is_selected)
+            let key = index_key("cell-", rix * 256u64 + cj)
+            v.text_box(key, display, .Fill, .Fixed { pt: row_h }, style_id)
+            v.decorative()
+            cj += 1
+        }
+        rix += 1
+    }
+    })
+}
+
+fn field_spec() -> ui.FieldSpec {
+    ui.FieldSpec { h: .Fixed { pt: FIELD_HEIGHT_PT } }
+}
+
+fn draw_editor_overlay(frame: FrameView, mut v: ui.View<AppMsg>) {
+    match frame.editor {
+        .Some(ed) => {
+            let title: str = "Editing "
+            let t = title
+            std.text.push(mut t, ed.addr)
+            let title_st = text_style_id(mut v, HEADER_PT, ui.FACE_MEDIUM, color_muted())
+            v.text_box("editor-title", t, .Fill, .Fixed { pt: 20.0 }, title_st)
+            v.field(
+                ed.field.key.clone(),
+                ed.field.label.clone(),
+                ed.field.value.clone(),
+                field_spec(),
+                |move next| AppMsg.EditorChanged { value: move next },
+            )
+        }
+        .None => {}
+    }
+}
+
+fn draw_command_bar(frame: FrameView, mut v: ui.View<AppMsg>) {
+    match frame.command {
+        .Some(cmd) => {
+            let label_st = text_style_id(mut v, HEADER_PT, ui.FACE_MEDIUM, color_muted())
+            let target_line: str = match cmd.target_text {
+                .Some(t) => {
+                    let s: str = "Selection target: "
+                    std.text.push(mut s, t)
+                    s
+                }
+                .None => "Command"
+            }
+            v.text_box("command-title", target_line, .Fill, .Fixed { pt: 20.0 }, label_st)
+            v.field(
+                cmd.field.key.clone(),
+                cmd.field.label.clone(),
+                cmd.field.value.clone(),
+                field_spec(),
+                |move next| AppMsg.CommandChanged { value: move next },
+            )
+            if cmd.candidates.len() > 0 {
+                let idx = cmd.completion_index % cmd.candidates.len()
+                let cand = cmd.candidates[idx].clone()
+                let line: str = "Completions: "
+                std.text.push(mut line, cand)
+                std.text.push(mut line, " (")
+                std.text.push_u64(mut line, cmd.candidates.len())
+                std.text.push(mut line, ")")
+                v.text_box("command-candidates", line, .Fill, .Fixed { pt: 18.0 }, label_st)
+            }
+        }
+        .None => {}
+    }
+}
+
+fn draw_search_bar(frame: FrameView, mut v: ui.View<AppMsg>) {
+    match frame.search {
+        .Some(sr) => {
+            let label_st = text_style_id(mut v, HEADER_PT, ui.FACE_MEDIUM, color_muted())
+            let line: str = "Search  preview "
+            std.text.push_u64(mut line, sr.preview_count)
+            std.text.push(mut line, "  matches ")
+            std.text.push_u64(mut line, sr.match_count)
+            if sr.current is .Some(c) {
+                std.text.push(mut line, "  at ")
+                std.text.push(mut line, c)
+            }
+            v.text_box("search-title", line, .Fill, .Fixed { pt: 20.0 }, label_st)
+            v.field(
+                sr.field.key.clone(),
+                sr.field.label.clone(),
+                sr.field.value.clone(),
+                field_spec(),
+                |move next| AppMsg.SearchChanged { value: move next },
+            )
+        }
+        .None => {}
+    }
+}
+
+fn draw_help_overlay(frame: FrameView, mut v: ui.View<AppMsg>) {
+    match frame.help {
+        .Some(help) => {
+            let title_st = text_style_id(mut v, HEADER_PT, ui.FACE_SEMIBOLD, color_text())
+            v.text_box("help-title", "Key reference", .Fill, .Fixed { pt: 22.0 }, title_st)
+            v.field(
+                help.field.key.clone(),
+                help.field.label.clone(),
+                help.field.value.clone(),
+                field_spec(),
+                |move next| AppMsg.HelpChanged { value: move next },
+            )
+            let entry_st = text_style_id(mut v, HELP_ENTRY_PT, ui.FACE_REGULAR, color_muted())
+            let total = help.entries.len()
+            let limit = if total > HELP_MAX_VISIBLE_ENTRIES { HELP_MAX_VISIBLE_ENTRIES } else { total }
+            let i: u64 = 0
+            while i < limit {
+                let e = help.entries[i]
+                let line: str = e.keys.clone()
+                std.text.push(mut line, "  ")
+                std.text.push(mut line, e.description)
+                v.text_box(index_key("help-entry-", i), line, .Fill, .Fixed { pt: 18.0 }, entry_st)
+                i += 1
+            }
+            if total > limit {
+                let more: str = "... +"
+                std.text.push_u64(mut more, total - limit)
+                std.text.push(mut more, " more (type to filter)")
+                v.text_box("help-more", more, .Fill, .Fixed { pt: 18.0 }, entry_st)
+            }
+        }
+        .None => {}
+    }
+}
+
+fn draw_external_prompt(frame: FrameView, mut v: ui.View<AppMsg>) {
+    match frame.external_prompt {
+        .Some(p) => {
+            let panel_st = panel_style_id(mut v, color_prompt_bg(), color_warning())
+            v.col("external-prompt", ui.Box { w: .Fill, h: .Hug, style: panel_st, gap: 2.0 }, |mut v| {
+                let title_st = text_style_id(mut v, HEADER_PT, ui.FACE_SEMIBOLD, color_warning())
+                v.text_box("prompt-message", p.message, .Fill, .Hug, title_st)
+                if p.path is .Some(path) {
+                    let line: str = "File: "
+                    std.text.push(mut line, path)
+                    let path_st = text_style_id(mut v, HELP_ENTRY_PT, ui.FACE_REGULAR, color_text())
+                    v.text_box("prompt-path", line, .Fill, .Hug, path_st)
+                }
+                let action_st = text_style_id(mut v, HELP_ENTRY_PT, ui.FACE_MEDIUM, color_text())
+                let i: u64 = 0
+                while i < p.actions.len() {
+                    let a = p.actions[i]
+                    let line: str = a.keys.clone()
+                    std.text.push(mut line, "  ")
+                    std.text.push(mut line, a.label)
+                    v.text_box(index_key("prompt-action-", i), line, .Fill, .Hug, action_st)
+                    i += 1
+                }
+            })
+        }
+        .None => {}
+    }
+}
+
+fn draw_status_line(frame: FrameView, mut v: ui.View<AppMsg>) {
+    let st = status_style_id(mut v, frame.status_level)
+    v.text_box("status-line", frame.status_line, .Fill, .Fixed { pt: STATUS_HEIGHT_PT }, st)
+}
+
+pub fn draw(state: AppState, mut v: ui.View<AppMsg>) {
+    let frame = frame_view(state.ui)
+    draw_shortcuts(frame, mut v)
+    let root_st = root_style_id(mut v)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st, gap: 0.0 }, |mut v| {
+        let grid_st = grid_style_id(mut v)
+        draw_grid_cells(frame, mut v, grid_st)
+        draw_help_overlay(frame, mut v)
+        draw_editor_overlay(frame, mut v)
+        draw_command_bar(frame, mut v)
+        draw_search_bar(frame, mut v)
+        draw_external_prompt(frame, mut v)
+        draw_status_line(frame, mut v)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Field change routing back into state buffers
+// ---------------------------------------------------------------------------
+
+fn edit_cursor_for(old: str, new: str) -> u64 {
+    let n_old = old.len()
+    let n_new = new.len()
+    let lim = if n_old < n_new { n_old } else { n_new }
+    let p = 0u64
+    while p < lim && old.byte(p) == new.byte(p) {
+        p += 1
+    }
+    let max_s = lim - p
+    let s = 0u64
+    while s < max_s && old.byte(n_old - 1 - s) == new.byte(n_new - 1 - s) {
+        s += 1
+    }
+    let inserted = n_new - p - s
+    let cursor = p + inserted
+    if cursor > n_new { n_new } else { cursor }
+}
+
+fn apply_editor_change(mut state: AppState, move value: str) {
+    if state.ui.mode != .Insert {
+        return
+    }
+    let old = state.ui.editor_buffer.clone()
+    let cursor = edit_cursor_for(old, value)
+    state.ui.editor_buffer = move value
+    state.ui.editor_cursor = cursor
+}
+
+fn apply_command_change(mut state: AppState, move value: str) {
+    if state.ui.mode != .Command {
+        return
+    }
+    let old = state.ui.command_buffer.clone()
+    let cursor = edit_cursor_for(old, value)
+    state.ui.command_buffer = move value
+    state.ui.command_cursor = cursor
+    state.ui.completion_candidates = []
+    state.ui.completion_index = 0
+    state.ui.completion_start = 0
+    state.ui.completion_end = 0
+}
+
+fn apply_search_change(mut state: AppState, move value: str) {
+    if state.ui.mode != .Search {
+        return
+    }
+    let old = state.ui.search_buffer.clone()
+    let cursor = edit_cursor_for(old, value)
+    state.ui.search_buffer = move value
+    state.ui.search_cursor = cursor
+    state.ui.search_preview = hemo_ui.state.find_matches(state.ui.session.engine, state.ui.search_buffer)
+}
+
+fn apply_help_change(mut state: AppState, move value: str) {
+    if !state.ui.help_open {
+        return
+    }
+    state.ui.help_filter = move value
+}
+
+// ---------------------------------------------------------------------------
+// Update loop
+// ---------------------------------------------------------------------------
+
+pub fn on(
+    mut state: AppState,
+    move msg: AppMsg,
+    mut cmds: ui.Cmds<AppMsg>
+) needs { effects.FileSystem } {
+    let before_field = active_field_key(state.ui)
+    match move msg {
+        .Key { key, ctrl, shift, alt } => {
+            let event = HostKeyEvent {
+                key: key_code(key)
+                ctrl: ctrl
+                shift: shift
+                alt: alt
+            }
+            let _outcome = dispatch_host_key(mut state.ui, event)
+        }
+        .EditorChanged { value } => apply_editor_change(mut state, move value)
+        .CommandChanged { value } => apply_command_change(mut state, move value)
+        .SearchChanged { value } => apply_search_change(mut state, move value)
+        .HelpChanged { value } => apply_help_change(mut state, move value)
+        .Tick => {
+            let _ = on_tick(mut state.ui)
+        }
+        .WindowChanged { focused, cols, rows } => {
+            if cols > 0u16 && rows > 0u16 {
+                if state.ui.viewport_cols != cols || state.ui.viewport_rows != rows {
+                    state.ui.set_viewport_size(cols, rows)
+                }
+            }
+            if focused {
+                let _ = on_focus(mut state.ui)
+            }
+        }
+        .Quit => {
+            cmds.quit()
+        }
+    }
+
+    let after_field = active_field_key(state.ui)
+    if before_field != after_field {
+        match after_field {
+            .Some(k) => cmds.focus(field_id(k))
+            .None => cmds.focus(ui.Id.none())
+        }
+    }
+    if state.ui.quit_requested {
+        cmds.quit()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native runner entry
+// ---------------------------------------------------------------------------
+
+pub fn app_shell(_state: AppState, mut sh: ui.app.Shell<ui.app.Main, AppMsg>) {
+    let spec = ui.app.WindowSpec {
+        kind: ui.app.WindowKind.Standard {
+            initial_size: ui.app.Size { w: WINDOW_WIDTH, h: WINDOW_HEIGHT }
+            min: .Some(ui.app.Size { w: 480.0, h: 320.0 })
+        }
+        capacity: 2048u64
+    }
+    sh.window_with(ui.app.MAIN, WINDOW_TITLE, spec)
+    sh.on_change { info => {
+        let (cols, rows) = viewport_for_window(info.w, info.h)
+        AppMsg.WindowChanged { focused: info.focused, cols: cols, rows: rows }
+    } }
+    sh.on_close(AppMsg.Quit)
+    sh.on_quit(AppMsg.Quit)
+    sh.every("external-change-check", std.time.millis(EXTERNAL_CHECK_MS), AppMsg.Tick)
+}
+
+pub fn app_window_draw(_wid: ui.app.Main, state: AppState, mut v: ui.View<AppMsg>) {
+    draw(state, mut v)
+}
+
+/// Native Blood window shell body. The manifest entry `cli.main` provides
+/// `ui.WindowHost` and calls this when launched as `hemo ui [file]`.
+pub fn run_native(initial_path: Option<str>) -> u8 needs { ui.WindowHost, effects.FileSystem } {
+    let r = ui.app.Runner.open<ui.app.Main, AppMsg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    let state = AppState.open_initial(initial_path)
+    let started = false
+    while r.next(
+        mut state,
+        app_shell,
+        app_window_draw,
+        { mut s, move msg, mut cmds => { on(mut s, move msg, mut cmds) } },
+    ) {
+        started = true
+    }
+    if started && !r.has_open_error(ui.app.MAIN) {
+        0u8
+    } else {
+        2u8
+    }
+}

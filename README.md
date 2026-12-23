@@ -1,0 +1,135 @@
+# Hemogrid
+
+Hemogrid is a local-first, keyboard-only spreadsheet written in Blood. It combines a modal, Vim-inspired editor, a practical spreadsheet formula engine, a plain-text `.hemo 1` workbook format, and a headless `hemo` CLI with the same semantic core.
+
+- **Hemogrid** — the product.
+- `hemo` — the executable (headless subcommands plus the native window shell).
+- `.hemo` — the native UTF-8, line-oriented workbook file.
+- **Workbook**, **sheet**, **cell**, **command**, **keybinding** — the core vocabulary. There is no pointer interface.
+
+The UI, command layer, engine and CLI all dispatch through one command registry and one calculation engine (`src/engine/`, `src/commands/`). No calculation, formatting or reference-translation logic is duplicated in `src/cli/` or `src/ui/`.
+
+## Build and test
+
+On this machine Blood 0.0.19 is installed inside WSL Ubuntu (`~/.blood/bin/blood`), not on the Windows PATH. Run commands from the repository root through WSL. Because `.blood/pkgs` lives on the Windows DrvFs mount where mode bits break package verification, bind-mount a Linux-side package directory before running Blood:
+
+```bash
+wsl -d Ubuntu -e bash -lc '
+export PATH="$HOME/.blood/bin:$PATH"
+cd /mnt/c/Users/rober/OneDrive/Documents/blood_excel
+mkdir -p /tmp/hg_pkgs && sudo mount --bind /tmp/hg_pkgs .blood/pkgs
+blood pkg fetch            # first run / after package.lock changes
+blood check                # ok: check
+blood lint                 # ok: 0 lint findings
+blood test                 # 0 failed, 0 skipped
+blood build cli.main -o hemo
+'
+```
+
+Notes:
+
+- The bind mount does not survive a WSL restart; include the `mount --bind` and `blood pkg fetch` step in each new WSL invocation. `.blood/` is git-ignored and is never committed.
+- Plain `blood build` also exits 0 and produces the default artifact `cli` (the manifest entry is `cli.main`). Use `-o hemo` to name the executable `hemo`.
+- Native UI build: the same `blood build cli.main -o hemo` compiles the desktop window shell. Launch it with `./hemo ui` or `./hemo ui budget.hemo` (requires a display/WSLg). All other invocations are headless CLI commands.
+- **Windows-native note:** a Windows-native Blood 0.0.19 installation is not present on this machine, so Windows-native execution was not verified here. With a native Blood toolchain, the equivalent commands are `blood check`, `blood test`, `blood build cli.main -o hemo.exe`, `.\hemo.exe check ...`, and `.\hemo.exe ui [file]` from the repository root.
+
+## `.hemo 1` workbook format
+
+A minimal valid budget workbook (canonical ordering is one declaration per line; load accepts any order):
+
+```text
+hemo 1
+sheet "Budget"
+
+A1: text "Monthly budget"
+A2: text "Rent"
+B2: number 1200
+A3: text "Food"
+B3: number 350.5
+A4: text "Total"
+B4: formula "=SUM(B2:B3)"
+A5: text "Tax rate"
+B5: number 0.2
+A6: text "With tax"
+B6: formula "=B4*(1+B5)"
+format A1 bold
+format B2 currency
+format B3 currency
+format B4 currency
+format B6 currency
+width A 24
+height 1 30
+```
+
+- Header: first non-empty line must be `hemo 1`; other versions fail with `E_UNSUPPORTED_VERSION`.
+- Declarations: `sheet "<name>"`, `<A1>: text|number|bool|formula "<value>"`, `format <A1|Range> <token>`, `width <Col> <u16>`, `height <Row> <u16>`. Blank lines are ignored; `#` comments are ignored on load and not preserved.
+- Strings use `\\`, `\"`, `\n`, `\r`, `\t` escaping. Computed values are never written; canonical save omits blank cells, sorts cells/formats by `(row, col)`, widths by column and heights by row, and writes LF endings.
+- Limits: grid is `A1:XFD1048576`; `MAX_RANGE_CELLS = 100000` caps `format` and `paste` ranges/areas (`E_RANGE_TOO_LARGE`). Formula AST depth is 64.
+
+## Headless `hemo` CLI
+
+All machine-readable JSON goes to stdout; failures also emit a diagnostics JSON envelope on stderr.
+
+```text
+hemo check <file>
+hemo read <file> [--range A1:D20]
+hemo inspect <file> <A1>
+hemo explain <file> <A1>
+hemo mutate <file> --cmd "set B2 1200" [--cmd "..."] [--force]
+hemo format <file>
+hemo import <csv> <file>
+hemo export <file> <csv>
+```
+
+- `mutate` accepts only `set`, `clear`, `copy`, `paste`, `undo`, `redo`, `format`, `width`, `height`, `goto`; other commands fail with `E_COMMAND_REJECTED`. It writes once atomically after all commands succeed and checks the file revision first (use `--force` to overwrite an external change).
+- `format` rewrites canonically with a revision check and refuses workbooks with recalculation diagnostics.
+
+Exit codes:
+
+| Code | Meaning | Diagnostic examples |
+|---|---|---|
+| `0` | Success | — |
+| `1` | Validation, formula, engine or command error | `E_CIRCULAR_REF`, `E_FORMULA_SYNTAX`, `E_COMMAND_REJECTED`, `E_UNKNOWN_COMMAND`, `E_UNSAVED_CHANGES` |
+| `2` | CLI usage error | `E_CLI_USAGE` (missing/unknown subcommand, bad flag/positional/`--range`/address) |
+| `3` | I/O or revision conflict | `E_REVISION_CONFLICT`, `E_FILE_NOT_FOUND`, `E_IO`, `E_UTF8` |
+
+Stdout envelope (always one JSON line):
+
+```json
+{"schema_version":1,"command":"read","ok":true,"data":{}}
+```
+
+Stderr diagnostic envelope (failure only):
+
+```json
+{"schema_version":1,"ok":false,"diagnostics":[{"code":"E_CIRCULAR_REF","message":"Circular dependency detected","cell":"B3"}]}
+```
+
+`data` shapes per subcommand: `check` reports `file/valid/sheet/sheets/cells/formulas/diagnostics`; `read` reports a summary (`dimensions`, `cells`, `diagnostics`) or `--range` cells with `addr/input/value/display/style/error`; `inspect`/`explain` return the semantic command payloads; `mutate` returns `file/commands/mutations_applied/forced/revision/results`; `format` and `import`/`export` return the target path, counts/bytes and new `revision` (`content_hash`, `size`, `mtime_ns`).
+
+## Keyboard reference
+
+Hemogrid has five modes: **Normal** (initial), **Insert**, **Visual**, **Command** and **Search**. No workflow uses a pointer. `?` opens a searchable key-reference overlay; `:` opens the command line with Tab completion.
+
+- **Normal:** `h j k l` / arrows move; `gg` goes to A1; `G` goes to the last populated row; `Home`/`End` go to column A / last populated column; `PageUp`/`PageDown` scroll a viewport page. `i` or `Enter` enters Insert on the active cell. `v` enters Visual. `y` copies, `d` clears contents (never rows/columns), `p` pastes with the top-left at the active cell. `u` undoes, `Ctrl+r` redoes. `Ctrl+c` clears status.
+- **Insert:** ordinary typing edits the cell using Blood's text field control. `Esc` commits the edit and returns to Normal; `Ctrl+c` cancels the edit. `Enter`/`Shift+Enter` commit and move down/up; `Tab`/`Shift+Tab` commit and move right/left. An invalid formula is rejected atomically with an error status.
+- **Visual:** motions extend a rectangular selection. `y` copies, `d` clears, `:` runs a command with the selection as target (e.g. `:format currency`, `:clear`), `v` or `Esc` leaves Visual.
+- **Command:** `:` opens the command line. `Tab` completes command names and format arguments; `Enter` executes; `Esc`/`Ctrl+c` cancels. Commands: `w [path]`, `w! [path]`, `e [path]`, `e! [path]`, `q`, `q!`, `import <csv>`, `export <csv>`, `goto <A1>`, `set <A1> <value|formula>`, `clear [range]`, `copy [range]`, `paste [A1]`, `undo`, `redo`, `format <range> <token>`, `width <Col> <u16>`, `height <Row> <u16>`, `inspect <A1>`, `explain <A1>`, `help [command]`. `:w` refuses to overwrite an external change; `:w!` forces.
+- **Search:** `/` searches displayed values and formula sources; `Enter` jumps to the first match; `n`/`N` cycle matches; `Esc`/`Ctrl+c` cancels.
+- **Help overlay:** `?` opens the key reference; typing filters it; `Backspace` edits the filter; `Esc`/`Ctrl+c` closes it.
+- **External changes:** a file changed on disk prompts for an explicit reload (`:e!`) or forced overwrite (`:w!`); the prompt appears in the status/overlay area and on focus/tick polling.
+
+## Native UI and current limitations
+
+The native window shell is a thin Blood view over the windowless state machine (`hemo_ui.state`) and presentation model (`hemo_ui.native`). Draw reads only `FrameView`/`ViewportSnapshot`; keys route through `dispatch_host_key` into the state machine; Insert/Command/Search/Help text entry uses Blood field controls bound to state-owned buffers. Accessibility exposes one logical grid node with the active address, value, input/formula, mode and selection in its value string.
+
+Build/launch entry note (Blood 0.0.19): the compiler grants program-root capabilities (default effect layers and `provide { ui.WindowHost }`) only to the manifest entry. The manifest therefore uses `entry: "cli.main"`; `src/cli/main.blood` serves the CLI and launches the native shell (`src/ui/native/app.blood`, `hemo_ui.native.run_native`) via `hemo ui [file]`.
+
+Current MVP limitations:
+
+- Single active sheet; multi-sheet structures exist but multiple sheets and cross-sheet references are deferred.
+- No row/column insertion/deletion with reference rewriting, cut/autofill, merged cells, tables, named ranges, dynamic arrays or array formulas.
+- No charts, pivots, images, comments, conditional formatting, fonts/borders/rich text beyond number format, bold, fill and alignment.
+- No XLSX interchange, macros, scripting, iterative calculation or volatile functions (`RAND`, `NOW`, `INDIRECT`, `OFFSET`). CSV interchange carries values only.
+- Native window execution was exercised with headless Blood scenes; a real desktop window requires a display/WSLg. Screen-reader accessibility is limited by Blood 0.0.19's single-value View API.
+- `blood-lint.json` allows `unwired_export` (some public test/API helpers have no production callers in Blood 0.0.19) and the advice rule names emitted only by fetched `ui.*`/`abi` dependency packages (`bool_param_flag`, `indexed_for_mut`, `large_copy_struct`, `manual_for_else`, `needless_clone`, `silent_try_discard`, `swappable_str_params`, `ui_hoisted_style`, `unmarked_copy`). The project sources are clean for those rules; remove dependency allowances when upstream packages are fixed or scoped lint exclusion is available.
