@@ -1,0 +1,170 @@
+namespace model
+
+// A1 address helpers. Pure functions; no host effects.
+
+pub const MAX_COL_COUNT: u32 = 16384 // A..XFD
+pub const MAX_ROW_COUNT: u64 = 1048576 // 1..1048576
+
+priv fn invalid_address(code: str, message: str, source: str) -> Diagnostic {
+    Diagnostic {
+        code: code.clone()
+        message: message.clone()
+        file: .None
+        line: .None
+        cell: .None
+        span: .Some((0, source.len()))
+    }
+}
+
+pub fn parse_col(s: str) -> Result<Col, Diagnostic> {
+    if s.len() == 0 || s.len() > 3 {
+        return .Err(invalid_address("E_INVALID_COL", "Column must be 1 to 3 letters A-Z", s))
+    }
+    let n: u32 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 65 || b > 90 {
+            return .Err(invalid_address("E_INVALID_COL", "Column must use uppercase letters A-Z", s))
+        }
+        n = n * 26 + (b - 64).to_u32()
+    }
+    if n == 0 || n > MAX_COL_COUNT {
+        return .Err(invalid_address("E_INVALID_COL", "Column is out of range A-XFD", s))
+    }
+    match Col.check(n - 1) {
+        .Some(c) => .Ok(c)
+        .None => .Err(invalid_address("E_INVALID_COL", "Column is out of range A-XFD", s))
+    }
+}
+
+pub fn format_col(col: Col) -> str {
+    let n: u32 = col + 1
+    let buf: Vec<u8> = []
+    while n > 0 {
+        let rem = (n - 1) % 26
+        buf.push((65 + rem).to_u8())
+        n = (n - 1) / 26
+    }
+    buf.reverse()
+    let b = std.bytes.Bytes.new()
+    for x in buf {
+        b.push_byte(x)
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+pub fn parse_row(s: str) -> Result<Row, Diagnostic> {
+    if s.len() == 0 || s.len() > 7 {
+        return .Err(invalid_address("E_INVALID_ROW", "Row must be a number 1-1048576", s))
+    }
+    if s.byte(0) == 48 {
+        return .Err(invalid_address("E_INVALID_ROW", "Row must not have leading zeros", s))
+    }
+    let row1: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 {
+            return .Err(invalid_address("E_INVALID_ROW", "Row must contain digits only", s))
+        }
+        row1 = row1 * 10 + (b - 48).to_u64()
+        if row1 > MAX_ROW_COUNT {
+            return .Err(invalid_address("E_INVALID_ROW", "Row is out of range 1-1048576", s))
+        }
+    }
+    if row1 == 0 {
+        return .Err(invalid_address("E_INVALID_ROW", "Row is out of range 1-1048576", s))
+    }
+    match Row.check((row1 - 1).to_u32()) {
+        .Some(r) => .Ok(r)
+        .None => .Err(invalid_address("E_INVALID_ROW", "Row is out of range 1-1048576", s))
+    }
+}
+
+pub fn format_row(row: Row) -> str {
+    let s: str = ""
+    std.text.push_u64(mut s, row.to_u64() + 1)
+    s
+}
+
+pub fn parse_cell_addr(s: str) -> Result<CellAddr, Diagnostic> {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 {
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i == 0 || i == s.len() {
+        return .Err(invalid_address("E_INVALID_ADDRESS", "Address must be an A1 reference such as B3", s))
+    }
+    let col_part: str = s[0..i]
+    let col: Col = match parse_col(col_part) {
+        .Ok(c) => c
+        .Err(_) => return .Err(invalid_address("E_INVALID_ADDRESS", "Address has an invalid column", s))
+    }
+    let row_part: str = s[i..s.len()]
+    let row: Row = match parse_row(row_part) {
+        .Ok(r) => r
+        .Err(_) => return .Err(invalid_address("E_INVALID_ADDRESS", "Address has an invalid row", s))
+    }
+    .Ok(CellAddr { col: col, row: row })
+}
+
+pub fn format_cell_addr(addr: CellAddr) -> str {
+    std.text.concat(format_col(addr.col), format_row(addr.row))
+}
+
+pub fn parse_cell_ref(s: str) -> Result<CellRef, Diagnostic> {
+    let i: u64 = 0
+    let abs_col = false
+    if i < s.len() && s.byte(i) == 36 {
+        i += 1
+        abs_col = true
+    }
+    let col_start = i
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 {
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i == col_start {
+        return .Err(invalid_address("E_INVALID_REF", "Reference must be an A1 reference such as $$A$$1", s))
+    }
+    let col_part: str = s[col_start..i]
+    let col: Col = match parse_col(col_part) {
+        .Ok(c) => c
+        .Err(_) => return .Err(invalid_address("E_INVALID_REF", "Reference has an invalid column", s))
+    }
+    let abs_row = false
+    if i < s.len() && s.byte(i) == 36 {
+        i += 1
+        abs_row = true
+    }
+    if i == s.len() {
+        return .Err(invalid_address("E_INVALID_REF", "Reference has an invalid row", s))
+    }
+    let row_part: str = s[i..s.len()]
+    let row: Row = match parse_row(row_part) {
+        .Ok(r) => r
+        .Err(_) => return .Err(invalid_address("E_INVALID_REF", "Reference has an invalid row", s))
+    }
+    .Ok(CellRef { col: col, row: row, abs_col: abs_col, abs_row: abs_row })
+}
+
+pub fn format_cell_ref(r: CellRef) -> str {
+    let s: str = ""
+    if r.abs_col {
+        std.text.push(mut s, "$$")
+    }
+    std.text.push(mut s, format_col(r.col))
+    if r.abs_row {
+        std.text.push(mut s, "$$")
+    }
+    std.text.push(mut s, format_row(r.row))
+    s
+}

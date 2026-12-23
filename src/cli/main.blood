@@ -1,0 +1,7 @@
+namespace cli
+
+// P0 scaffolding placeholder for the package entry `cli.main`.
+// P3B owns and rewrites this file with the real headless `hemo` CLI.
+pub fn main() -> u8 {
+    0
+}

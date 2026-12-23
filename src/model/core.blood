@@ -1,0 +1,360 @@
+namespace model
+
+// Frozen core data model for Hemogrid (docs/CONTRACTS.md Section 1).
+// Pure data only: no host effects, no clock, no stdio, no stored closures.
+
+// ---------------------------------------------------------------------------
+// Identifiers
+// ---------------------------------------------------------------------------
+
+pub type SheetId = u32 where self <= std.u32.MAX
+pub type StyleId = u32 where self <= std.u32.MAX
+pub type Col = u32 where self <= 16383
+pub type Row = u32 where self <= 1048575
+
+impl std.Eq for SheetId {
+    pub fn eq(a: SheetId, b: SheetId) -> bool {
+        let x: u32 = a
+        let y: u32 = b
+        x == y
+    }
+}
+
+impl std.Hash for SheetId {
+    pub fn hash(v: SheetId) -> u64 {
+        let x: u32 = v
+        std.Hash.hash(x)
+    }
+}
+
+impl std.Eq for StyleId {
+    pub fn eq(a: StyleId, b: StyleId) -> bool {
+        let x: u32 = a
+        let y: u32 = b
+        x == y
+    }
+}
+
+impl std.Hash for StyleId {
+    pub fn hash(v: StyleId) -> u64 {
+        let x: u32 = v
+        std.Hash.hash(x)
+    }
+}
+
+impl std.Eq for Col {
+    pub fn eq(a: Col, b: Col) -> bool {
+        let x: u32 = a
+        let y: u32 = b
+        x == y
+    }
+}
+
+impl std.Hash for Col {
+    pub fn hash(v: Col) -> u64 {
+        let x: u32 = v
+        std.Hash.hash(x)
+    }
+}
+
+impl std.Eq for Row {
+    pub fn eq(a: Row, b: Row) -> bool {
+        let x: u32 = a
+        let y: u32 = b
+        x == y
+    }
+}
+
+impl std.Hash for Row {
+    pub fn hash(v: Row) -> u64 {
+        let x: u32 = v
+        std.Hash.hash(x)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Addresses & ranges
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Hash)
+pub struct CellAddr {
+    pub col: Col
+    pub row: Row
+}
+
+@derive(Copy, Eq, Hash)
+pub struct CellRef {
+    pub col: Col
+    pub row: Row
+    pub abs_col: bool
+    pub abs_row: bool
+}
+
+@derive(Copy, Eq, Hash)
+pub struct CellKey {
+    pub sheet: SheetId
+    pub addr: CellAddr
+}
+
+@derive(Copy, Eq, Hash)
+pub struct Range {
+    pub start: CellAddr
+    pub end: CellAddr
+}
+
+pub fn Range.normalize(a: CellAddr, b: CellAddr) -> Range {
+    let col_lo = if a.col <= b.col { a.col } else { b.col }
+    let col_hi = if a.col <= b.col { b.col } else { a.col }
+    let row_lo = if a.row <= b.row { a.row } else { b.row }
+    let row_hi = if a.row <= b.row { b.row } else { a.row }
+    Range {
+        start: CellAddr { col: col_lo, row: row_lo }
+        end: CellAddr { col: col_hi, row: row_hi }
+    }
+}
+
+pub fn Range.contains(r: Range, addr: CellAddr) -> bool {
+    addr.col >= r.start.col && addr.col <= r.end.col && addr.row >= r.start.row && addr.row <= r.end.row
+}
+
+pub fn CellRef.addr(r: CellRef) -> CellAddr {
+    CellAddr { col: r.col, row: r.row }
+}
+
+// ---------------------------------------------------------------------------
+// Cell inputs & values
+// ---------------------------------------------------------------------------
+
+@derive(Eq)
+pub enum CellInput {
+    Empty
+    Text(str)
+    Number(f64)
+    Bool(bool)
+    Formula(str)
+}
+
+@derive(Copy, Eq, Hash)
+pub enum ErrorCode {
+    Div0
+    Value
+    Ref
+    Name
+    Num
+    Na
+    Circ
+}
+
+pub fn ErrorCode.as_str(e: ErrorCode) -> str {
+    match e {
+        .Div0 => "#DIV/0!"
+        .Value => "#VALUE!"
+        .Ref => "#REF!"
+        .Name => "#NAME?"
+        .Num => "#NUM!"
+        .Na => "#N/A"
+        .Circ => "#CIRC!"
+    }
+}
+
+@derive(Eq)
+pub enum Value {
+    Empty
+    Number(f64)
+    Text(str)
+    Bool(bool)
+    Error(ErrorCode)
+}
+
+// ---------------------------------------------------------------------------
+// Formatting & layout
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Hash)
+pub enum NumberFormat {
+    General
+    Number(u8)
+    Currency
+    Percent
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Alignment {
+    Auto
+    Left
+    Center
+    Right
+}
+
+@derive(Eq, Hash)
+pub struct Style {
+    pub num_fmt: NumberFormat
+    pub bold: bool
+    pub fill: Option<str>
+    pub align: Alignment
+}
+
+pub fn Style.default() -> Style {
+    Style { num_fmt: .General, bold: false, fill: .None, align: .Auto }
+}
+
+// ---------------------------------------------------------------------------
+// Workbook & sheet (sparse)
+// ---------------------------------------------------------------------------
+
+pub struct Sheet {
+    pub name: str
+    pub inputs: Map<CellAddr, CellInput>
+    pub styles: Map<CellAddr, StyleId>
+    pub col_widths: Map<Col, u16>
+    pub row_heights: Map<Row, u16>
+}
+
+pub struct Workbook {
+    pub sheets: Vec<Sheet>
+    pub active_sheet: SheetId
+    pub style_table: Vec<Style>
+}
+
+pub fn Sheet.new(name: str) -> Sheet {
+    Sheet {
+        name: name.clone()
+        inputs: Map.new()
+        styles: Map.new()
+        col_widths: Map.new()
+        row_heights: Map.new()
+    }
+}
+
+pub fn Workbook.new() -> Workbook {
+    let sheets: Vec<Sheet> = []
+    sheets.push(Sheet.new("Sheet1"))
+    let style_table: Vec<Style> = []
+    style_table.push(Style.default())
+    Workbook { sheets: sheets, active_sheet: 0, style_table: style_table }
+}
+
+priv fn maps_equal<K: std.Eq + std.Hash, V: std.Eq>(a: Map<K, V>, b: Map<K, V>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for k in a.keys_view() {
+        let av = match a.get_view(k) {
+            .Some(v) => v
+            .None => return false
+        }
+        let bv = match b.get_view(k) {
+            .Some(v) => v
+            .None => return false
+        }
+        if av != bv {
+            return false
+        }
+    }
+    true
+}
+
+impl std.Eq for Sheet {
+    pub fn eq(a: Sheet, b: Sheet) -> bool {
+        if a.name != b.name {
+            return false
+        }
+        maps_equal(a.inputs, b.inputs) && maps_equal(a.styles, b.styles) && maps_equal(a.col_widths, b.col_widths) && maps_equal(a.row_heights, b.row_heights)
+    }
+}
+
+priv fn sheets_equal(a: Vec<Sheet>, b: Vec<Sheet>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn styles_equal(a: Vec<Style>, b: Vec<Style>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+impl std.Eq for Workbook {
+    pub fn eq(a: Workbook, b: Workbook) -> bool {
+        a.active_sheet == b.active_sheet && sheets_equal(a.sheets, b.sheets) && styles_equal(a.style_table, b.style_table)
+    }
+}
+
+/// Intern a style into the workbook's style table.
+/// StyleId 0 is reserved for the default unstyled style.
+pub fn Workbook.intern_style(mut wb: Workbook, style: Style) -> StyleId {
+    let zero: StyleId = 0
+    if wb.style_table.is_empty() {
+        wb.style_table.push(Style.default())
+    }
+    let i: u64 = 0
+    while i < wb.style_table.len() {
+        if wb.style_table[i] == style {
+            match StyleId.check(i.to_u32()) {
+                .Some(id) => return id
+                .None => return zero
+            }
+        }
+        i += 1
+    }
+    let next_id = match StyleId.check(wb.style_table.len().to_u32()) {
+        .Some(id) => id
+        .None => zero
+    }
+    wb.style_table.push(style.clone())
+    next_id
+}
+
+// ---------------------------------------------------------------------------
+// Primitive mutations (for automatic undo/redo)
+// ---------------------------------------------------------------------------
+
+@derive(Eq)
+pub enum PrimitiveMutation {
+    SetCellInput { sheet: SheetId, addr: CellAddr, input: CellInput }
+    SetCellStyle { sheet: SheetId, addr: CellAddr, style: StyleId }
+    SetColWidth { sheet: SheetId, col: Col, width: Option<u16> }
+    SetRowHeight { sheet: SheetId, row: Row, height: Option<u16> }
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics
+// ---------------------------------------------------------------------------
+
+@derive(Eq)
+pub struct Diagnostic {
+    pub code: str
+    pub message: str
+    pub file: Option<str>
+    pub line: Option<u64>
+    pub cell: Option<CellAddr>
+    pub span: Option<(u64, u64)>
+}
+
+pub fn Diagnostic.new(code: str, message: str) -> Diagnostic {
+    Diagnostic {
+        code: code.clone()
+        message: message.clone()
+        file: .None
+        line: .None
+        cell: .None
+        span: .None
+    }
+}

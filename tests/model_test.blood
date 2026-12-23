@@ -1,0 +1,289 @@
+namespace model
+
+// Unit tests for the frozen core model and A1 helpers (Task P0).
+
+test "A1 address round-trips" {
+    let cases: Vec<str> = ["A1", "Z1", "AA1", "AZ100", "XFD1048576", "B3", "A1048576", "XFD1"]
+    for s in cases {
+        match parse_cell_addr(s) {
+            .Ok(addr) => assert format_cell_addr(addr) == s
+            .Err(_) => assert false
+        }
+    }
+    let a1 = match parse_cell_addr("A1") {
+        .Ok(a) => a
+        .Err(_) => CellAddr { col: 0, row: 0 }
+    }
+    assert a1.col == 0 && a1.row == 0
+    let z1 = match parse_cell_addr("Z1") {
+        .Ok(a) => a
+        .Err(_) => CellAddr { col: 0, row: 0 }
+    }
+    assert z1.col == 25 && z1.row == 0
+    let aa1 = match parse_cell_addr("AA1") {
+        .Ok(a) => a
+        .Err(_) => CellAddr { col: 0, row: 0 }
+    }
+    assert aa1.col == 26 && aa1.row == 0
+    let az100 = match parse_cell_addr("AZ100") {
+        .Ok(a) => a
+        .Err(_) => CellAddr { col: 0, row: 0 }
+    }
+    assert az100.col == 51 && az100.row == 99
+    let xfd = match parse_cell_addr("XFD1048576") {
+        .Ok(a) => a
+        .Err(_) => CellAddr { col: 0, row: 0 }
+    }
+    assert xfd.col == 16383 && xfd.row == 1048575
+}
+
+test "A1 invalid addresses are rejected" {
+    let bad_addrs: Vec<str> = ["", "A0", "A01", "A1048577", "XFE1", "AAAA1", "1A", "A", "1", "A1B", "A 1", "$$A$$1", "a1", "B-3", "B+3"]
+    for s in bad_addrs {
+        match parse_cell_addr(s) {
+            .Ok(_) => assert false
+            .Err(d) => assert d.code == "E_INVALID_ADDRESS"
+        }
+    }
+    let bad_cols: Vec<str> = ["", "A1", "aa", "XFE", "AAAA", "$$A", "A "]
+    for s in bad_cols {
+        match parse_col(s) {
+            .Ok(_) => assert false
+            .Err(d) => assert d.code == "E_INVALID_COL"
+        }
+    }
+    let bad_rows: Vec<str> = ["", "0", "01", "1048577", "12x", " 1"]
+    for s in bad_rows {
+        assert parse_row(s).is_err()
+    }
+}
+
+test "A1 column helpers" {
+    let valid_cols: Vec<str> = ["A", "Z", "AA", "AZ", "ZZ", "XFD"]
+    for text in valid_cols {
+        match parse_col(text) {
+            .Ok(c) => assert format_col(c) == text
+            .Err(_) => assert false
+        }
+    }
+    let zero_col: Col = 0
+    let az = match parse_col("AZ") {
+        .Ok(c) => c
+        .Err(_) => zero_col
+    }
+    assert az == 51
+    let zz = match parse_col("ZZ") {
+        .Ok(c) => c
+        .Err(_) => zero_col
+    }
+    assert zz == 701
+    assert format_col(0) == "A"
+    assert format_col(25) == "Z"
+    assert format_col(26) == "AA"
+    assert format_col(16383) == "XFD"
+    assert format_row(0) == "1"
+    assert format_row(1048575) == "1048576"
+    let zero_row: Row = 0
+    let row = match parse_row("1048576") {
+        .Ok(r) => r
+        .Err(_) => zero_row
+    }
+    assert row == 1048575
+}
+
+test "absolute cell references" {
+    let cases: Vec<(str, bool, bool)> = [("B3", false, false), ("$$B3", true, false), ("B$$3", false, true), ("$$B$$3", true, true)]
+    for item in cases {
+        let text = item.0
+        let want_abs_col = item.1
+        let want_abs_row = item.2
+        match parse_cell_ref(text) {
+            .Ok(r) => {
+                assert r.col == 1 && r.row == 2
+                assert r.abs_col == want_abs_col && r.abs_row == want_abs_row
+                assert format_cell_ref(r) == text
+                assert r.addr() == CellAddr { col: 1, row: 2 }
+            }
+            .Err(_) => assert false
+        }
+    }
+    let bad_refs: Vec<str> = ["", "$$", "A$$", "$$A", "$$A1x", "A1$$", "$$1", "1$$A"]
+    for s in bad_refs {
+        assert parse_cell_ref(s).is_err()
+    }
+}
+
+test "range normalization" {
+    let a1 = CellAddr { col: 0, row: 0 }
+    let b2 = CellAddr { col: 1, row: 1 }
+    let c5 = CellAddr { col: 2, row: 4 }
+    let normalized = Range.normalize(b2, a1)
+    assert normalized.start == a1 && normalized.end == b2
+    let already = Range.normalize(a1, c5)
+    assert already.start == a1 && already.end == c5
+    let mixed = Range.normalize(c5, a1)
+    assert mixed.start == a1 && mixed.end == c5
+    let same = Range.normalize(b2, b2)
+    assert same.start == b2 && same.end == b2
+    let a5 = CellAddr { col: 0, row: 4 }
+    let c2 = CellAddr { col: 2, row: 1 }
+    let crossed = Range.normalize(a5, c2)
+    assert crossed.start == CellAddr { col: 0, row: 1 }
+    assert crossed.end == CellAddr { col: 2, row: 4 }
+    assert Range.contains(crossed, CellAddr { col: 2, row: 1 })
+    assert Range.contains(crossed, CellAddr { col: 0, row: 4 })
+    assert !Range.contains(crossed, CellAddr { col: 3, row: 2 })
+    assert !Range.contains(crossed, CellAddr { col: 1, row: 0 })
+}
+
+test "style interning deduplicates" {
+    let wb = Workbook.new()
+    assert wb.style_table.len() == 1
+    assert wb.style_table[0] == Style.default()
+
+    let default_id = wb.intern_style(Style.default())
+    assert default_id == 0
+    assert wb.style_table.len() == 1
+
+    let bold = Style { num_fmt: .General, bold: true, fill: .None, align: .Auto }
+    let id1 = wb.intern_style(bold)
+    assert id1 == 1
+    assert wb.style_table.len() == 2
+
+    let bold_again = Style { num_fmt: .General, bold: true, fill: .None, align: .Auto }
+    let id2 = wb.intern_style(bold_again)
+    assert id2 == 1
+    assert wb.style_table.len() == 2
+
+    let red = Style { num_fmt: .Currency, bold: false, fill: .Some("#FF0000"), align: .Right }
+    let id3 = wb.intern_style(red)
+    assert id3 == 2
+    assert wb.style_table.len() == 3
+
+    let red_again = Style { num_fmt: .Currency, bold: false, fill: .Some("#FF0000"), align: .Right }
+    assert wb.intern_style(red_again) == 2
+    assert wb.style_table.len() == 3
+
+    let percent = Style { num_fmt: .Percent, bold: false, fill: .None, align: .Center }
+    assert wb.intern_style(percent) == 3
+    assert wb.style_table.len() == 4
+
+    let blank = Workbook { sheets: [], active_sheet: 0, style_table: [] }
+    assert blank.intern_style(Style.default()) == 0
+    assert blank.style_table.len() == 1
+    let bold2 = Style { num_fmt: .General, bold: true, fill: .None, align: .Auto }
+    assert blank.intern_style(bold2) == 1
+    assert blank.style_table.len() == 2
+}
+
+test "error codes display strings" {
+    assert ErrorCode.Div0.as_str() == "#DIV/0!"
+    assert ErrorCode.Value.as_str() == "#VALUE!"
+    assert ErrorCode.Ref.as_str() == "#REF!"
+    assert ErrorCode.Name.as_str() == "#NAME?"
+    assert ErrorCode.Num.as_str() == "#NUM!"
+    assert ErrorCode.Na.as_str() == "#N/A"
+    assert ErrorCode.Circ.as_str() == "#CIRC!"
+}
+
+test "frozen model values and maps" {
+    let wb = Workbook.new()
+    assert wb.sheets.len() == 1
+    assert wb.active_sheet == 0
+    assert wb.sheets[0].name == "Sheet1"
+
+    let sheet = Sheet.new("Budget")
+    let addr = CellAddr { col: 1, row: 1 }
+    let zero_style: StyleId = 0
+    let sid: StyleId = match StyleId.check(1) {
+        .Some(id) => id
+        .None => zero_style
+    }
+    sheet.inputs.insert(addr, CellInput.Number(1200.0))
+    sheet.inputs.insert(CellAddr { col: 0, row: 0 }, CellInput.Text("Monthly budget"))
+    let col0: Col = 0
+    let row0: Row = 0
+    sheet.styles.insert(addr, sid)
+    sheet.col_widths.insert(col0, 24)
+    sheet.row_heights.insert(row0, 30)
+    assert sheet.inputs.len() == 2
+    assert sheet.inputs.contains(addr)
+    assert sheet.styles.lookup(addr) == .Some(sid)
+    assert sheet.col_widths.lookup(col0) == .Some(24)
+    assert sheet.row_heights.lookup(row0) == .Some(30)
+
+    let key = CellKey { sheet: 0, addr: addr }
+    assert key.sheet == 0 && key.addr == addr
+
+    let input_a = CellInput.Number(1.5)
+    let input_b = CellInput.Number(1.5)
+    let input_c = CellInput.Formula("=SUM(A1:B2)")
+    assert input_a == input_b
+    assert input_a != input_c
+
+    let value = Value.Error(ErrorCode.Circ)
+    let same_value = Value.Error(ErrorCode.Circ)
+    assert value == same_value
+    assert Value.Empty != Value.Number(0.0)
+    assert Value.Bool(true) != Value.Bool(false)
+    assert Value.Text("x") != Value.Text("y")
+}
+
+test "formula AST and mutation types" {
+    let ref_start = CellRef { col: 0, row: 0, abs_col: true, abs_row: true }
+    let ref_end = CellRef { col: 1, row: 1, abs_col: false, abs_row: false }
+    let expr = Expr.BinaryOp {
+        op: .Add
+        left: Expr.UnaryOp { op: .Neg, expr: Expr.Number(2.0) }
+        right: Expr.FuncCall { name: "SUM", args: [Expr.RangeRef(ref_start, ref_end)] }
+    }
+    let same = Expr.BinaryOp {
+        op: .Add
+        left: Expr.UnaryOp { op: .Neg, expr: Expr.Number(2.0) }
+        right: Expr.FuncCall { name: "SUM", args: [Expr.RangeRef(ref_start, ref_end)] }
+    }
+    assert expr == same
+    assert Expr.Bool(true) != Expr.Number(1.0)
+    assert Expr.Text("x") != Expr.Text("y")
+    assert Expr.CellRef(ref_start) != Expr.CellRef(ref_end)
+
+    let m1 = PrimitiveMutation.SetCellInput { sheet: 0, addr: CellAddr { col: 1, row: 1 }, input: CellInput.Number(5.0) }
+    let m2 = PrimitiveMutation.SetCellInput { sheet: 0, addr: CellAddr { col: 1, row: 1 }, input: CellInput.Number(5.0) }
+    assert m1 == m2
+    let m3 = PrimitiveMutation.SetCellStyle { sheet: 0, addr: CellAddr { col: 1, row: 1 }, style: 2 }
+    let m4 = PrimitiveMutation.SetColWidth { sheet: 0, col: 1, width: .Some(20) }
+    let m5 = PrimitiveMutation.SetRowHeight { sheet: 0, row: 1, height: .None }
+    assert m1 != m3
+    assert m3 != m4
+    assert m4 != m5
+
+    let diag = Diagnostic.new("E_TEST", "something failed")
+    assert diag.code == "E_TEST"
+    assert diag.message == "something failed"
+    assert diag.file.is_none() && diag.line.is_none() && diag.cell.is_none() && diag.span.is_none()
+    let located = Diagnostic {
+        code: "E_TEST"
+        message: "located"
+        file: .Some("book.hemo")
+        line: .Some(3)
+        cell: .Some(CellAddr { col: 0, row: 0 })
+        span: .Some((0, 4))
+    }
+    assert located.file.is_some()
+    assert located.line == .Some(3)
+    assert located.span == .Some((0, 4))
+}
+
+test "workbook and sheet equality" {
+    let a = Workbook.new()
+    let b = Workbook.new()
+    assert a == b
+    b.sheets[0].inputs.insert(CellAddr { col: 0, row: 0 }, CellInput.Number(1.0))
+    assert a != b
+    let c = Workbook.new()
+    let sid: StyleId = 1
+    c.sheets[0].styles.insert(CellAddr { col: 0, row: 0 }, sid)
+    assert a != c
+    assert a.sheets[0] == Sheet.new("Sheet1")
+    assert a.sheets[0] != Sheet.new("Other")
+}

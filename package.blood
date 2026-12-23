@@ -1,0 +1,5 @@
+Package {
+    name: "hemogrid"
+    version: "0.1.0"
+    entry: "cli.main"
+}
