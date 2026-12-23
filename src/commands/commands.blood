@@ -1,0 +1,1782 @@
+namespace commands
+
+// Semantic command layer shared by the interactive interface and headless CLI (Task P3A).
+// One central table-driven registry; pure validation/parse/completion/help plus
+// handlers that route all mutation/calculation/formatting work through src/engine/
+// and all file I/O through src/effects/ + src/codec/.
+
+// ---------------------------------------------------------------------------
+// Constants: diagnostic codes and documented limits
+// ---------------------------------------------------------------------------
+
+pub const E_UNKNOWN_COMMAND: str = "E_UNKNOWN_COMMAND"
+pub const E_COMMAND_SYNTAX: str = "E_COMMAND_SYNTAX"
+pub const E_USAGE: str = "E_USAGE"
+pub const E_INVALID_ARG: str = "E_INVALID_ARG"
+pub const E_INVALID_FORMAT: str = "E_INVALID_FORMAT"
+pub const E_RANGE_TOO_LARGE: str = "E_RANGE_TOO_LARGE"
+pub const E_NO_FILE: str = "E_NO_FILE"
+pub const E_NO_CLIPBOARD: str = "E_NO_CLIPBOARD"
+pub const E_UNSAVED_CHANGES: str = "E_UNSAVED_CHANGES"
+
+/// Maximum number of cells a single `format` or `paste` command may target.
+/// Ranges/pastes above this cap are rejected with `E_RANGE_TOO_LARGE` before any
+/// engine work, so unbounded A1:XFD1048576 requests cannot stall the engine.
+pub const MAX_RANGE_CELLS: u64 = 100000
+
+// ---------------------------------------------------------------------------
+// Public data types
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum CommandKind {
+    Save
+    SaveForce
+    Edit
+    EditForce
+    Quit
+    QuitForce
+    ImportCsv
+    ExportCsv
+    Goto
+    SetValue
+    Clear
+    Copy
+    Paste
+    Undo
+    Redo
+    Format
+    Width
+    Height
+    Inspect
+    Explain
+    Help
+}
+
+@derive(Eq)
+pub struct CommandSpec {
+    pub name: str
+    pub usage: str
+    pub help: str
+    pub arg_spec: str
+    pub kind: CommandKind
+}
+
+@derive(Eq)
+pub struct ParsedCommand {
+    pub name: str
+    pub args: Vec<str>
+}
+
+/// Session state shared by command invocations: the engine, file tracking,
+/// the copy/paste clipboard and the active cell used by optional arguments.
+pub struct CommandSession {
+    pub engine: engine.Engine
+    pub path: Option<str>
+    pub revision: Option<effects.FileRevision>
+    pub dirty: bool
+    pub clipboard: Option<engine.Clipboard>
+    pub active: model.CellAddr
+}
+
+/// Plain-data interface hints carried alongside every CommandResult (no closures).
+@derive(Eq)
+pub struct UiHints {
+    pub navigate: Option<model.CellAddr>
+    pub active: model.CellAddr
+    pub quit: bool
+    pub force_quit: bool
+    pub file_path: Option<str>
+    pub file_revision: Option<effects.FileRevision>
+    pub dirty: bool
+}
+
+pub struct CommandResult {
+    pub mutations_applied: u64
+    pub diagnostics: Vec<model.Diagnostic>
+    pub payload: std.json.Value
+    pub hints: UiHints
+}
+
+/// Outcome of loading a `.hemo` file: a successfully constructed engine plus
+/// revision token and any recalculation diagnostics (for example circular refs).
+pub struct LoadOutcome {
+    pub engine: engine.Engine
+    pub revision: effects.FileRevision
+    pub diagnostics: Vec<model.Diagnostic>
+}
+
+// ---------------------------------------------------------------------------
+// Small pure helpers
+// ---------------------------------------------------------------------------
+
+priv fn origin_addr() -> model.CellAddr {
+    let c: model.Col = 0
+    let r: model.Row = 0
+    model.CellAddr { col: c, row: r }
+}
+
+priv fn diag(code: str, message: str) -> model.Diagnostic {
+    model.Diagnostic {
+        code: code.clone()
+        message: message.clone()
+        file: .None
+        line: .None
+        cell: .None
+        span: .None
+    }
+}
+
+priv fn diag_add_file(d: model.Diagnostic, path: str) -> model.Diagnostic {
+    let f: Option<str> = match d.file.clone() {
+        .Some(x) => .Some(x)
+        .None => .Some(path.clone())
+    }
+    model.Diagnostic {
+        code: d.code.clone()
+        message: d.message.clone()
+        file: f
+        line: d.line
+        cell: d.cell
+        span: d.span
+    }
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+priv fn is_hex_digit(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'A' && b <= 'F') || (b >= 'a' && b <= 'f')
+}
+
+priv fn bytes_to_str(b: std.bytes.Bytes) -> Option<str> {
+    let got: Option<str> = try { .Some(b.to_str()?) } catch { std.Malformed { .. } => .None }
+    got
+}
+
+priv fn cmp_str(a: str, b: str) -> std.Ordering {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    let i: u64 = 0
+    while i < n {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x < y {
+            return .Less
+        }
+        if x > y {
+            return .Greater
+        }
+        i += 1
+    }
+    if a.len() < b.len() {
+        .Less
+    } else if a.len() > b.len() {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+priv fn sort_strs(mut xs: Vec<str>) {
+    xs.sort_by { a, b => cmp_str(a, b) }
+}
+
+// ---------------------------------------------------------------------------
+// JSON building helpers (plain-data payloads)
+// ---------------------------------------------------------------------------
+
+priv fn jstr(s: str) -> std.json.Value {
+    std.json.Value.Str { value: s.clone() }
+}
+
+priv fn jbool(b: bool) -> std.json.Value {
+    std.json.Value.Bool { value: b }
+}
+
+priv fn ju64(n: u64) -> std.json.Value {
+    std.json.Value.from_u64(n)
+}
+
+priv fn jlist(move items: Vec<std.json.Value>) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for it in move items {
+        std.buf.push(mut b, it)
+    }
+    std.json.Value.List { items: b }
+}
+
+pub fn revision_json(rev: effects.FileRevision) -> std.json.Value {
+    let o = std.json.object()
+    o.push("content_hash", ju64(rev.content_hash))
+    o.push("size", ju64(rev.size))
+    o.push("mtime_ns", std.json.Value.from_i64(rev.mtime_ns))
+    o.finish()
+}
+
+pub fn input_json(input: model.CellInput) -> std.json.Value {
+    let o = std.json.object()
+    match input {
+        .Empty => {
+            o.push("kind", jstr("empty"))
+        }
+        .Text(s) => {
+            o.push("kind", jstr("text"))
+            o.push("value", jstr(s))
+        }
+        .Number(n) => {
+            o.push("kind", jstr("number"))
+            o.push("value", std.json.Value.from_f64(n))
+        }
+        .Bool(b) => {
+            o.push("kind", jstr("bool"))
+            o.push("value", jbool(b))
+        }
+        .Formula(f) => {
+            o.push("kind", jstr("formula"))
+            o.push("value", jstr(f))
+        }
+    }
+    o.finish()
+}
+
+pub fn value_json(v: model.Value) -> std.json.Value {
+    let o = std.json.object()
+    match v {
+        .Empty => {
+            o.push("kind", jstr("empty"))
+        }
+        .Number(n) => {
+            o.push("kind", jstr("number"))
+            if std.f64.is_finite(n) {
+                o.push("value", std.json.Value.from_f64(n))
+            } else {
+                o.push("value", jstr("#NUM!"))
+            }
+        }
+        .Text(s) => {
+            o.push("kind", jstr("text"))
+            o.push("value", jstr(s))
+        }
+        .Bool(b) => {
+            o.push("kind", jstr("bool"))
+            o.push("value", jbool(b))
+        }
+        .Error(e) => {
+            o.push("kind", jstr("error"))
+            o.push("value", jstr(e.as_str()))
+        }
+    }
+    o.finish()
+}
+
+pub fn error_json(e: Option<model.ErrorCode>) -> std.json.Value {
+    match e {
+        .Some(code) => jstr(code.as_str())
+        .None => std.json.Value.Null
+    }
+}
+
+priv fn num_fmt_str(f: model.NumberFormat) -> str {
+    match f {
+        .General => "general"
+        .Number(d) => {
+            let s: str = "number:"
+            std.text.push_u64(mut s, d.to_u64())
+            s
+        }
+        .Currency => "currency"
+        .Percent => "percent"
+    }
+}
+
+priv fn align_str(a: model.Alignment) -> str {
+    match a {
+        .Auto => "auto"
+        .Left => "left"
+        .Center => "center"
+        .Right => "right"
+    }
+}
+
+pub fn style_json(style: model.Style) -> std.json.Value {
+    let o = std.json.object()
+    o.push("num_fmt", jstr(num_fmt_str(style.num_fmt)))
+    o.push("bold", jbool(style.bold))
+    match style.fill.clone() {
+        .Some(color) => o.push("fill", jstr(color))
+        .None => o.push("fill", std.json.Value.Null)
+    }
+    o.push("align", jstr(align_str(style.align)))
+    o.finish()
+}
+
+priv fn addrs_json(addrs: Vec<model.CellAddr>) -> std.json.Value {
+    let items: Vec<std.json.Value> = []
+    for a in addrs {
+        let s = model.format_cell_addr(a)
+        items.push(jstr(s))
+    }
+    jlist(items)
+}
+
+pub fn format_range(r: model.Range) -> str {
+    let a = model.format_cell_addr(r.start)
+    if r.start == r.end {
+        return a
+    }
+    let b = model.format_cell_addr(r.end)
+    std.text.concat(std.text.concat(a, ":"), b)
+}
+
+priv fn ranges_json(ranges: Vec<model.Range>) -> std.json.Value {
+    let items: Vec<std.json.Value> = []
+    for r in ranges {
+        let s = format_range(r)
+        items.push(jstr(s))
+    }
+    jlist(items)
+}
+
+// ---------------------------------------------------------------------------
+// Argument parsing helpers (A1 addresses, ranges, numbers, format tokens)
+// ---------------------------------------------------------------------------
+
+pub fn parse_addr_arg(s: str) -> Result<model.CellAddr, model.Diagnostic> {
+    model.parse_cell_addr(s)
+}
+
+pub fn parse_range_arg(s: str) -> Result<model.Range, model.Diagnostic> {
+    let colon: Option<u64> = .None
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == ':' {
+            if colon.is_none() {
+                colon = .Some(i)
+            }
+        }
+        i += 1
+    }
+    match colon {
+        .None => match model.parse_cell_addr(s) {
+            .Ok(a) => .Ok(model.Range { start: a, end: a })
+            .Err(d) => .Err(d)
+        }
+        .Some(idx) => {
+            let left: str = s[0..idx]
+            let right: str = s[idx + 1..s.len()]
+            let a: model.CellAddr = match model.parse_cell_addr(left) {
+                .Ok(v) => v
+                .Err(d) => return .Err(d)
+            }
+            let b: model.CellAddr = match model.parse_cell_addr(right) {
+                .Ok(v) => v
+                .Err(d) => return .Err(d)
+            }
+            .Ok(model.Range.normalize(a, b))
+        }
+    }
+}
+
+priv fn parse_u16_decimal(s: str) -> Option<u16> {
+    if s.len() == 0 || s.len() > 10 {
+        return .None
+    }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' {
+            return .None
+        }
+        n = n * 10 + (b - '0').to_u64()
+        if n > 65535 {
+            return .None
+        }
+        i += 1
+    }
+    .Some(n.to_u16())
+}
+
+priv fn parse_u8_decimal(s: str) -> Option<u8> {
+    if s.len() == 0 || s.len() > 7 {
+        return .None
+    }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' {
+            return .None
+        }
+        n = n * 10 + (b - '0').to_u64()
+        if n > 255 {
+            return .None
+        }
+        i += 1
+    }
+    .Some(n.to_u8())
+}
+
+priv fn valid_fill_color(color: str) -> bool {
+    if color.len() != 7 || color.byte(0) != '#' {
+        return false
+    }
+    let i: u64 = 1
+    while i < 7 {
+        if !is_hex_digit(color.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn parse_format_token(tok: str) -> Result<engine.FormatOp, str> {
+    if tok == "general" {
+        return .Ok(engine.FormatOp.General)
+    }
+    if tok == "number" {
+        return .Ok(engine.FormatOp.Number(0))
+    }
+    if tok.starts_with("number:") {
+        let tail: str = tok[7..tok.len()]
+        match parse_u8_decimal(tail) {
+            .Some(d) => return .Ok(engine.FormatOp.Number(d))
+            .None => return .Err("number decimals must be an integer 0-255")
+        }
+    }
+    if tok == "currency" {
+        return .Ok(engine.FormatOp.Currency)
+    }
+    if tok == "percent" {
+        return .Ok(engine.FormatOp.Percent)
+    }
+    if tok == "bold" {
+        return .Ok(engine.FormatOp.Bold)
+    }
+    if tok == "align:left" {
+        return .Ok(engine.FormatOp.Align(model.Alignment.Left))
+    }
+    if tok == "align:center" {
+        return .Ok(engine.FormatOp.Align(model.Alignment.Center))
+    }
+    if tok == "align:right" {
+        return .Ok(engine.FormatOp.Align(model.Alignment.Right))
+    }
+    if tok.starts_with("fill:") {
+        let color: str = tok[5..tok.len()]
+        if valid_fill_color(color) {
+            return .Ok(engine.FormatOp.Fill(color.clone()))
+        }
+        return .Err("fill must be #RRGGBB (7 characters: # plus 6 hex digits)")
+    }
+    .Err("Unknown format token; expected general, number[:decimals], currency, percent, bold, align:left|center|right, or fill:#RRGGBB")
+}
+
+priv fn parse_number_literal(s: str) -> Option<f64> {
+    if s.len() == 0 {
+        return .None
+    }
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if is_ws(b) {
+            return .None
+        }
+        i += 1
+    }
+    let parsed: Option<f64> = try { .Some(std.num.parse_f64(s)?) } catch { std.Malformed { .. } => .None }
+    match parsed {
+        .Some(n) => {
+            if std.f64.is_finite(n) {
+                .Some(n)
+            } else {
+                .None
+            }
+        }
+        .None => .None
+    }
+}
+
+priv fn eq_ascii_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x >= 'A' && x <= 'Z' {
+            x = x + 32
+        }
+        if y >= 'A' && y <= 'Z' {
+            y = y + 32
+        }
+        if x != y {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn parse_set_value(raw: str) -> model.CellInput {
+    if raw.len() > 0 && raw.byte(0) == '=' {
+        return model.CellInput.Formula(raw.clone())
+    }
+    if eq_ascii_ci(raw, "true") {
+        return model.CellInput.Bool(true)
+    }
+    if eq_ascii_ci(raw, "false") {
+        return model.CellInput.Bool(false)
+    }
+    match parse_number_literal(raw) {
+        .Some(n) => model.CellInput.Number(n)
+        .None => model.CellInput.Text(raw.clone())
+    }
+}
+
+priv fn range_cell_count(r: model.Range) -> u64 {
+    let width: u32 = r.end.col - r.start.col + 1
+    let height: u32 = r.end.row - r.start.row + 1
+    width.to_u64() * height.to_u64()
+}
+
+// ---------------------------------------------------------------------------
+// Command line parser (with or without leading ':'), quotes and escaping
+// ---------------------------------------------------------------------------
+
+pub fn parse_command_line(line: str) -> Result<ParsedCommand, model.Diagnostic> {
+    let i: u64 = 0
+    while i < line.len() && is_ws(line.byte(i)) {
+        i += 1
+    }
+    if i < line.len() && line.byte(i) == ':' {
+        i += 1
+    }
+    let tokens: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let token_open = false
+    let quote: u8 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if quote == '"' {
+            if b == '"' {
+                quote = 0
+                i += 1
+            } else if b == '\\' {
+                if i + 1 >= line.len() {
+                    return .Err(diag(E_COMMAND_SYNTAX, "Unterminated escape sequence in quoted argument"))
+                }
+                let e = line.byte(i + 1)
+                if e == '\\' {
+                    cur.push_byte('\\')
+                } else if e == '"' {
+                    cur.push_byte('"')
+                } else if e == 'n' {
+                    cur.push_byte('\n')
+                } else if e == 'r' {
+                    cur.push_byte('\r')
+                } else if e == 't' {
+                    cur.push_byte('\t')
+                } else {
+                    return .Err(diag(E_COMMAND_SYNTAX, "Unknown escape sequence in quoted argument"))
+                }
+                i += 2
+            } else if b == '\n' || b == '\r' {
+                return .Err(diag(E_COMMAND_SYNTAX, "Unescaped newline in quoted argument"))
+            } else {
+                cur.push_byte(b)
+                i += 1
+            }
+        } else if quote == '\'' {
+            if b == '\'' {
+                quote = 0
+                i += 1
+            } else if b == '\n' || b == '\r' {
+                return .Err(diag(E_COMMAND_SYNTAX, "Unescaped newline in quoted argument"))
+            } else {
+                cur.push_byte(b)
+                i += 1
+            }
+        } else if is_ws(b) {
+            if token_open {
+                let tok: str = match bytes_to_str(cur) {
+                    .Some(s) => s
+                    .None => return .Err(diag(E_COMMAND_SYNTAX, "Invalid UTF-8 in command argument"))
+                }
+                tokens.push(tok)
+                cur.clear()
+                token_open = false
+            }
+            i += 1
+        } else if b == '"' {
+            quote = '"'
+            token_open = true
+            i += 1
+        } else if b == '\'' {
+            quote = '\''
+            token_open = true
+            i += 1
+        } else {
+            cur.push_byte(b)
+            token_open = true
+            i += 1
+        }
+    }
+    if quote != 0 {
+        return .Err(diag(E_COMMAND_SYNTAX, "Unterminated quoted argument"))
+    }
+    if token_open {
+        let tok: str = match bytes_to_str(cur) {
+            .Some(s) => s
+            .None => return .Err(diag(E_COMMAND_SYNTAX, "Invalid UTF-8 in command argument"))
+        }
+        tokens.push(tok)
+    }
+    if tokens.len() == 0 {
+        return .Err(diag(E_COMMAND_SYNTAX, "Empty command"))
+    }
+    let name: str = tokens[0].clone()
+    let args: Vec<str> = []
+    let k: u64 = 1
+    while k < tokens.len() {
+        args.push(tokens[k].clone())
+        k += 1
+    }
+    .Ok(ParsedCommand { name: name, args: args })
+}
+
+// ---------------------------------------------------------------------------
+// Central command registry table
+// ---------------------------------------------------------------------------
+
+pub fn registry() -> Vec<CommandSpec> {
+    let specs: Vec<CommandSpec> = []
+
+    specs.push(CommandSpec {
+        name: "w"
+        usage: "w [path]"
+        help: "Save the workbook atomically to its current path (or path). Revision-checked: refuses with E_REVISION_CONFLICT when the file changed on disk since load; use w! to overwrite."
+        arg_spec: "[path]"
+        kind: .Save
+    })
+    specs.push(CommandSpec {
+        name: "w!"
+        usage: "w! [path]"
+        help: "Force-save the workbook atomically, overwriting any external change on disk."
+        arg_spec: "[path]"
+        kind: .SaveForce
+    })
+    specs.push(CommandSpec {
+        name: "e"
+        usage: "e [path]"
+        help: "Open or reload a .hemo workbook from path (or the current path). Refuses to discard unsaved changes; use e! to discard."
+        arg_spec: "[path]"
+        kind: .Edit
+    })
+    specs.push(CommandSpec {
+        name: "e!"
+        usage: "e! [path]"
+        help: "Open or reload a .hemo workbook, discarding any unsaved changes in the current buffer."
+        arg_spec: "[path]"
+        kind: .EditForce
+    })
+    specs.push(CommandSpec {
+        name: "q"
+        usage: "q"
+        help: "Quit when there are no unsaved changes; refuses with E_UNSAVED_CHANGES otherwise."
+        arg_spec: "none"
+        kind: .Quit
+    })
+    specs.push(CommandSpec {
+        name: "q!"
+        usage: "q!"
+        help: "Quit immediately, discarding unsaved changes."
+        arg_spec: "none"
+        kind: .QuitForce
+    })
+    specs.push(CommandSpec {
+        name: "import"
+        usage: "import <csv>"
+        help: "Read a CSV file through the effects boundary, replace the active workbook buffer with the imported values, clear undo history and mark the session dirty."
+        arg_spec: "<csv path>"
+        kind: .ImportCsv
+    })
+    specs.push(CommandSpec {
+        name: "export"
+        usage: "export <csv>"
+        help: "Evaluate the active sheet and atomically write its values as RFC-4180 CSV to the given path."
+        arg_spec: "<csv path>"
+        kind: .ExportCsv
+    })
+    specs.push(CommandSpec {
+        name: "goto"
+        usage: "goto <A1>"
+        help: "Set the active cell to the given A1 address and emit a navigation hint."
+        arg_spec: "<A1>"
+        kind: .Goto
+    })
+    specs.push(CommandSpec {
+        name: "set"
+        usage: "set <A1> <value|formula>"
+        help: "Set a cell input. A value starting with = is parsed as a formula; true/false (case-insensitive) are booleans; finite numeric literals are numbers; everything else is text. Quote values containing spaces."
+        arg_spec: "<A1> <value|formula>"
+        kind: .SetValue
+    })
+    specs.push(CommandSpec {
+        name: "clear"
+        usage: "clear [A1|Range]"
+        help: "Clear cell inputs in the target range (defaults to the active cell) as one engine transaction."
+        arg_spec: "[A1|A1:B2]"
+        kind: .Clear
+    })
+    specs.push(CommandSpec {
+        name: "copy"
+        usage: "copy [A1|Range]"
+        help: "Copy cell inputs from the target range (defaults to the active cell) into the session clipboard."
+        arg_spec: "[A1|A1:B2]"
+        kind: .Copy
+    })
+    specs.push(CommandSpec {
+        name: "paste"
+        usage: "paste [A1]"
+        help: "Paste the clipboard with its top-left anchored at A1 (defaults to the active cell), translating relative formula references in the engine."
+        arg_spec: "[A1]"
+        kind: .Paste
+    })
+    specs.push(CommandSpec {
+        name: "undo"
+        usage: "undo"
+        help: "Undo the last engine transaction."
+        arg_spec: "none"
+        kind: .Undo
+    })
+    specs.push(CommandSpec {
+        name: "redo"
+        usage: "redo"
+        help: "Redo the last undone engine transaction."
+        arg_spec: "none"
+        kind: .Redo
+    })
+    specs.push(CommandSpec {
+        name: "format"
+        usage: "format <A1|Range> <token>"
+        help: "Apply one formatting property to a target range of at most 100000 cells. Tokens: general, number[:decimals 0-255], currency, percent, bold, align:left|center|right, fill:#RRGGBB."
+        arg_spec: "<A1|A1:B2> <general|number[:decimals]|currency|percent|bold|align:left|align:center|align:right|fill:#RRGGBB>"
+        kind: .Format
+    })
+    specs.push(CommandSpec {
+        name: "width"
+        usage: "width <Col> <u16>"
+        help: "Set a column width (0-65535). Column letters are uppercase A-XFD."
+        arg_spec: "<Col A-XFD> <0-65535>"
+        kind: .Width
+    })
+    specs.push(CommandSpec {
+        name: "height"
+        usage: "height <Row> <u16>"
+        help: "Set a row height (0-65535). Rows are 1-1048576."
+        arg_spec: "<Row 1-1048576> <0-65535>"
+        kind: .Height
+    })
+    specs.push(CommandSpec {
+        name: "inspect"
+        usage: "inspect <A1>"
+        help: "Return a cell's input, computed value, display text, resolved style, precedents, range subscriptions and dependents."
+        arg_spec: "<A1>"
+        kind: .Inspect
+    })
+    specs.push(CommandSpec {
+        name: "explain"
+        usage: "explain <A1>"
+        help: "Trace a cell's evaluation dependencies, error origin and truncation state."
+        arg_spec: "<A1>"
+        kind: .Explain
+    })
+    specs.push(CommandSpec {
+        name: "help"
+        usage: "help [command]"
+        help: "List all commands with their usage and help, or show details for one command."
+        arg_spec: "[command]"
+        kind: .Help
+    })
+
+    specs
+}
+
+pub fn commands() -> Vec<CommandSpec> {
+    registry()
+}
+
+pub fn command_names() -> Vec<str> {
+    let names: Vec<str> = []
+    for s in registry() {
+        names.push(s.name.clone())
+    }
+    names
+}
+
+pub fn find(name: str) -> Option<CommandSpec> {
+    for s in move registry() {
+        if s.name == name {
+            return .Some(s)
+        }
+    }
+    .None
+}
+
+pub fn help(cmd: Option<str>) -> Result<Vec<CommandSpec>, model.Diagnostic> {
+    match cmd {
+        .None => .Ok(registry())
+        .Some(name) => match find(name) {
+            .Some(spec) => {
+                let out: Vec<CommandSpec> = []
+                out.push(spec)
+                .Ok(out)
+            }
+            .None => {
+                let msg: str = "Unknown command: $name"
+                .Err(diag(E_UNKNOWN_COMMAND, msg))
+            }
+        }
+    }
+}
+
+pub fn help_text(cmd: Option<str>) -> Result<str, model.Diagnostic> {
+    let specs = match help(cmd) {
+        .Ok(v) => v
+        .Err(d) => return .Err(d)
+    }
+    let out: str = ""
+    for sp in specs {
+        if out.len() > 0 {
+            std.text.push(mut out, "\n\n")
+        }
+        std.text.push(mut out, sp.usage)
+        std.text.push(mut out, "\n  ")
+        std.text.push(mut out, sp.help)
+        std.text.push(mut out, "\n  args: ")
+        std.text.push(mut out, sp.arg_spec)
+    }
+    .Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Completion
+// ---------------------------------------------------------------------------
+
+priv fn format_candidates() -> Vec<str> {
+    let xs: Vec<str> = []
+    xs.push("general")
+    xs.push("number")
+    let d: u64 = 0
+    while d <= 255 {
+        let tok: str = "number:"
+        std.text.push_u64(mut tok, d)
+        xs.push(tok)
+        d += 1
+    }
+    xs.push("currency")
+    xs.push("percent")
+    xs.push("bold")
+    xs.push("align:left")
+    xs.push("align:center")
+    xs.push("align:right")
+    xs.push("fill:#000000")
+    xs.push("fill:#FFFFFF")
+    xs
+}
+
+priv fn filter_starts(move candidates: Vec<str>, prefix: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in move candidates {
+        if c.starts_with(prefix) {
+            out.push(c)
+        }
+    }
+    sort_strs(mut out)
+    out
+}
+
+// Lenient word scanner for completion; returns (tokens, ended_with_space).
+priv fn split_words_lenient(s: str) -> (Vec<str>, bool) {
+    let tokens: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let open = false
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if quote == '"' {
+            if b == '"' {
+                quote = 0
+                i += 1
+            } else if b == '\\' && i + 1 < s.len() {
+                cur.push_byte(s.byte(i + 1))
+                i += 2
+            } else {
+                cur.push_byte(b)
+                i += 1
+            }
+        } else if quote == '\'' {
+            if b == '\'' {
+                quote = 0
+                i += 1
+            } else {
+                cur.push_byte(b)
+                i += 1
+            }
+        } else if is_ws(b) {
+            if open {
+                match bytes_to_str(cur) {
+                    .Some(tok) => tokens.push(tok)
+                    .None => ()
+                }
+                cur.clear()
+                open = false
+            }
+            i += 1
+        } else if b == '"' {
+            quote = '"'
+            open = true
+            i += 1
+        } else if b == '\'' {
+            quote = '\''
+            open = true
+            i += 1
+        } else {
+            cur.push_byte(b)
+            open = true
+            i += 1
+        }
+    }
+    let ended_space = !open
+    if open {
+        match bytes_to_str(cur) {
+            .Some(tok) => tokens.push(tok)
+            .None => ()
+        }
+    }
+    (tokens, ended_space)
+}
+
+pub fn complete(prefix: str) -> Vec<str> {
+    let i: u64 = 0
+    while i < prefix.len() && is_ws(prefix.byte(i)) {
+        i += 1
+    }
+    if i < prefix.len() && prefix.byte(i) == ':' {
+        i += 1
+    }
+    let rest: str = prefix[i..prefix.len()]
+    let pair = split_words_lenient(rest)
+    let tokens = pair.0
+    let trailing = pair.1
+
+    if tokens.len() == 0 {
+        return filter_starts(command_names(), "")
+    }
+    if tokens.len() == 1 && !trailing {
+        return filter_starts(command_names(), tokens[0])
+    }
+
+    let cmd_name: str = tokens[0].clone()
+    let arg_index: u64 = if trailing {
+        tokens.len() - 1
+    } else {
+        tokens.len() - 2
+    }
+    let partial: str = if trailing {
+        ""
+    } else {
+        tokens[tokens.len() - 1].clone()
+    }
+
+    if cmd_name == "help" {
+        if arg_index == 0 {
+            return filter_starts(command_names(), partial)
+        }
+        let empty: Vec<str> = []
+        return empty
+    }
+    if cmd_name == "format" {
+        if arg_index == 1 {
+            return filter_starts(format_candidates(), partial)
+        }
+        let empty: Vec<str> = []
+        return empty
+    }
+    let empty: Vec<str> = []
+    empty
+}
+
+// ---------------------------------------------------------------------------
+// Session construction / file loading helpers
+// ---------------------------------------------------------------------------
+
+pub fn CommandSession.new(move eng: engine.Engine) -> CommandSession {
+    CommandSession {
+        engine: eng
+        path: .None
+        revision: .None
+        dirty: false
+        clipboard: .None
+        active: origin_addr()
+    }
+}
+
+pub fn CommandSession.empty() -> CommandSession {
+    CommandSession.new(engine.Engine.empty())
+}
+
+/// Load and parse a `.hemo` file through the effects boundary and codec.
+/// Err contains only fatal I/O or parse diagnostics; Ok may still carry
+/// recalculation diagnostics (for example circular references).
+pub fn load_outcome(path: str) -> Result<LoadOutcome, Vec<model.Diagnostic>> needs { effects.FileSystem } {
+    let loaded: effects.LoadedText = match effects.load_text(path) {
+        .Ok(v) => v
+        .Err(d) => {
+            let ds: Vec<model.Diagnostic> = []
+            ds.push(d)
+            return .Err(ds)
+        }
+    }
+    let wb: model.Workbook = match codec.parse_hemo(loaded.content) {
+        .Ok(w) => w
+        .Err(ds) => {
+            let tagged: Vec<model.Diagnostic> = []
+            for d in ds {
+                tagged.push(diag_add_file(d, path))
+            }
+            return .Err(tagged)
+        }
+    }
+    let pair = engine.Engine.from_workbook(wb)
+    .Ok(LoadOutcome {
+        engine: pair.0
+        revision: loaded.revision
+        diagnostics: pair.1
+    })
+}
+
+pub fn open_session(path: str) -> Result<CommandSession, Vec<model.Diagnostic>> needs { effects.FileSystem } {
+    match load_outcome(path) {
+        .Err(ds) => .Err(ds)
+        .Ok(out) => {
+            let sess = CommandSession {
+                engine: out.engine
+                path: .Some(path.clone())
+                revision: .Some(out.revision)
+                dirty: false
+                clipboard: .None
+                active: origin_addr()
+            }
+            .Ok(sess)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Result builders
+// ---------------------------------------------------------------------------
+
+priv fn make_result(session: CommandSession, mutations: u64, move diags: Vec<model.Diagnostic>, move payload: std.json.Value) -> CommandResult {
+    CommandResult {
+        mutations_applied: mutations
+        diagnostics: diags
+        payload: payload
+        hints: UiHints {
+            navigate: .None
+            active: session.active
+            quit: false
+            force_quit: false
+            file_path: session.path.clone()
+            file_revision: session.revision
+            dirty: session.dirty
+        }
+    }
+}
+
+priv fn fail_result(session: CommandSession, move diags: Vec<model.Diagnostic>) -> CommandResult {
+    let o = std.json.object()
+    if diags.len() > 0 {
+        o.push("error", jstr(diags[0].code.clone()))
+        o.push("message", jstr(diags[0].message.clone()))
+    }
+    make_result(session, 0, diags, o.finish())
+}
+
+priv fn fail_one(session: CommandSession, d: model.Diagnostic) -> CommandResult {
+    let ds: Vec<model.Diagnostic> = []
+    ds.push(d.clone())
+    fail_result(session, ds)
+}
+
+priv fn check_argc(name: str, usage: str, args: Vec<str>, min: u64, max: u64) -> Option<model.Diagnostic> {
+    let n = args.len()
+    if n < min {
+        let msg: str = "Missing required arguments for $name. Usage: $usage"
+        .Some(diag(E_USAGE, msg))
+    } else if n > max {
+        let msg: str = "Too many arguments for $name. Usage: $usage"
+        .Some(diag(E_USAGE, msg))
+    } else {
+        .None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Handlers: file & session
+// ---------------------------------------------------------------------------
+
+priv fn cmd_save(mut session: CommandSession, force: bool, args: Vec<str>, spec: CommandSpec) -> CommandResult needs { effects.FileSystem } {
+    match check_argc(spec.name, spec.usage, args, 0, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let target: Option<str> = if args.len() == 1 {
+        .Some(args[0].clone())
+    } else {
+        session.path.clone()
+    }
+    let path: str = match target {
+        .Some(p) => p
+        .None => return fail_one(session, diag(E_NO_FILE, "No file path; use e <path> or w <path> first"))
+    }
+    if path.len() == 0 {
+        return fail_one(session, diag(E_INVALID_ARG, "File path must not be empty"))
+    }
+    let same_path = match session.path.clone() {
+        .Some(p) => p == path
+        .None => false
+    }
+    let content: str = codec.write_hemo(session.engine.workbook)
+    let written: Result<effects.FileRevision, model.Diagnostic> = if force {
+        effects.write_force(path, content)
+    } else if same_path {
+        match session.revision {
+            .Some(rev) => effects.write_if_unchanged(path, content, rev)
+            .None => effects.write_atomic(path, content)
+        }
+    } else {
+        effects.write_atomic(path, content)
+    }
+    match written {
+        .Err(d) => fail_one(session, d)
+        .Ok(rev) => {
+            session.path = .Some(path.clone())
+            session.revision = .Some(rev)
+            session.dirty = false
+            let o = std.json.object()
+            o.push("path", jstr(path))
+            o.push("revision", revision_json(rev))
+            o.push("dirty", jbool(false))
+            o.push("forced", jbool(force))
+            make_result(session, 0, [], o.finish())
+        }
+    }
+}
+
+priv fn cmd_edit(mut session: CommandSession, force: bool, args: Vec<str>, spec: CommandSpec) -> CommandResult needs { effects.FileSystem } {
+    match check_argc(spec.name, spec.usage, args, 0, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    if !force && session.dirty {
+        return fail_one(session, diag(E_UNSAVED_CHANGES, "Unsaved changes; use e! to discard changes"))
+    }
+    let target: Option<str> = if args.len() == 1 {
+        .Some(args[0].clone())
+    } else {
+        session.path.clone()
+    }
+    let path: str = match target {
+        .Some(p) => p
+        .None => return fail_one(session, diag(E_NO_FILE, "No file path; use e <path>"))
+    }
+    if path.len() == 0 {
+        return fail_one(session, diag(E_INVALID_ARG, "File path must not be empty"))
+    }
+    match load_outcome(path) {
+        .Err(ds) => fail_result(session, ds)
+        .Ok(out) => {
+            let rev = out.revision
+            let diags = out.diagnostics
+            let cells: u64 = {
+                let idx = active_index_of(out.engine)
+                out.engine.workbook.sheets[idx].inputs.len()
+            }
+            session.engine = out.engine
+            session.path = .Some(path.clone())
+            session.revision = .Some(rev)
+            session.dirty = false
+            session.active = origin_addr()
+            let o = std.json.object()
+            o.push("path", jstr(path))
+            o.push("revision", revision_json(rev))
+            o.push("dirty", jbool(false))
+            o.push("cells", ju64(cells))
+            make_result(session, 0, diags, o.finish())
+        }
+    }
+}
+
+priv fn cmd_quit(mut session: CommandSession, force: bool, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 0, 0) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    if !force && session.dirty {
+        return fail_one(session, diag(E_UNSAVED_CHANGES, "Unsaved changes; use q! to quit without saving or w to save"))
+    }
+    let o = std.json.object()
+    o.push("quit", jbool(true))
+    o.push("forced", jbool(force))
+    o.push("dirty", jbool(session.dirty))
+    let r = make_result(session, 0, [], o.finish())
+    r.hints.quit = true
+    r.hints.force_quit = force
+    r
+}
+
+priv fn active_index_of(e: engine.Engine) -> u64 {
+    let a = e.workbook.active_sheet.to_u64()
+    if a < e.workbook.sheets.len() {
+        a
+    } else {
+        0
+    }
+}
+
+priv fn cmd_import(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult needs { effects.FileSystem } {
+    match check_argc(spec.name, spec.usage, args, 1, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let csv_path: str = args[0].clone()
+    if csv_path.len() == 0 {
+        return fail_one(session, diag(E_INVALID_ARG, "CSV path must not be empty"))
+    }
+    let text: str = match effects.read_text(csv_path) {
+        .Ok(t) => t
+        .Err(d) => return fail_one(session, d)
+    }
+    let wb: model.Workbook = match codec.import_csv(text) {
+        .Ok(w) => w
+        .Err(d) => return fail_one(session, diag_add_file(d, csv_path))
+    }
+    let new_engine = engine.Engine.new(wb)
+    let cells: u64 = {
+        let idx = active_index_of(new_engine)
+        new_engine.workbook.sheets[idx].inputs.len()
+    }
+    session.engine = new_engine
+    session.dirty = true
+    session.clipboard = .None
+    session.active = origin_addr()
+    let o = std.json.object()
+    o.push("csv", jstr(csv_path))
+    o.push("cells", ju64(cells))
+    o.push("dirty", jbool(true))
+    make_result(session, 0, [], o.finish())
+}
+
+/// Format the active sheet's populated cells as RFC-4180 CSV using style-aware
+/// display strings from the shared engine. Returns `(csv_text, exported_cell_count)`.
+pub fn export_csv_text(eng: engine.Engine) -> (str, u64) {
+    let idx = active_index_of(eng)
+    let values: Map<model.CellAddr, model.Value> = Map.new()
+    let cells: u64 = 0
+    for key in eng.workbook.sheets[idx].inputs.keys_view() {
+        let keep = match eng.workbook.sheets[idx].inputs.get_view(key) {
+            .Some(v) => !(v is .Empty)
+            .None => false
+        }
+        if keep {
+            let display: str = engine.cell_display(eng, key)
+            values.insert(key, model.Value.Text(display))
+            cells += 1
+        }
+    }
+    let csv_text: str = codec.export_csv(eng.workbook.sheets[idx], values)
+    (csv_text, cells)
+}
+
+priv fn cmd_export(session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult needs { effects.FileSystem } {
+    match check_argc(spec.name, spec.usage, args, 1, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let csv_path: str = args[0].clone()
+    if csv_path.len() == 0 {
+        return fail_one(session, diag(E_INVALID_ARG, "CSV path must not be empty"))
+    }
+    let exported = export_csv_text(session.engine)
+    let csv_text: str = exported.0
+    let cell_count: u64 = exported.1
+    match effects.write_atomic(csv_path, csv_text) {
+        .Err(d) => fail_one(session, d)
+        .Ok(rev) => {
+            let o = std.json.object()
+            o.push("csv", jstr(csv_path))
+            o.push("bytes", ju64(csv_text.len()))
+            o.push("cells", ju64(cell_count))
+            o.push("revision", revision_json(rev))
+            make_result(session, 0, [], o.finish())
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Handlers: navigation & editing
+// ---------------------------------------------------------------------------
+
+priv fn cmd_goto(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 1, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let addr: model.CellAddr = match parse_addr_arg(args[0]) {
+        .Ok(a) => a
+        .Err(d) => return fail_one(session, d)
+    }
+    session.active = addr
+    let o = std.json.object()
+    o.push("addr", jstr(model.format_cell_addr(addr)))
+    o.push("col", ju64(addr.col.to_u64()))
+    o.push("row", ju64(addr.row.to_u64()))
+    let r = make_result(session, 0, [], o.finish())
+    r.hints.navigate = .Some(addr)
+    r
+}
+
+priv fn cmd_set(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 2, 2) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let addr: model.CellAddr = match parse_addr_arg(args[0]) {
+        .Ok(a) => a
+        .Err(d) => return fail_one(session, d)
+    }
+    let input: model.CellInput = parse_set_value(args[1])
+    let tr = session.engine.set_input(addr, input)
+    let committed = tr.committed
+    let applied = tr.mutations_applied
+    let diags = tr.diagnostics
+    if !committed {
+        return fail_result(session, diags)
+    }
+    if applied > 0 {
+        session.dirty = true
+    }
+    let o = std.json.object()
+    o.push("addr", jstr(model.format_cell_addr(addr)))
+    o.push("input", input_json(input))
+    o.push("value", value_json(engine.cell_value(session.engine, addr)))
+    o.push("display", jstr(engine.cell_display(session.engine, addr)))
+    make_result(session, applied, diags, o.finish())
+}
+
+priv fn target_range(args: Vec<str>, active: model.CellAddr, index: u64) -> Result<model.Range, model.Diagnostic> {
+    if args.len() <= index {
+        return .Ok(model.Range { start: active, end: active })
+    }
+    parse_range_arg(args[index])
+}
+
+priv fn cmd_clear(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 0, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let range: model.Range = match target_range(args, session.active, 0) {
+        .Ok(r) => r
+        .Err(d) => return fail_one(session, d)
+    }
+    let tr = session.engine.clear_range(range)
+    let committed = tr.committed
+    let applied = tr.mutations_applied
+    let diags = tr.diagnostics
+    if !committed {
+        return fail_result(session, diags)
+    }
+    if applied > 0 {
+        session.dirty = true
+    }
+    let o = std.json.object()
+    o.push("range", jstr(format_range(range)))
+    o.push("cleared", ju64(applied))
+    make_result(session, applied, diags, o.finish())
+}
+
+priv fn cmd_copy(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 0, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let range: model.Range = match target_range(args, session.active, 0) {
+        .Ok(r) => r
+        .Err(d) => return fail_one(session, d)
+    }
+    let clip = session.engine.copy_range(range)
+    let w = clip.width
+    let h = clip.height
+    let n = clip.cells.len()
+    session.clipboard = .Some(clip)
+    let o = std.json.object()
+    o.push("range", jstr(format_range(range)))
+    o.push("width", ju64(w.to_u64()))
+    o.push("height", ju64(h.to_u64()))
+    o.push("cells", ju64(n))
+    make_result(session, 0, [], o.finish())
+}
+
+priv fn cmd_paste(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 0, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let target: model.CellAddr = if args.len() == 1 {
+        match parse_addr_arg(args[0]) {
+            .Ok(a) => a
+            .Err(d) => return fail_one(session, d)
+        }
+    } else {
+        session.active
+    }
+    let clip: engine.Clipboard = match session.clipboard.clone() {
+        .Some(c) => c
+        .None => return fail_one(session, diag(E_NO_CLIPBOARD, "Clipboard is empty; use copy first"))
+    }
+    let area: u64 = clip.width.to_u64() * clip.height.to_u64()
+    if area > MAX_RANGE_CELLS {
+        return fail_one(session, diag(E_RANGE_TOO_LARGE, "Paste target exceeds the 100000-cell limit"))
+    }
+    let tr = session.engine.paste(clip, target)
+    let committed = tr.committed
+    let applied = tr.mutations_applied
+    let diags = tr.diagnostics
+    if !committed {
+        return fail_result(session, diags)
+    }
+    if applied > 0 {
+        session.dirty = true
+    }
+    let o = std.json.object()
+    o.push("target", jstr(model.format_cell_addr(target)))
+    o.push("pasted", ju64(applied))
+    make_result(session, applied, diags, o.finish())
+}
+
+priv fn cmd_undo(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 0, 0) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let depth = session.engine.undo_stack.len()
+    let count: u64 = if depth > 0 {
+        match session.engine.undo_stack.get_view(depth - 1) {
+            .Some(entry) => entry.before.len()
+            .None => 0
+        }
+    } else {
+        0
+    }
+    let changed = session.engine.undo()
+    if changed {
+        session.dirty = true
+    }
+    let o = std.json.object()
+    o.push("undone", jbool(changed))
+    o.push("restored", ju64(if changed { count } else { 0 }))
+    make_result(session, if changed { count } else { 0 }, [], o.finish())
+}
+
+priv fn cmd_redo(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 0, 0) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let depth = session.engine.redo_stack.len()
+    let count: u64 = if depth > 0 {
+        match session.engine.redo_stack.get_view(depth - 1) {
+            .Some(entry) => entry.after.len()
+            .None => 0
+        }
+    } else {
+        0
+    }
+    let changed = session.engine.redo()
+    if changed {
+        session.dirty = true
+    }
+    let o = std.json.object()
+    o.push("redone", jbool(changed))
+    o.push("reapplied", ju64(if changed { count } else { 0 }))
+    make_result(session, if changed { count } else { 0 }, [], o.finish())
+}
+
+// ---------------------------------------------------------------------------
+// Handlers: formatting & layout
+// ---------------------------------------------------------------------------
+
+priv fn cmd_format(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 2, 2) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let range: model.Range = match parse_range_arg(args[0]) {
+        .Ok(r) => r
+        .Err(d) => return fail_one(session, d)
+    }
+    let cells = range_cell_count(range)
+    if cells > MAX_RANGE_CELLS {
+        return fail_one(session, diag(E_RANGE_TOO_LARGE, "Format range exceeds the 100000-cell limit"))
+    }
+    let op: engine.FormatOp = match parse_format_token(args[1]) {
+        .Ok(v) => v
+        .Err(msg) => return fail_one(session, diag(E_INVALID_FORMAT, msg))
+    }
+    let tr = session.engine.apply_format(range, op)
+    let committed = tr.committed
+    let applied = tr.mutations_applied
+    let diags = tr.diagnostics
+    if !committed {
+        return fail_result(session, diags)
+    }
+    if applied > 0 {
+        session.dirty = true
+    }
+    let o = std.json.object()
+    o.push("range", jstr(format_range(range)))
+    o.push("token", jstr(args[1].clone()))
+    o.push("formatted", ju64(applied))
+    make_result(session, applied, diags, o.finish())
+}
+
+priv fn cmd_width(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 2, 2) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let col: model.Col = match model.parse_col(args[0]) {
+        .Ok(c) => c
+        .Err(d) => return fail_one(session, d)
+    }
+    let width: u16 = match parse_u16_decimal(args[1]) {
+        .Some(v) => v
+        .None => return fail_one(session, diag(E_INVALID_ARG, "Width must be an integer 0-65535"))
+    }
+    let tr = session.engine.set_col_width(col, .Some(width))
+    let committed = tr.committed
+    let applied = tr.mutations_applied
+    let diags = tr.diagnostics
+    if !committed {
+        return fail_result(session, diags)
+    }
+    if applied > 0 {
+        session.dirty = true
+    }
+    let o = std.json.object()
+    let col_name = model.format_col(col)
+    o.push("col", jstr(col_name))
+    o.push("width", ju64(width.to_u64()))
+    make_result(session, applied, diags, o.finish())
+}
+
+priv fn cmd_height(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 2, 2) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let row: model.Row = match model.parse_row(args[0]) {
+        .Ok(r) => r
+        .Err(d) => return fail_one(session, d)
+    }
+    let height: u16 = match parse_u16_decimal(args[1]) {
+        .Some(v) => v
+        .None => return fail_one(session, diag(E_INVALID_ARG, "Height must be an integer 0-65535"))
+    }
+    let tr = session.engine.set_row_height(row, .Some(height))
+    let committed = tr.committed
+    let applied = tr.mutations_applied
+    let diags = tr.diagnostics
+    if !committed {
+        return fail_result(session, diags)
+    }
+    if applied > 0 {
+        session.dirty = true
+    }
+    let o = std.json.object()
+    let row_name = model.format_row(row)
+    o.push("row", jstr(row_name))
+    o.push("height", ju64(height.to_u64()))
+    make_result(session, applied, diags, o.finish())
+}
+
+// ---------------------------------------------------------------------------
+// Handlers: inspection & help
+// ---------------------------------------------------------------------------
+
+priv fn cmd_inspect(session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 1, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let addr: model.CellAddr = match parse_addr_arg(args[0]) {
+        .Ok(a) => a
+        .Err(d) => return fail_one(session, d)
+    }
+    let info = session.engine.inspect(addr)
+    let o = std.json.object()
+    o.push("addr", jstr(model.format_cell_addr(info.addr)))
+    o.push("input", input_json(info.input))
+    o.push("value", value_json(info.value))
+    o.push("display", jstr(info.display))
+    o.push("error", error_json(info.error))
+    o.push("style", style_json(info.style))
+    o.push("style_id", ju64(info.style_id.to_u64()))
+    o.push("precedents", addrs_json(info.precedents))
+    o.push("ranges", ranges_json(info.ranges))
+    o.push("dependents", addrs_json(info.dependents))
+    make_result(session, 0, [], o.finish())
+}
+
+priv fn cmd_explain(session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 1, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let addr: model.CellAddr = match parse_addr_arg(args[0]) {
+        .Ok(a) => a
+        .Err(d) => return fail_one(session, d)
+    }
+    let ex = session.engine.explain(addr)
+    let step_values: Vec<std.json.Value> = []
+    for s in ex.steps {
+        let so = std.json.object()
+        so.push("addr", jstr(model.format_cell_addr(s.addr)))
+        so.push("depth", ju64(s.depth))
+        so.push("input", input_json(s.input))
+        so.push("value", value_json(s.value))
+        so.push("display", jstr(s.display))
+        so.push("error", error_json(s.error))
+        step_values.push(so.finish())
+    }
+    let o = std.json.object()
+    o.push("addr", jstr(model.format_cell_addr(ex.addr)))
+    o.push("input", input_json(ex.input))
+    o.push("value", value_json(ex.value))
+    o.push("display", jstr(ex.display))
+    o.push("error", error_json(ex.error))
+    match ex.error_origin {
+        .Some(a) => o.push("error_origin", jstr(model.format_cell_addr(a)))
+        .None => o.push("error_origin", std.json.Value.Null)
+    }
+    o.push("error_origin_code", error_json(ex.error_origin_code))
+    o.push("steps", jlist(step_values))
+    o.push("truncated", jbool(ex.truncated))
+    make_result(session, 0, [], o.finish())
+}
+
+priv fn spec_info_json(spec: CommandSpec) -> std.json.Value {
+    let o = std.json.object()
+    o.push("name", jstr(spec.name))
+    o.push("usage", jstr(spec.usage))
+    o.push("help", jstr(spec.help))
+    o.push("arg_spec", jstr(spec.arg_spec))
+    o.finish()
+}
+
+priv fn cmd_help(session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 0, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let request: Option<str> = if args.len() == 1 {
+        .Some(args[0].clone())
+    } else {
+        .None
+    }
+    match help(request) {
+        .Err(d) => fail_one(session, d)
+        .Ok(specs) => {
+            let o = std.json.object()
+            if args.len() == 1 {
+                let info = spec_info_json(specs[0].clone())
+                o.push("command", info)
+                match help_text(.Some(args[0].clone())) {
+                    .Ok(text) => o.push("text", jstr(text))
+                    .Err(d) => return fail_one(session, d)
+                }
+            } else {
+                let items: Vec<std.json.Value> = []
+                for sp in specs {
+                    items.push(spec_info_json(sp))
+                }
+                o.push("commands", jlist(items))
+                match help_text(.None) {
+                    .Ok(text) => o.push("text", jstr(text))
+                    .Err(d) => return fail_one(session, d)
+                }
+            }
+            make_result(session, 0, [], o.finish())
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch and public execute entry points
+// ---------------------------------------------------------------------------
+
+priv fn dispatch(mut session: CommandSession, parsed: ParsedCommand) -> CommandResult needs { effects.FileSystem } {
+    let spec: CommandSpec = match find(parsed.name) {
+        .Some(sp) => sp
+        .None => {
+            let msg: str = "Unknown command: ${parsed.name}"
+            return fail_one(session, diag(E_UNKNOWN_COMMAND, msg))
+        }
+    }
+    let kind = spec.kind
+    let args = parsed.args
+    match kind {
+        .Save => cmd_save(mut session, false, args, spec)
+        .SaveForce => cmd_save(mut session, true, args, spec)
+        .Edit => cmd_edit(mut session, false, args, spec)
+        .EditForce => cmd_edit(mut session, true, args, spec)
+        .Quit => cmd_quit(mut session, false, args, spec)
+        .QuitForce => cmd_quit(mut session, true, args, spec)
+        .ImportCsv => cmd_import(mut session, args, spec)
+        .ExportCsv => cmd_export(session, args, spec)
+        .Goto => cmd_goto(mut session, args, spec)
+        .SetValue => cmd_set(mut session, args, spec)
+        .Clear => cmd_clear(mut session, args, spec)
+        .Copy => cmd_copy(mut session, args, spec)
+        .Paste => cmd_paste(mut session, args, spec)
+        .Undo => cmd_undo(mut session, args, spec)
+        .Redo => cmd_redo(mut session, args, spec)
+        .Format => cmd_format(mut session, args, spec)
+        .Width => cmd_width(mut session, args, spec)
+        .Height => cmd_height(mut session, args, spec)
+        .Inspect => cmd_inspect(session, args, spec)
+        .Explain => cmd_explain(session, args, spec)
+        .Help => cmd_help(session, args, spec)
+    }
+}
+
+/// Parse and execute one command line (leading ':' optional).
+pub fn execute(mut session: CommandSession, line: str) -> CommandResult needs { effects.FileSystem } {
+    match parse_command_line(line) {
+        .Err(d) => fail_one(session, d)
+        .Ok(parsed) => dispatch(mut session, parsed)
+    }
+}
+
+/// Execute an already-split command name and arguments without re-parsing quoting.
+pub fn execute_parts(mut session: CommandSession, name: str, move args: Vec<str>) -> CommandResult needs { effects.FileSystem } {
+    let parsed = ParsedCommand { name: name.clone(), args: args }
+    dispatch(mut session, parsed)
+}

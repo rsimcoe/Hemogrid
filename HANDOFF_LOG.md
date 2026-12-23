@@ -242,3 +242,127 @@ Each agent MUST append an entry here before ending its session.
   - `blood test` -> `122 passed, 0 failed, 0 skipped`
   - `blood build` -> `ok: built cli.main -> cli`
 - **Assumptions / Contract Questions:** None. Phase 2 is ready to commit and kick off Phase 3 (P3A + P3B).
+
+## [P3A] - Semantic Command Layer & Central Registry
+- **Date / Agent:** 2026-12-23 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P3A - `src/commands/`
+- **Files Created / Modified:**
+  - `src/commands/commands.blood` (central table-driven command registry, parser, validation, completion, structured help, session state + UI hints, file/editing/formatting/inspection command handlers)
+  - `tests/commands_test.blood` (17 tests)
+  - `HANDOFF_LOG.md`
+- **Tests Run:**
+  - Scoped: `blood check src/commands/commands.blood tests/commands_test.blood` -> `ok: check`
+  - Scoped: `blood lint src/commands/commands.blood tests/commands_test.blood` -> `ok: 0 lint findings`
+  - Scoped: `blood test tests/commands_test.blood` -> `listed=0 picked=17 executed=17 passed=17 failed=0 skipped=0 refused=0`
+  - Package-wide at handoff: `blood check` -> `ok: check`; `blood lint` -> `ok: 0 lint findings`; `blood test` -> `listed=0 picked=139 executed=25 passed=139 failed=0 skipped=0 refused=0 cached=114`; `blood build` -> `ok: built cli.main -> cli`
+- **Public API for P3B CLI / P4 UI (`namespace commands`, file `src/commands/commands.blood`):**
+  - **Diagnostic constants:** `E_UNKNOWN_COMMAND`, `E_COMMAND_SYNTAX`, `E_USAGE`, `E_INVALID_ARG`, `E_INVALID_FORMAT`, `E_RANGE_TOO_LARGE`, `E_NO_FILE`, `E_NO_CLIPBOARD`, `E_UNSAVED_CHANGES`. Propagated unchanged: model address codes (`E_INVALID_ADDRESS`, `E_INVALID_COL`, `E_INVALID_ROW`), effects codes (`E_REVISION_CONFLICT`, `E_FILE_NOT_FOUND`, `E_IO`, `E_UTF8`), codec codes (`E_SYNTAX`, `E_UNSUPPORTED_VERSION`), engine/formula codes (`E_FORMULA_SYNTAX`, `E_CIRCULAR_REF`, `E_PASTE_BOUNDS`).
+  - **Limits:** `MAX_RANGE_CELLS: u64 = 100000`. `format` rejects ranges above this cap with `E_RANGE_TOO_LARGE` before calling `engine.apply_format`; `paste` applies the same cap to `clipboard.width * clipboard.height` as a guard against huge paste loops.
+  - **Types:**
+    - `CommandKind` (`@derive(Copy, Eq)`): unit enum of all 21 handlers used by the central table.
+    - `CommandSpec { name, usage, help, arg_spec, kind }` (all `str` fields non-empty; `@derive(Eq)`).
+    - `ParsedCommand { name: str, args: Vec<str> }`.
+    - `CommandSession { engine: engine.Engine, path: Option<str>, revision: Option<effects.FileRevision>, dirty: bool, clipboard: Option<engine.Clipboard>, active: model.CellAddr }`. Constructors: `CommandSession.new(move eng: engine.Engine)`, `CommandSession.empty()` (active starts at A1, dirty false, no path/revision/clipboard). The UI may set `session.active` before optional-target commands (`clear`/`copy`/`paste` default to `active`).
+    - `UiHints { navigate: Option<model.CellAddr>, active: model.CellAddr, quit: bool, force_quit: bool, file_path: Option<str>, file_revision: Option<effects.FileRevision>, dirty: bool }` (plain data, no closures; `goto` sets `navigate` + `active`; `q`/`q!` set `quit`/`force_quit`; file/active/dirty hints reflect post-command session state on every result).
+    - `CommandResult { mutations_applied: u64, diagnostics: Vec<model.Diagnostic>, payload: std.json.Value, hints: UiHints }`. Contract `usize` maps to `u64`; `payload` is the `std.json` DOM `Value` (`Object`/`List`/`Number`/`Str`/`Bool`/`Null`, encodable via `std.json.encode` or `Value.encode`).
+    - `LoadOutcome { engine: engine.Engine, revision: effects.FileRevision, diagnostics: Vec<model.Diagnostic> }`.
+  - **Registry/help/completion/parser:**
+    - `registry()` / `commands()` -> `Vec<CommandSpec>` (21 entries in fixed table order: `w`, `w!`, `e`, `e!`, `q`, `q!`, `import`, `export`, `goto`, `set`, `clear`, `copy`, `paste`, `undo`, `redo`, `format`, `width`, `height`, `inspect`, `explain`, `help`).
+    - `command_names() -> Vec<str>`, `find(name: str) -> Option<CommandSpec>`.
+    - `parse_command_line(line: str) -> Result<ParsedCommand, model.Diagnostic>`: optional leading whitespace + optional single `:`, whitespace-separated tokens, double-quoted strings with `\\`, `\"`, `\n`, `\r`, `\t` escapes, single-quoted raw strings, quotes may be empty/concatenated inside a token, unquoted backslash is literal. Malformed quotes/escapes/newlines/empty command -> `E_COMMAND_SYNTAX`.
+    - `complete(prefix: str) -> Vec<str>`: sorted, deterministic. Completes command names (leading `:` accepted), `help <partial>` command names, and `format <target> <partial>` tokens (`general`, `number`, `number:0`..`number:255`, `currency`, `percent`, `bold`, `align:left|center|right`, sample valid fills `fill:#000000`/`fill:#FFFFFF`).
+    - `help(cmd: Option<str>) -> Result<Vec<CommandSpec>, model.Diagnostic>` (no arg = all specs; `Some(name)` = one spec or `E_UNKNOWN_COMMAND`) and `help_text(cmd: Option<str>) -> Result<str, model.Diagnostic>` (formatted `usage` / help / args block).
+  - **Execution:**
+    - `execute(mut session: CommandSession, line: str) -> CommandResult needs { effects.FileSystem }` — parses and dispatches one command line.
+    - `execute_parts(mut session: CommandSession, name: str, move args: Vec<str>) -> CommandResult needs { effects.FileSystem }` — dispatches an already-split command without re-parsing quoting.
+    - `open_session(path: str) -> Result<CommandSession, Vec<model.Diagnostic>> needs { effects.FileSystem }` — loads via `effects.load_text` + `codec.parse_hemo` + `engine.Engine.from_workbook`; Err only on I/O/parse failure (recalculation diagnostics are ignored here, use `load_outcome` to inspect them).
+    - `load_outcome(path: str) -> Result<LoadOutcome, Vec<model.Diagnostic>> needs { effects.FileSystem }` — parse/I/O failure -> Err with file-tagged diagnostics; Ok carries engine, revision and any recalculation diagnostics.
+  - **Command behavior / payloads (all failures return `mutations_applied == 0` and payload `{ "error": code, "message": msg }`; success payloads are JSON objects listed below):**
+    - `w [path]`: serializes via `codec.write_hemo`. Saving to the tracked current path with a revision uses `effects.write_if_unchanged` (`E_REVISION_CONFLICT` propagated, session dirty/file unchanged); untracked/new path or path argument uses `effects.write_atomic`. On success sets `session.path`, `session.revision`, `dirty=false`; payload `{path, revision:{content_hash,size,mtime_ns}, dirty:false, forced:false}`. No path -> `E_NO_FILE`.
+    - `w! [path]`: same but `effects.write_force` (overwrites external change); payload includes `forced:true`.
+    - `e [path]` / `e! [path]`: reloads/opens path (or current path). Without `!` refuses `dirty` sessions with `E_UNSAVED_CHANGES`; with `!` discards. Parse/I/O failure leaves session untouched; successful load resets engine, path, revision, dirty=false, active=A1 (clipboard retained), returns recalc diagnostics if any; payload `{path, revision, dirty:false, cells}`.
+    - `q` / `q!`: `q` refuses dirty with `E_UNSAVED_CHANGES` (`hints.quit=false`); `q!` always allows (`hints.quit=true`, `force_quit=true`). Payload `{quit:true, forced, dirty}`.
+    - `import <csv>`: `effects.read_text` + `codec.import_csv`; replaces engine, clears clipboard, active=A1, dirty=true, keeps session path/revision; payload `{csv, cells, dirty:true}`. CSV parse errors include `file: Some(csv)`.
+    - `export <csv>`: builds a values map over active-sheet input cells using `engine.cell_value`, formats via `codec.export_csv`, writes via `effects.write_atomic`; dirty unchanged; payload `{csv, bytes, cells, revision}`.
+    - `goto <A1>`: updates `session.active`, sets `hints.navigate=Some(addr)`; payload `{addr, col, row}` (0-based col/row).
+    - `set <A1> <value|formula>`: leading `=` -> `CellInput.Formula` validated by engine (invalid formula -> engine `E_FORMULA_SYNTAX`, no mutation/dirty); `true`/`false` ASCII case-insensitive -> Bool; whitespace-free finite decimal -> Number; else Text. Payload `{addr, input:{kind,value}, value:{kind,value}, display}`; committed no-op sets `mutations_applied=0` and leaves dirty unchanged.
+    - `clear [A1|Range]`: target defaults to `session.active`; `engine.clear_range`; payload `{range, cleared}`.
+    - `copy [A1|Range]`: target defaults to `session.active`; `engine.copy_range` stored in `session.clipboard`; payload `{range, width, height, cells}`.
+    - `paste [A1]`: target defaults to `session.active`; missing clipboard -> `E_NO_CLIPBOARD`; area cap; `engine.paste` translates relative refs; payload `{target, pasted}`.
+    - `undo` / `redo`: `engine.undo()`/`engine.redo()`; `mutations_applied` is the restored/reapplied primitive count, dirty becomes true when changed; payload `{undone, restored}` / `{redone, reapplied}`; empty stack is a successful no-op.
+    - `format <A1|Range> <token>`: parses target/range first, rejects `> MAX_RANGE_CELLS` with `E_RANGE_TOO_LARGE`, strictly validates tokens (`fill` must be `#` + exactly 6 hex digits; `number[:decimals]` digits 0-255; other tokens exact) with `E_INVALID_FORMAT`, then `engine.apply_format`; payload `{range, token, formatted}`.
+    - `width <Col> <u16>`: `model.parse_col` (uppercase A-XFD), strict decimal 0-65535 (`E_INVALID_ARG`), `engine.set_col_width`; payload `{col, width}`.
+    - `height <Row> <u16>`: `model.parse_row` (1-1048576, no leading zeros), strict decimal 0-65535, `engine.set_row_height`; payload `{row, height}`.
+    - `inspect <A1>`: `engine.inspect`; payload `{addr, input, value, display, error, style:{num_fmt,bold,fill,align}, style_id, precedents:[addr], ranges:["A1:B2"], dependents:[addr]}` (`error` is error string or JSON null).
+    - `explain <A1>`: `engine.explain`; payload `{addr, input, value, display, error, error_origin, error_origin_code, steps:[{addr,depth,input,value,display,error}], truncated}`.
+    - `help [command]`: no arg payload `{commands:[{name,usage,help,arg_spec}], text}`; single arg payload `{command:{...}, text}`; unknown command -> `E_UNKNOWN_COMMAND`.
+  - **Notes for CLI exit mapping:** I/O/revision-conflict codes (`E_REVISION_CONFLICT`, `E_IO`, `E_FILE_NOT_FOUND`, `E_UTF8`) map to exit 3; validation/formula/command diagnostics map to exit 1; argument/usage errors (`E_USAGE`, `E_COMMAND_SYNTAX`, `E_UNKNOWN_COMMAND`) may map to 1 or 2 per the CLI contract. Engine transactions can commit successfully while still returning diagnostics (for example `E_CIRCULAR_REF` on `set`); check `mutations_applied > 0` and/or payload fields when distinguishing committed warnings from rejected requests. On a successful `e` load, recalculation diagnostics are returned alongside the loaded payload `{path,...}`.
+- **Assumptions / Contract Questions:**
+  - `CommandResult.mutations_applied` is `u64` (Blood mapping of contract `usize`); `payload` is `std.json.Value` because Blood has no plain `JsonValue` alias.
+  - All `execute` paths declare `needs { effects.FileSystem }` because one dispatch table covers file and non-file commands; tests and callers must `provide { effects.MockFs }` (or a real FileSystem provider). No `Stdio`/`Clock` effects are used in `src/commands/`.
+  - `import <csv>` replaces the current buffer and keeps the session path/revision (so a following `:w` revision-checks the previously loaded `.hemo` target); clipboard is cleared. `export <csv>` uses `codec.export_csv` raw values (no style-aware display formatting) consistent with the P1D `export_csv` signature; if P3B requires style-formatted display values for CSV export, that needs a codec/engine helper decision rather than duplicated formatting in commands.
+  - Optional targets (`clear`, `copy`, `paste`) default to `session.active` (initial A1) rather than a UI selection; the UI should set `session.active` or pass explicit ranges. `goto` updates `session.active`.
+  - `w [path]` saves-as: writing to a path other than the tracked current path (or with no tracked revision) uses atomic write and adopts that path/revision; only the tracked current path uses `write_if_unchanged`. `e` with no argument reloads `session.path`.
+  - Boolean inference in `set` accepts case-insensitive `true`/`false` (matching formula boolean case-insensitivity); finite numeric inference uses `std.num.parse_f64` with no whitespace and rejects non-finite tokens to Text.
+  - `format` and `paste` share the documented 100000-cell cap `MAX_RANGE_CELLS`; no contract guide files were modified (outside allowed files). All new diagnostic codes are documented above for review/freezing if desired.
+
+## [P3B] - Headless `hemo` CLI & Versioned JSON Interface
+- **Date / Agent:** 2026-12-23 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P3B - `src/cli/`
+- **Files Created / Modified:**
+  - `src/cli/main.blood` (replaced P0 placeholder with the full headless CLI adapter)
+  - `tests/cli_test.blood` (22 tests using only `MockFs` + `MockClock` + `MockStdio`)
+  - `HANDOFF_LOG.md`
+- **Tests Run:**
+  - Scoped: `blood check src/cli/main.blood tests/cli_test.blood` -> `ok: check`; `blood lint src/cli/main.blood tests/cli_test.blood` -> `ok: 0 lint findings`; `blood test tests/cli_test.blood` -> `listed=0 picked=22 executed=18 passed=22 failed=0 skipped=0 refused=0 cached=4`
+  - Package-wide: `blood check` -> `ok: check`; `blood lint` -> `ok: 0 lint findings`; `blood test` -> `ok listed=0 picked=161 executed=43 passed=161 failed=0 skipped=0 refused=0 cached=118`; `blood build` -> `ok: built cli.main -> cli`
+  - Real-binary smoke in WSL `/tmp` passed for `check`, `mutate`, `read --range`, `export`, and missing-file exit 3 (JSON stdout/stderr confirmed).
+- **Public CLI functions / entry (`namespace cli`, `src/cli/main.blood`):**
+  - `pub fn main() -> u8 needs { std.sys.Env, effects.FileSystem, effects.Clock, effects.Stdio }`: reads `std.os.args()` (args after the program name) and returns `run_cli(args)`. Real default layers: `effects.FileSystem = RealFileSystem`, `effects.Clock = RealClock`, `effects.Stdio = RealStdio`.
+  - `pub fn run_cli(args: Vec<str>) -> u8 needs { effects.FileSystem, effects.Clock, effects.Stdio }`: testable entry; parses argv, executes, writes envelopes, calls `effects.report_exit_code`, and returns the same code. Tests provide `{ effects.MockFs, effects.MockClock, effects.MockStdio }` and call this without touching real disk/streams.
+  - `pub fn parse_cli(args: Vec<str>) -> Result<Invocation, model.Diagnostic>`: pure, non-effect argv parser (all subcommand/flag/positional validation; CLI usage failures return code `E_CLI_USAGE`).
+  - Types: `CliAction` (`Check { file }`, `Read { file, range: Option<model.Range> }`, `Inspect { file, addr }`, `Explain { file, addr }`, `Mutate { file, cmds, force }`, `Format { file }`, `ImportCsv { csv, file }`, `ExportCsv { file, csv }`), `Invocation { command, action }`, `CliResult { command, ok, data, diagnostics, exit_code }`.
+  - `pub fn execute_invocation(move inv: Invocation) -> CliResult needs { effects.FileSystem }`; `pub fn emit_result(move result: CliResult) -> u8 needs { effects.Stdio }` (writes stdout envelope, stderr diagnostics on failure, reports exit code).
+  - `pub fn apply_mutations(mut session: commands.CommandSession, cmds: Vec<str>, force: bool) -> CliResult needs { effects.FileSystem }`: public save/test seam. `handle_mutate` loads with `commands.open_session` then calls it; tests use it with an already-loaded session plus `MockFs.external_write` to exercise the revision-conflict (exit 3) path and `--force` overwrite without a host race.
+  - `pub fn exit_code_for_code(code: str) -> u8`, `pub fn exit_code_for_diagnostics(diags: Vec<model.Diagnostic>) -> u8`: central exit-code mapping.
+  - Exported JSON helpers/shape builders: `envelope_json`, `diagnostics_envelope`, `revision_json`, `input_json`, `value_json`, `error_json`, `style_json`; constants `SCHEMA_VERSION: u64 = 1`, `E_CLI_USAGE = "E_CLI_USAGE"`, `E_COMMAND_REJECTED = "E_COMMAND_REJECTED"`.
+- **Envelope shapes (compact single-line JSON + trailing LF, only JSON written to either stream):**
+  - stdout always: `{"schema_version":1,"command":"<subcommand>","ok":true|false,"data":...}`. On failure `data` is `{"error":"<first diag code>","message":"..."}` (mirrors P3A command failure payload); `command` is the attempted first argv token (`""` when no args).
+  - stderr only on failure: `{"schema_version":1,"ok":false,"diagnostics":[{"code":"...","message":"...", ...}]}`. Each diagnostic has stable `code` and `message`; optional `file` (string), `line` (u64), `cell` (A1 string), `span` (`[start, end]` byte offsets) are included only when present. Load/command diagnostics are tagged with the target file when their `file` is absent; existing file tags (effects/CSV source) are preserved.
+  - Success: stdout one JSON line, stderr empty. Failure: stdout one JSON line + stderr one JSON line.
+  - `data` per subcommand: `check` `{"file","valid":true,"sheet","sheets","cells","formulas","diagnostics":0}`; `read` summary `{"file","sheet","active_sheet":index,"sheets","cells","dimensions":{"rows","cols","start","end"},"diagnostics":n}`; `read --range` `{"file","sheet","range","cells":[{"addr","input":{kind,value?},"value":{kind,value?},"display","style":{num_fmt,bold,fill,align},"error"}],"count","diagnostics"}`; `inspect` = P3A `commands` inspect payload; `explain` = P3A `commands` explain payload; `mutate` `{"file","commands","mutations_applied","forced","revision","results":[per-command payloads]}`; `format` `{"file","bytes","revision"}`; `import` / `export` `{"file","csv","cells","bytes","revision"}`. `revision` is `{"content_hash","size","mtime_ns"}`.
+- **Exit-code mapping (central):**
+  - `0` success (no failing diagnostics).
+  - `3` any diagnostic in `E_REVISION_CONFLICT`, `E_IO`, `E_FILE_NOT_FOUND`, `E_UTF8` (takes precedence when mixed).
+  - `2` diagnostic code `E_CLI_USAGE` (CLI argv/usage: no args, unknown subcommand, missing/extra positionals, unknown/duplicate flags, missing/malformed `--range`, missing `--cmd` value, invalid A1 positional for inspect/explain, empty path arg).
+  - `1` all other diagnostics: `.hemo` parse/version/codec errors, formula syntax/ref/depth/circular errors, commands-layer errors (`E_UNKNOWN_COMMAND`, `E_COMMAND_SYNTAX`, `E_USAGE`, `E_INVALID_ARG`, `E_INVALID_FORMAT`, `E_RANGE_TOO_LARGE`, `E_NO_CLIPBOARD`, `E_UNSAVED_CHANGES`, engine `E_PASTE_BOUNDS`), and mutate command errors including `E_COMMAND_REJECTED`.
+  - `emit_result` reports code through `effects.report_exit_code` and returns it; `main` returns the same value. If writing stdout/stderr fails, the returned/reported code maps to `3`.
+- **Subcommand behavior / decisions:**
+  - `check`: `commands.load_outcome` (effects.load_text + codec.parse_hemo + engine.from_workbook full recalc), attaches file to diagnostics; exits 1 on any parse/formula/ref/cycle diagnostic, 0 when clean.
+  - `read`: `commands.load_outcome`; summary computes sheet extent from A1 to max populated `(row,col)` (`cells` = non-empty input count; empty sheet rows/cols 0, start/end null). `--range` iterates only sparse `sheet.inputs` keys inside the normalized range (never materializes range area; `A1:XFD1048576` returns only populated cells) and each cell uses `engine.cell_input/cell_value/cell_display/resolved_style` + error code. Cell-level errors (including `#CIRC!`) are values, so `read` succeeds (exit 0) and reports `diagnostics: n` for recalc diagnostics; malformed files/I/O still fail (exit 1/3).
+  - `inspect` / `explain`: `commands.open_session(file)` then `commands.execute_parts(session, "inspect"|"explain", [A1])`; payloads are identical to the semantic command layer (input, value, display, error, style, precedents/ranges/dependents; trace steps/error origin/truncated).
+  - `mutate`: loads via `commands.open_session`, parses each `--cmd` with `commands.parse_command_line`, executes in order via `commands.execute_parts` on one `CommandSession`. Allowed commands: `set`, `clear`, `copy`, `paste`, `undo`, `redo`, `format`, `width`, `height`, `goto`. Unknown command -> `E_UNKNOWN_COMMAND` (exit 1). Known non-mutate/file/session commands (`w`, `w!`, `e`, `e!`, `q`, `q!`, `import`, `export`, `inspect`, `explain`, `help`) -> `E_COMMAND_REJECTED` (exit 1). Any diagnostic from a command stops the batch and prevents any write. After all commands succeed, serializes with `codec.write_hemo` and saves once with `effects.write_if_unchanged(path, content, loaded_revision)`; `--force` uses `effects.write_force`. Revision conflict fails atomically with exit 3 and leaves the file untouched.
+  - `format`: `commands.load_outcome`; rejects any recalc diagnostics with exit 1 and no write; otherwise writes canonical `codec.write_hemo` via `effects.write_if_unchanged(file, content, loaded_revision)` (revision-safe atomic rewrite).
+  - `import`: `effects.read_text(csv)` + `codec.import_csv` + `codec.write_hemo` + `effects.write_atomic(file, content)` (new or overwritten `.hemo 1`); CSV read/parse diagnostics tagged with CSV path, write errors tagged with target path.
+  - `export`: `commands.load_outcome`, builds `Map<CellAddr, Value>` of `Value.Text(engine.cell_display(engine, addr))` for populated inputs (all style-aware display formatting comes from shared `engine.format_value`/`cell_display`; no reimplementation), then `codec.export_csv(sheet, values)` for RFC-4180 quoting/CRLF, then `effects.write_atomic(csv, text)`.
+- **Assumptions / Contract Questions:**
+  - Root `main` needs `std.sys.Env` in addition to the required `{ effects.FileSystem, effects.Clock, effects.Stdio }` because `std.os.args()` requires `std.sys.Env`; the compiler rejects argv access without it. `run_cli` declares exactly the three required effects services and tests call it directly with Mock* providers (no Env needed).
+  - `run_cli` reads `effects.monotonic_ms()` once to keep the required `effects.Clock` need wired (otherwise `unused_needs` lint rejects the needs row). The value is not emitted, so all CLI output remains deterministic; tests provide `MockClock` as required.
+  - `E_CLI_USAGE` is the stable code for argv-level usage errors (exit 2), kept distinct from commands-layer `E_USAGE` (mapped to exit 1 inside mutate) so central code->exit mapping is unambiguous. `E_COMMAND_REJECTED` is the stable code for commands disallowed inside mutate (exit 1). Freeze in docs/CONTRACTS.md if desired.
+  - `mutate` validates each executed command and refuses to write when any command returns diagnostics (including engine `E_CIRCULAR_REF` on a committed `set`), but does not pre-reject unrelated pre-existing cell diagnostics in the loaded workbook, allowing a mutate to repair a broken cell; `format`/`check` reject any recalc diagnostics. `mutate` failure leaves the on-disk file untouched; the in-memory `CommandSession` passed to the public `apply_mutations` seam may retain earlier applied commands (CLI discards it on exit). Flag if mutate should instead refuse pre-existing workbook diagnostics.
+  - Package entry still builds binary `cli` (`package.blood` owned outside P3B); argv semantics and commands implement the `hemo` contract. No contract guide or other module files were modified.
+
+
+## [P3-Review] - Phase 3 Review Fixes (`src/commands/`, `src/cli/`)
+- **Date / Agent:** 2026-12-23 / Review Agent
+- **Files Created / Modified:**
+  - `src/commands/commands.blood` (aligned `cmd_export` with `hemo export` via shared `export_csv_text` using `engine.cell_display`; exported `revision_json`/`input_json`/`value_json`/`error_json`/`style_json`; removed unused `apply_transaction` helper)
+  - `src/cli/main.blood` (routed `handle_export` through `commands.export_csv_text`; delegated JSON builders to `commands.*`, removing ~100 lines of duplication)
+  - `tests/commands_test.blood` (updated `export` test to assert style-formatted display values `$12.50,25` / `hi,TRUE`)
+  - `HANDOFF_LOG.md`
+- **Tests Run:**
+  - `blood check` -> `ok: check`
+  - `blood lint` -> `ok: 0 lint findings`
+  - `blood test` -> `161 passed, 0 failed, 0 skipped`
+  - `blood build` -> `ok: built cli.main -> cli`
+- **Assumptions / Contract Questions:** None. Phase 3 is clean, verified, and ready to commit before starting Phase 4 (P4A + P4B).

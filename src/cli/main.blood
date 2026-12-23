@@ -1,7 +1,882 @@
 namespace cli
 
-// P0 scaffolding placeholder for the package entry `cli.main`.
-// P3B owns and rewrites this file with the real headless `hemo` CLI.
-pub fn main() -> u8 {
-    0
+// Headless `hemo` CLI (Task P3B, docs/CONTRACTS.md Section 4 + docs/PRODUCT_GUIDE.md Section 6.2).
+// Thin adapter over src/commands/, src/engine/, src/codec/ and src/effects/:
+// all parsing, validation, calculation, formatting and file I/O live behind those
+// modules; this file only parses argv, shapes JSON envelopes and maps exit codes.
+//
+// stdout: {"schema_version":1,"command":"<sub>","ok":true|false,"data":...}
+// stderr (on failure): {"schema_version":1,"ok":false,"diagnostics":[...]}
+// exit: 0 success, 1 validation/formula/#CIRC!/command error, 2 CLI usage error,
+//       3 I/O or external revision conflict.
+
+pub const SCHEMA_VERSION: u64 = 1
+pub const E_CLI_USAGE: str = "E_CLI_USAGE"
+pub const E_COMMAND_REJECTED: str = "E_COMMAND_REJECTED"
+
+// ---------------------------------------------------------------------------
+// Public types
+// ---------------------------------------------------------------------------
+
+pub enum CliAction {
+    Check { file: str }
+    Read { file: str, range: Option<model.Range> }
+    Inspect { file: str, addr: model.CellAddr }
+    Explain { file: str, addr: model.CellAddr }
+    Mutate { file: str, cmds: Vec<str>, force: bool }
+    Format { file: str }
+    ImportCsv { csv: str, file: str }
+    ExportCsv { file: str, csv: str }
+}
+
+pub struct Invocation {
+    pub command: str
+    pub action: CliAction
+}
+
+/// Outcome of one CLI subcommand before JSON emission.
+pub struct CliResult {
+    pub command: str
+    pub ok: bool
+    pub data: std.json.Value
+    pub diagnostics: Vec<model.Diagnostic>
+    pub exit_code: u8
+}
+
+// ---------------------------------------------------------------------------
+// Small JSON / diagnostic helpers
+// ---------------------------------------------------------------------------
+
+priv fn usage_diag(msg: str) -> model.Diagnostic {
+    model.Diagnostic {
+        code: E_CLI_USAGE.clone()
+        message: msg.clone()
+        file: .None
+        line: .None
+        cell: .None
+        span: .None
+    }
+}
+
+priv fn jstr(s: str) -> std.json.Value {
+    std.json.Value.Str { value: s.clone() }
+}
+
+priv fn jbool(b: bool) -> std.json.Value {
+    std.json.Value.Bool { value: b }
+}
+
+priv fn ju64(n: u64) -> std.json.Value {
+    std.json.Value.from_u64(n)
+}
+
+priv fn jlist(move items: Vec<std.json.Value>) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for it in move items {
+        std.buf.push(mut b, it)
+    }
+    std.json.Value.List { items: b }
+}
+
+priv fn attach_file(d: model.Diagnostic, path: str) -> model.Diagnostic {
+    let f: Option<str> = match d.file.clone() {
+        .Some(x) => .Some(x)
+        .None => .Some(path.clone())
+    }
+    model.Diagnostic {
+        code: d.code.clone()
+        message: d.message.clone()
+        file: f
+        line: d.line
+        cell: d.cell
+        span: d.span
+    }
+}
+
+priv fn attach_all(diags: Vec<model.Diagnostic>, path: str) -> Vec<model.Diagnostic> {
+    let out: Vec<model.Diagnostic> = []
+    for d in diags {
+        out.push(attach_file(d, path))
+    }
+    out
+}
+
+priv fn one_diag(move d: model.Diagnostic) -> Vec<model.Diagnostic> {
+    let ds: Vec<model.Diagnostic> = []
+    ds.push(d)
+    ds
+}
+
+priv fn diag_json(d: model.Diagnostic) -> std.json.Value {
+    let o = std.json.object()
+    o.push("code", jstr(d.code))
+    o.push("message", jstr(d.message))
+    match d.file.clone() {
+        .Some(f) => o.push("file", jstr(f))
+        .None => ()
+    }
+    match d.line {
+        .Some(n) => o.push("line", ju64(n))
+        .None => ()
+    }
+    match d.cell {
+        .Some(a) => o.push("cell", jstr(model.format_cell_addr(a)))
+        .None => ()
+    }
+    match d.span {
+        .Some(pair) => {
+            let xs: Vec<std.json.Value> = []
+            xs.push(ju64(pair.0))
+            xs.push(ju64(pair.1))
+            o.push("span", jlist(xs))
+        }
+        .None => ()
+    }
+    o.finish()
+}
+
+pub fn envelope_json(command: str, ok: bool, move data: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push("schema_version", ju64(SCHEMA_VERSION))
+    o.push("command", jstr(command))
+    o.push("ok", jbool(ok))
+    o.push("data", data)
+    o.finish()
+}
+
+pub fn diagnostics_envelope(diags: Vec<model.Diagnostic>) -> std.json.Value {
+    let items: Vec<std.json.Value> = []
+    for d in diags {
+        items.push(diag_json(d))
+    }
+    let o = std.json.object()
+    o.push("schema_version", ju64(SCHEMA_VERSION))
+    o.push("ok", jbool(false))
+    o.push("diagnostics", jlist(items))
+    o.finish()
+}
+
+// ---------------------------------------------------------------------------
+// Exit-code mapping (central)
+// ---------------------------------------------------------------------------
+
+pub fn exit_code_for_code(code: str) -> u8 {
+    if code == effects.E_REVISION_CONFLICT || code == effects.E_IO || code == effects.E_FILE_NOT_FOUND || code == effects.E_UTF8 {
+        3
+    } else if code == E_CLI_USAGE {
+        2
+    } else {
+        1
+    }
+}
+
+pub fn exit_code_for_diagnostics(diags: Vec<model.Diagnostic>) -> u8 {
+    let saw_usage = false
+    let saw_error = false
+    for d in diags {
+        let c = exit_code_for_code(d.code)
+        if c == 3 {
+            return 3
+        }
+        if c == 2 {
+            saw_usage = true
+        } else {
+            saw_error = true
+        }
+    }
+    if saw_usage {
+        2
+    } else if saw_error {
+        1
+    } else {
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Result builders
+// ---------------------------------------------------------------------------
+
+priv fn success_result(command: str, move data: std.json.Value) -> CliResult {
+    let empty: Vec<model.Diagnostic> = []
+    CliResult {
+        command: command.clone()
+        ok: true
+        data: data
+        diagnostics: empty
+        exit_code: 0
+    }
+}
+
+priv fn failure_result(command: str, move diags: Vec<model.Diagnostic>) -> CliResult {
+    let code: u8 = exit_code_for_diagnostics(diags)
+    let o = std.json.object()
+    if diags.len() > 0 {
+        o.push("error", jstr(diags[0].code.clone()))
+        o.push("message", jstr(diags[0].message.clone()))
+    }
+    CliResult {
+        command: command.clone()
+        ok: false
+        data: o.finish()
+        diagnostics: diags
+        exit_code: code
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pure argv parsing (no effects)
+// ---------------------------------------------------------------------------
+
+pub fn parse_cli(args: Vec<str>) -> Result<Invocation, model.Diagnostic> {
+    if args.len() == 0 {
+        return .Err(usage_diag("Missing subcommand; expected check, read, inspect, explain, mutate, format, import or export"))
+    }
+    let cmd: str = args[0].clone()
+
+    if cmd == "check" {
+        if args.len() != 2 {
+            return .Err(usage_diag("Usage: hemo check <file>"))
+        }
+        let file: str = args[1].clone()
+        if file.len() == 0 {
+            return .Err(usage_diag("Usage: hemo check <file> (file must not be empty)"))
+        }
+        return .Ok(Invocation { command: cmd, action: .Check { file: file } })
+    }
+
+    if cmd == "read" {
+        let file: Option<str> = .None
+        let range: Option<model.Range> = .None
+        let has_range = false
+        let i: u64 = 1
+        while i < args.len() {
+            let a: str = args[i].clone()
+            if a.starts_with("--") {
+                if a == "--range" {
+                    if has_range {
+                        return .Err(usage_diag("Duplicate --range option for read"))
+                    }
+                    if i + 1 >= args.len() {
+                        return .Err(usage_diag("Missing range value after --range (expected A1 or A1:D20)"))
+                    }
+                    let raw: str = args[i + 1].clone()
+                    let parsed: model.Range = match commands.parse_range_arg(raw) {
+                        .Ok(r) => r
+                        .Err(d) => return .Err(usage_diag("Invalid --range value '$raw': ${d.message}"))
+                    }
+                    range = .Some(parsed)
+                    has_range = true
+                    i += 2
+                } else {
+                    return .Err(usage_diag("Unknown option for read: $a"))
+                }
+            } else if file.is_none() {
+                if a.len() == 0 {
+                    return .Err(usage_diag("Usage: hemo read <file> [--range A1:D20]"))
+                }
+                file = .Some(a)
+                i += 1
+            } else {
+                return .Err(usage_diag("Unexpected extra argument for read: $a"))
+            }
+        }
+        let f: str = match file {
+            .Some(v) => v
+            .None => return .Err(usage_diag("Missing <file>; usage: hemo read <file> [--range A1:D20]"))
+        }
+        return .Ok(Invocation { command: cmd, action: .Read { file: f, range: range } })
+    }
+
+    if cmd == "inspect" || cmd == "explain" {
+        let expect: str = if cmd == "inspect" { "Usage: hemo inspect <file> <A1>" } else { "Usage: hemo explain <file> <A1>" }
+        if args.len() != 3 {
+            return .Err(usage_diag(expect))
+        }
+        let file: str = args[1].clone()
+        let raw_addr: str = args[2].clone()
+        if file.len() == 0 {
+            return .Err(usage_diag(expect))
+        }
+        let addr: model.CellAddr = match model.parse_cell_addr(raw_addr) {
+            .Ok(a) => a
+            .Err(d) => return .Err(usage_diag("Invalid cell address '$raw_addr': ${d.message}"))
+        }
+        if cmd == "inspect" {
+            return .Ok(Invocation { command: cmd, action: .Inspect { file: file, addr: addr } })
+        }
+        return .Ok(Invocation { command: cmd, action: .Explain { file: file, addr: addr } })
+    }
+
+    if cmd == "mutate" {
+        let file: Option<str> = .None
+        let cmds: Vec<str> = []
+        let force = false
+        let i: u64 = 1
+        while i < args.len() {
+            let a: str = args[i].clone()
+            if a == "--force" {
+                force = true
+                i += 1
+            } else if a == "--cmd" {
+                if i + 1 >= args.len() {
+                    return .Err(usage_diag("Missing command string after --cmd"))
+                }
+                let c: str = args[i + 1].clone()
+                cmds.push(c)
+                i += 2
+            } else if a.starts_with("--") {
+                return .Err(usage_diag("Unknown option for mutate: $a"))
+            } else if file.is_none() {
+                if a.len() == 0 {
+                    return .Err(usage_diag("Usage: hemo mutate <file> --cmd \"...\" [--cmd \"...\"] [--force]"))
+                }
+                file = .Some(a)
+                i += 1
+            } else {
+                return .Err(usage_diag("Unexpected extra argument for mutate: $a"))
+            }
+        }
+        let f: str = match file {
+            .Some(v) => v
+            .None => return .Err(usage_diag("Missing <file>; usage: hemo mutate <file> --cmd \"...\" [--force]"))
+        }
+        if cmds.len() == 0 {
+            return .Err(usage_diag("mutate requires at least one --cmd \"...\""))
+        }
+        return .Ok(Invocation { command: cmd, action: .Mutate { file: f, cmds: cmds, force: force } })
+    }
+
+    if cmd == "format" {
+        if args.len() != 2 {
+            return .Err(usage_diag("Usage: hemo format <file>"))
+        }
+        let file: str = args[1].clone()
+        if file.len() == 0 {
+            return .Err(usage_diag("Usage: hemo format <file> (file must not be empty)"))
+        }
+        return .Ok(Invocation { command: cmd, action: .Format { file: file } })
+    }
+
+    if cmd == "import" {
+        if args.len() != 3 {
+            return .Err(usage_diag("Usage: hemo import <csv> <file>"))
+        }
+        let csv: str = args[1].clone()
+        let file: str = args[2].clone()
+        if csv.len() == 0 || file.len() == 0 {
+            return .Err(usage_diag("Usage: hemo import <csv> <file> (paths must not be empty)"))
+        }
+        return .Ok(Invocation { command: cmd, action: .ImportCsv { csv: csv, file: file } })
+    }
+
+    if cmd == "export" {
+        if args.len() != 3 {
+            return .Err(usage_diag("Usage: hemo export <file> <csv>"))
+        }
+        let file: str = args[1].clone()
+        let csv: str = args[2].clone()
+        if file.len() == 0 || csv.len() == 0 {
+            return .Err(usage_diag("Usage: hemo export <file> <csv> (paths must not be empty)"))
+        }
+        return .Ok(Invocation { command: cmd, action: .ExportCsv { file: file, csv: csv } })
+    }
+
+    let msg: str = "Unknown subcommand: $cmd"
+    .Err(usage_diag(msg))
+}
+
+// ---------------------------------------------------------------------------
+// Engine / workbook helpers (pure reads over shared modules)
+// ---------------------------------------------------------------------------
+
+priv fn active_sheet_index(wb: model.Workbook) -> u64 {
+    let a = wb.active_sheet.to_u64()
+    if a < wb.sheets.len() {
+        a
+    } else {
+        0
+    }
+}
+
+priv fn col_of(v: u32) -> model.Col {
+    match model.Col.check(v) {
+        .Some(c) => c
+        .None => {
+            let z: model.Col = 0
+            z
+        }
+    }
+}
+
+priv fn row_of(v: u32) -> model.Row {
+    match model.Row.check(v) {
+        .Some(r) => r
+        .None => {
+            let z: model.Row = 0
+            z
+        }
+    }
+}
+
+priv fn non_empty_count(sheet: model.Sheet) -> u64 {
+    let n: u64 = 0
+    for key in sheet.inputs.keys_view() {
+        match sheet.inputs.get_view(key) {
+            .Some(v) => {
+                if !(v is .Empty) {
+                    n += 1
+                }
+            }
+            .None => ()
+        }
+    }
+    n
+}
+
+priv fn formula_count(sheet: model.Sheet) -> u64 {
+    let n: u64 = 0
+    for key in sheet.inputs.keys_view() {
+        match sheet.inputs.get_view(key) {
+            .Some(v) => {
+                if v is .Formula(_) {
+                    n += 1
+                }
+            }
+            .None => ()
+        }
+    }
+    n
+}
+
+priv fn cmp_addr(a: model.CellAddr, b: model.CellAddr) -> std.Ordering {
+    let ar: u32 = a.row
+    let br: u32 = b.row
+    if ar < br {
+        return .Less
+    }
+    if ar > br {
+        return .Greater
+    }
+    let ac: u32 = a.col
+    let bc: u32 = b.col
+    if ac < bc {
+        return .Less
+    }
+    if ac > bc {
+        return .Greater
+    }
+    .Equal
+}
+
+priv fn error_of_value(v: model.Value) -> Option<model.ErrorCode> {
+    match v {
+        .Error(e) => .Some(e)
+        .Empty => .None
+        .Number(_) => .None
+        .Text(_) => .None
+        .Bool(_) => .None
+    }
+}
+
+pub fn revision_json(rev: effects.FileRevision) -> std.json.Value {
+    commands.revision_json(rev)
+}
+
+pub fn input_json(input: model.CellInput) -> std.json.Value {
+    commands.input_json(input)
+}
+
+pub fn value_json(v: model.Value) -> std.json.Value {
+    commands.value_json(v)
+}
+
+pub fn error_json(e: Option<model.ErrorCode>) -> std.json.Value {
+    commands.error_json(e)
+}
+
+pub fn style_json(style: model.Style) -> std.json.Value {
+    commands.style_json(style)
+}
+
+priv fn cell_json(e: engine.Engine, addr: model.CellAddr) -> std.json.Value {
+    let input = engine.cell_input(e, addr)
+    let value = engine.cell_value(e, addr)
+    let style = engine.resolved_style(e, addr)
+    let display = engine.cell_display(e, addr)
+    let err = error_of_value(value)
+    let o = std.json.object()
+    o.push("addr", jstr(model.format_cell_addr(addr)))
+    o.push("input", input_json(input))
+    o.push("value", value_json(value))
+    o.push("display", jstr(display))
+    o.push("style", style_json(style))
+    o.push("error", error_json(err))
+    o.finish()
+}
+
+// ---------------------------------------------------------------------------
+// Subcommand handlers
+// ---------------------------------------------------------------------------
+
+priv fn handle_check(command: str, file: str) -> CliResult needs { effects.FileSystem } {
+    let out = match commands.load_outcome(file) {
+        .Ok(o) => o
+        .Err(ds) => return failure_result(command, attach_all(ds, file))
+    }
+    let diags: Vec<model.Diagnostic> = attach_all(out.diagnostics, file)
+    if diags.len() > 0 {
+        return failure_result(command, diags)
+    }
+    let idx = active_sheet_index(out.engine.workbook)
+    let sheet = out.engine.workbook.sheets[idx]
+    let o = std.json.object()
+    o.push("file", jstr(file))
+    o.push("valid", jbool(true))
+    o.push("sheet", jstr(sheet.name))
+    o.push("sheets", ju64(out.engine.workbook.sheets.len()))
+    o.push("cells", ju64(non_empty_count(sheet)))
+    o.push("formulas", ju64(formula_count(sheet)))
+    o.push("diagnostics", ju64(0))
+    success_result(command, o.finish())
+}
+
+priv fn handle_read(command: str, file: str, range: Option<model.Range>) -> CliResult needs { effects.FileSystem } {
+    let out = match commands.load_outcome(file) {
+        .Ok(o) => o
+        .Err(ds) => return failure_result(command, attach_all(ds, file))
+    }
+    let diag_count: u64 = out.diagnostics.len()
+    let idx = active_sheet_index(out.engine.workbook)
+    let sheet_name: str = out.engine.workbook.sheets[idx].name.clone()
+    match range {
+        .Some(r) => {
+            let addrs: Vec<model.CellAddr> = []
+            for key in out.engine.workbook.sheets[idx].inputs.keys_view() {
+                if model.Range.contains(r, key) {
+                    match out.engine.workbook.sheets[idx].inputs.get_view(key) {
+                        .Some(v) => {
+                            if !(v is .Empty) {
+                                addrs.push(key)
+                            }
+                        }
+                        .None => ()
+                    }
+                }
+            }
+            addrs.sort_by { a, b => cmp_addr(a, b) }
+            let items: Vec<std.json.Value> = []
+            for a in addrs {
+                items.push(cell_json(out.engine, a))
+            }
+            let count = items.len()
+            let o = std.json.object()
+            o.push("file", jstr(file))
+            o.push("sheet", jstr(sheet_name))
+            o.push("range", jstr(commands.format_range(r)))
+            o.push("cells", jlist(items))
+            o.push("count", ju64(count))
+            o.push("diagnostics", ju64(diag_count))
+            success_result(command, o.finish())
+        }
+        .None => {
+            let sheet = out.engine.workbook.sheets[idx]
+            let cells = non_empty_count(sheet)
+            let max_row: u32 = 0
+            let max_col: u32 = 0
+            let any = false
+            for key in sheet.inputs.keys_view() {
+                let keep = match sheet.inputs.get_view(key) {
+                    .Some(v) => !(v is .Empty)
+                    .None => false
+                }
+                if keep {
+                    if !any {
+                        any = true
+                    }
+                    let kr: u32 = key.row
+                    let kc: u32 = key.col
+                    if kr > max_row {
+                        max_row = kr
+                    }
+                    if kc > max_col {
+                        max_col = kc
+                    }
+                }
+            }
+            let dims = std.json.object()
+            if any {
+                dims.push("rows", ju64(max_row.to_u64() + 1))
+                dims.push("cols", ju64(max_col.to_u64() + 1))
+                dims.push("start", jstr("A1"))
+                let end_addr = model.CellAddr { col: col_of(max_col), row: row_of(max_row) }
+                dims.push("end", jstr(model.format_cell_addr(end_addr)))
+            } else {
+                dims.push("rows", ju64(0))
+                dims.push("cols", ju64(0))
+                dims.push("start", std.json.Value.Null)
+                dims.push("end", std.json.Value.Null)
+            }
+            let o = std.json.object()
+            o.push("file", jstr(file))
+            o.push("sheet", jstr(sheet_name))
+            o.push("active_sheet", ju64(idx))
+            o.push("sheets", ju64(out.engine.workbook.sheets.len()))
+            o.push("cells", ju64(cells))
+            o.push("dimensions", dims.finish())
+            o.push("diagnostics", ju64(diag_count))
+            success_result(command, o.finish())
+        }
+    }
+}
+
+priv fn handle_query(command: str, file: str, addr: model.CellAddr) -> CliResult needs { effects.FileSystem } {
+    let session = match commands.open_session(file) {
+        .Ok(s) => s
+        .Err(ds) => return failure_result(command, attach_all(ds, file))
+    }
+    let args: Vec<str> = [model.format_cell_addr(addr)]
+    let res = commands.execute_parts(mut session, command, args)
+    let diags = res.diagnostics
+    let payload = res.payload
+    if diags.len() > 0 {
+        return failure_result(command, attach_all(diags, file))
+    }
+    success_result(command, payload)
+}
+
+priv fn mutate_command_allowed(name: str) -> bool {
+    name == "set" || name == "clear" || name == "copy" || name == "paste" || name == "undo" || name == "redo"
+        || name == "format" || name == "width" || name == "height" || name == "goto"
+}
+
+/// Apply semantic commands to an already-loaded session and save atomically.
+/// Public seam used by `mutate` and by tests that inject an external revision change
+/// between load and save (the default path must return `E_REVISION_CONFLICT`, exit 3).
+pub fn apply_mutations(mut session: commands.CommandSession, cmds: Vec<str>, force: bool) -> CliResult needs { effects.FileSystem } {
+    let command: str = "mutate"
+    let path: str = match session.path.clone() {
+        .Some(p) => p
+        .None => {
+            let d = model.Diagnostic.new(commands.E_NO_FILE, "Mutate session has no target file path")
+            return failure_result(command, one_diag(d))
+        }
+    }
+    let loaded_rev: effects.FileRevision = match session.revision {
+        .Some(r) => r
+        .None => {
+            let d = model.Diagnostic.new(commands.E_INVALID_ARG, "Mutate session has no loaded file revision")
+            return failure_result(command, one_diag(d))
+        }
+    }
+    let count: u64 = cmds.len()
+    let results: Vec<std.json.Value> = []
+    let total: u64 = 0
+    for cmd_line in cmds {
+        let parsed: commands.ParsedCommand = match commands.parse_command_line(cmd_line) {
+            .Ok(p) => p
+            .Err(d) => return failure_result(command, attach_all(one_diag(d), path))
+        }
+        let name: str = parsed.name.clone()
+        if commands.find(name).is_none() {
+            let msg: str = "Unknown command: $name"
+            let d = model.Diagnostic.new(commands.E_UNKNOWN_COMMAND, msg)
+            return failure_result(command, attach_all(one_diag(d), path))
+        }
+        if !mutate_command_allowed(name) {
+            let msg: str = "Command '$name' is not allowed inside mutate; allowed commands: set, clear, copy, paste, undo, redo, format, width, height, goto"
+            let d: model.Diagnostic = model.Diagnostic {
+                code: E_COMMAND_REJECTED.clone()
+                message: msg
+                file: .Some(path.clone())
+                line: .None
+                cell: .None
+                span: .None
+            }
+            return failure_result(command, one_diag(d))
+        }
+        let res = commands.execute_parts(mut session, parsed.name, parsed.args)
+        let applied = res.mutations_applied
+        let diags = res.diagnostics
+        let payload = res.payload
+        if diags.len() > 0 {
+            return failure_result(command, attach_all(diags, path))
+        }
+        total += applied
+        results.push(payload)
+    }
+    let content: str = codec.write_hemo(session.engine.workbook)
+    let saved: Result<effects.FileRevision, model.Diagnostic> = if force {
+        effects.write_force(path, content)
+    } else {
+        effects.write_if_unchanged(path, content, loaded_rev)
+    }
+    match saved {
+        .Err(d) => failure_result(command, attach_all(one_diag(d), path)),
+        .Ok(rev) => {
+            let o = std.json.object()
+            o.push("file", jstr(path))
+            o.push("commands", ju64(count))
+            o.push("mutations_applied", ju64(total))
+            o.push("forced", jbool(force))
+            o.push("revision", revision_json(rev))
+            o.push("results", jlist(results))
+            success_result(command, o.finish())
+        }
+    }
+}
+
+priv fn handle_mutate(command: str, file: str, cmds: Vec<str>, force: bool) -> CliResult needs { effects.FileSystem } {
+    let session = match commands.open_session(file) {
+        .Ok(s) => s
+        .Err(ds) => return failure_result(command, attach_all(ds, file))
+    }
+    apply_mutations(mut session, cmds, force)
+}
+
+priv fn handle_format(command: str, file: str) -> CliResult needs { effects.FileSystem } {
+    let out = match commands.load_outcome(file) {
+        .Ok(o) => o
+        .Err(ds) => return failure_result(command, attach_all(ds, file))
+    }
+    let diags: Vec<model.Diagnostic> = attach_all(out.diagnostics, file)
+    if diags.len() > 0 {
+        return failure_result(command, diags)
+    }
+    let rev = out.revision
+    let content: str = codec.write_hemo(out.engine.workbook)
+    let bytes: u64 = content.len()
+    match effects.write_if_unchanged(file, content, rev) {
+        .Err(d) => failure_result(command, attach_all(one_diag(d), file)),
+        .Ok(new_rev) => {
+            let o = std.json.object()
+            o.push("file", jstr(file))
+            o.push("bytes", ju64(bytes))
+            o.push("revision", revision_json(new_rev))
+            success_result(command, o.finish())
+        }
+    }
+}
+
+priv fn handle_import(command: str, csv_path: str, file: str) -> CliResult needs { effects.FileSystem } {
+    let text: str = match effects.read_text(csv_path) {
+        .Ok(t) => t
+        .Err(d) => return failure_result(command, attach_all(one_diag(d), csv_path))
+    }
+    let wb: model.Workbook = match codec.import_csv(text) {
+        .Ok(w) => w
+        .Err(d) => return failure_result(command, attach_all(one_diag(d), csv_path))
+    }
+    let idx = active_sheet_index(wb)
+    let cells = non_empty_count(wb.sheets[idx])
+    let content: str = codec.write_hemo(wb)
+    let bytes: u64 = content.len()
+    match effects.write_atomic(file, content) {
+        .Err(d) => failure_result(command, attach_all(one_diag(d), file)),
+        .Ok(rev) => {
+            let o = std.json.object()
+            o.push("file", jstr(file))
+            o.push("csv", jstr(csv_path))
+            o.push("cells", ju64(cells))
+            o.push("bytes", ju64(bytes))
+            o.push("revision", revision_json(rev))
+            success_result(command, o.finish())
+        }
+    }
+}
+
+priv fn handle_export(command: str, file: str, csv_path: str) -> CliResult needs { effects.FileSystem } {
+    let out = match commands.load_outcome(file) {
+        .Ok(o) => o
+        .Err(ds) => return failure_result(command, attach_all(ds, file))
+    }
+    let exported = commands.export_csv_text(out.engine)
+    let csv_text: str = exported.0
+    let cells: u64 = exported.1
+    let bytes: u64 = csv_text.len()
+    match effects.write_atomic(csv_path, csv_text) {
+        .Err(d) => failure_result(command, attach_all(one_diag(d), csv_path)),
+        .Ok(rev) => {
+            let o = std.json.object()
+            o.push("file", jstr(file))
+            o.push("csv", jstr(csv_path))
+            o.push("cells", ju64(cells))
+            o.push("bytes", ju64(bytes))
+            o.push("revision", revision_json(rev))
+            success_result(command, o.finish())
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch, emission and process entry points
+// ---------------------------------------------------------------------------
+
+pub fn execute_invocation(move inv: Invocation) -> CliResult needs { effects.FileSystem } {
+    let Invocation { command, action } = inv
+    match action {
+        .Check { file } => handle_check(command, file),
+        .Read { file, range } => handle_read(command, file, range),
+        .Inspect { file, addr } => handle_query(command, file, addr),
+        .Explain { file, addr } => handle_query(command, file, addr),
+        .Mutate { file, cmds, force } => handle_mutate(command, file, cmds, force),
+        .Format { file } => handle_format(command, file),
+        .ImportCsv { csv, file } => handle_import(command, csv, file),
+        .ExportCsv { file, csv } => handle_export(command, file, csv),
+    }
+}
+
+/// Write the stdout/stderr JSON envelopes, report the exit code via `Stdio`
+/// and return the same code.
+pub fn emit_result(move result: CliResult) -> u8 needs { effects.Stdio } {
+    let command: str = result.command
+    let ok: bool = result.ok
+    let data: std.json.Value = result.data
+    let diagnostics: Vec<model.Diagnostic> = result.diagnostics
+    let raw_code: u8 = result.exit_code
+    let code: u8 = raw_code
+
+    let env = envelope_json(command, ok, data)
+    let out_text: str = std.json.Value.encode(env)
+    std.text.push(mut out_text, "\n")
+    match effects.write_stdout(out_text) {
+        .Ok(_) => ()
+        .Err(d) => {
+            code = exit_code_for_code(d.code)
+        }
+    }
+
+    if !ok && diagnostics.len() > 0 {
+        let err_env = diagnostics_envelope(diagnostics)
+        let err_text: str = std.json.Value.encode(err_env)
+        std.text.push(mut err_text, "\n")
+        match effects.write_stderr(err_text) {
+            .Ok(_) => ()
+            .Err(d) => {
+                code = exit_code_for_code(d.code)
+            }
+        }
+    }
+
+    effects.report_exit_code(code)
+}
+
+/// Testable CLI entry: parse argv, run, emit JSON envelopes and return the
+/// exit code (also reported through `effects.report_exit_code`).
+pub fn run_cli(args: Vec<str>) -> u8 needs { effects.FileSystem, effects.Clock, effects.Stdio } {
+    // Clock is wired per the CLI contract; the tick is not emitted, keeping output deterministic.
+    let _clock_tick: u64 = effects.monotonic_ms()
+    let attempted: str = if args.len() > 0 { args[0].clone() } else { "" }
+    let result: CliResult = match parse_cli(args) {
+        .Ok(inv) => execute_invocation(inv),
+        .Err(d) => failure_result(attempted, one_diag(d))
+    }
+    emit_result(result)
+}
+
+/// Real executable entry. `std.os.args()` reads argv after the program name,
+/// which is why `std.sys.Env` is also declared alongside the three effects.
+pub fn main() -> u8 needs { std.sys.Env, effects.FileSystem, effects.Clock, effects.Stdio } {
+    let args: Vec<str> = std.os.args()
+    run_cli(args)
 }

@@ -1,0 +1,1307 @@
+namespace cli
+
+// Headless tests for src/cli/ (Task P3B) using MockFs + MockClock + MockStdio only.
+// Every test provides the in-memory layers, so no real file system or streams are touched.
+
+// ---------------------------------------------------------------------------
+// Test helpers
+// ---------------------------------------------------------------------------
+
+priv fn ct_reset() needs { effects.MockFsControl, effects.MockClockControl, effects.MockStdioControl } {
+    effects.MockFs.reset()
+    effects.MockClock.reset()
+    effects.MockStdio.reset()
+}
+
+priv fn ct_stdout_text() -> str needs { effects.MockStdioControl } {
+    effects.MockStdio.stdout_text()
+}
+
+priv fn ct_stderr_text() -> str needs { effects.MockStdioControl } {
+    effects.MockStdio.stderr_text()
+}
+
+priv fn ct_exit() -> u8 needs { effects.MockStdioControl } {
+    match effects.MockStdio.exit_code() {
+        .Some(c) => c
+        .None => 255
+    }
+}
+
+priv fn ct_addr(a1: str) -> model.CellAddr {
+    match model.parse_cell_addr(a1) {
+        .Ok(a) => a
+        .Err(_) => {
+            assert false
+            model.CellAddr { col: 0, row: 0 }
+        }
+    }
+}
+
+priv fn parse_json(text: str) -> std.json.Value {
+    let v: std.json.Value = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    v
+}
+
+priv fn is_single_line_json(text: str) -> bool {
+    let t = text.trim()
+    t.starts_with("{") && t.ends_with("}") && !t.contains("\n") && !t.contains("\r")
+}
+
+priv fn jget(v: std.json.Value, key: str) -> std.json.Value {
+    let got: Option<std.json.Value> = try { .Some(std.json.Value.get(v, key)?) } catch { std.NotFound { .. } => .None }
+    match got {
+        .Some(x) => x
+        .None => std.json.Value.Null
+    }
+}
+
+priv fn has_key(v: std.json.Value, key: str) -> bool {
+    std.json.Value.get_view(v, key).is_some()
+}
+
+priv fn jget_str(v: std.json.Value, key: str) -> str {
+    let f = jget(v, key)
+    match f.as_str() {
+        .Some(s) => s
+        .None => ""
+    }
+}
+
+priv fn jget_u64(v: std.json.Value, key: str) -> u64 {
+    let f = jget(v, key)
+    match f.as_u64() {
+        .Some(n) => n
+        .None => 999999999
+    }
+}
+
+priv fn jget_f64(v: std.json.Value, key: str) -> f64 {
+    let f = jget(v, key)
+    match f.as_f64() {
+        .Some(n) => n
+        .None => -999999999.0
+    }
+}
+
+priv fn jget_bool(v: std.json.Value, key: str) -> bool {
+    let f = jget(v, key)
+    match f.as_bool() {
+        .Some(b) => b
+        .None => false
+    }
+}
+
+priv fn jat(v: std.json.Value, i: u64) -> std.json.Value {
+    let got: Option<std.json.Value> = try { .Some(std.json.Value.at(v, i)?) } catch { std.NotFound { .. } => .None }
+    match got {
+        .Some(x) => x
+        .None => std.json.Value.Null
+    }
+}
+
+priv fn jat_str(v: std.json.Value, i: u64) -> str {
+    let item = jat(v, i)
+    match item.as_str() {
+        .Some(s) => s
+        .None => ""
+    }
+}
+
+priv fn jlen(v: std.json.Value) -> u64 {
+    std.json.Value.len(v)
+}
+
+priv fn list_has_str(v: std.json.Value, needle: str) -> bool {
+    let n = jlen(v)
+    let i: u64 = 0
+    while i < n {
+        if jat_str(v, i) == needle {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn instance_ok(num: f64, want: f64) -> bool {
+    std.f64.abs(num - want) <= 0.000001
+}
+
+priv fn expect_usage_err(args: Vec<str>) {
+    match parse_cli(args) {
+        .Ok(_) => assert false
+        .Err(d) => {
+            assert d.code == E_CLI_USAGE
+            assert d.message.len() > 0
+        }
+    }
+}
+
+priv fn assert_envelope(v: std.json.Value, command: str, want_ok: bool) {
+    assert has_key(v, "schema_version")
+    assert jget_u64(v, "schema_version") == 1
+    assert has_key(v, "command")
+    assert jget_str(v, "command") == command
+    assert has_key(v, "ok")
+    assert jget_bool(v, "ok") == want_ok
+    assert has_key(v, "data")
+}
+
+priv fn assert_diag_envelope(v: std.json.Value) {
+    assert has_key(v, "schema_version")
+    assert jget_u64(v, "schema_version") == 1
+    assert has_key(v, "ok")
+    assert jget_bool(v, "ok") == false
+    assert has_key(v, "diagnostics")
+    let ds = jget(v, "diagnostics")
+    assert ds.is_array()
+    assert jlen(ds) >= 1
+    let d0 = jat(ds, 0)
+    assert has_key(d0, "code")
+    assert jget_str(d0, "code").len() > 0
+    assert has_key(d0, "message")
+    assert jget_str(d0, "message").len() > 0
+}
+
+priv fn diag_has_code(diag_env: std.json.Value, code: str) -> bool {
+    let ds = jget(diag_env, "diagnostics")
+    let n = jlen(ds)
+    let i: u64 = 0
+    while i < n {
+        if jget_str(jat(ds, i), "code") == code {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn diag_for_code(diag_env: std.json.Value, code: str) -> std.json.Value {
+    let ds = jget(diag_env, "diagnostics")
+    let n = jlen(ds)
+    let i: u64 = 0
+    while i < n {
+        let d = jat(ds, i)
+        if jget_str(d, "code") == code {
+            return d
+        }
+        i += 1
+    }
+    std.json.Value.Null
+}
+
+priv fn ct_expect_usage(args: Vec<str>, expected_command: str) needs { effects.FileSystem, effects.Clock, effects.Stdio, effects.MockStdioControl } {
+    effects.MockStdio.reset()
+    let code = run_cli(args)
+    assert code == 2
+    assert ct_exit() == 2
+    let out_text = ct_stdout_text()
+    assert is_single_line_json(out_text)
+    let env = parse_json(out_text)
+    assert_envelope(env, expected_command, false)
+    assert has_key(jget(env, "data"), "error")
+    let err_text = ct_stderr_text()
+    assert is_single_line_json(err_text)
+    let err_env = parse_json(err_text)
+    assert_diag_envelope(err_env)
+    assert diag_has_code(err_env, E_CLI_USAGE)
+}
+
+// ---------------------------------------------------------------------------
+// Pure argv parsing and exit mapping
+// ---------------------------------------------------------------------------
+
+test "cli: parse_cli handles every subcommand, flags and ordering" {
+    match parse_cli(["check", "book.hemo"]) {
+        .Ok(inv) => {
+            assert inv.command == "check"
+            match inv.action {
+                .Check { file } => assert file == "book.hemo"
+                _ => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    match parse_cli(["read", "book.hemo", "--range", "B2:C3"]) {
+        .Ok(inv) => {
+            assert inv.command == "read"
+            match inv.action {
+                .Read { file, range } => {
+                    assert file == "book.hemo"
+                    match range {
+                        .Some(r) => {
+                            assert model.format_cell_addr(r.start) == "B2"
+                            assert model.format_cell_addr(r.end) == "C3"
+                        }
+                        .None => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    // --range before the file and reversed endpoints normalize.
+    match parse_cli(["read", "--range", "C3:B2", "book.hemo"]) {
+        .Ok(inv) => match inv.action {
+            .Read { file, range } => {
+                assert file == "book.hemo"
+                match range {
+                    .Some(r) => {
+                        assert model.format_cell_addr(r.start) == "B2"
+                        assert model.format_cell_addr(r.end) == "C3"
+                    }
+                    .None => assert false
+                }
+            }
+            _ => assert false
+        },
+        .Err(_) => assert false
+    }
+
+    match parse_cli(["inspect", "book.hemo", "B2"]) {
+        .Ok(inv) => {
+            assert inv.command == "inspect"
+            match inv.action {
+                .Inspect { file, addr } => {
+                    assert file == "book.hemo"
+                    assert addr == ct_addr("B2")
+                }
+                _ => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    match parse_cli(["explain", "book.hemo", "D4"]) {
+        .Ok(inv) => {
+            assert inv.command == "explain"
+            match inv.action {
+                .Explain { file, addr } => {
+                    assert file == "book.hemo"
+                    assert addr == ct_addr("D4")
+                }
+                _ => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    match parse_cli(["mutate", "book.hemo", "--cmd", "set A1 5", "--force", "--cmd", "format A1 bold"]) {
+        .Ok(inv) => {
+            assert inv.command == "mutate"
+            match inv.action {
+                .Mutate { file, cmds, force } => {
+                    assert file == "book.hemo"
+                    assert force
+                    assert cmds.len() == 2
+                    assert cmds[0] == "set A1 5"
+                    assert cmds[1] == "format A1 bold"
+                }
+                _ => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    match parse_cli(["format", "book.hemo"]) {
+        .Ok(inv) => match inv.action {
+            .Format { file } => assert file == "book.hemo"
+            _ => assert false
+        },
+        .Err(_) => assert false
+    }
+
+    match parse_cli(["import", "data.csv", "book.hemo"]) {
+        .Ok(inv) => match inv.action {
+            .ImportCsv { csv, file } => {
+                assert csv == "data.csv"
+                assert file == "book.hemo"
+            }
+            _ => assert false
+        },
+        .Err(_) => assert false
+    }
+
+    match parse_cli(["export", "book.hemo", "out.csv"]) {
+        .Ok(inv) => match inv.action {
+            .ExportCsv { file, csv } => {
+                assert file == "book.hemo"
+                assert csv == "out.csv"
+            }
+            _ => assert false
+        },
+        .Err(_) => assert false
+    }
+}
+
+test "cli: parse_cli rejects missing arguments, unknown flags and malformed values as usage errors" {
+    expect_usage_err([])
+    expect_usage_err(["bogus", "x"])
+    expect_usage_err(["check"])
+    expect_usage_err(["check", "a", "b"])
+    expect_usage_err(["check", ""])
+    expect_usage_err(["read"])
+    expect_usage_err(["read", "book.hemo", "--range"])
+    expect_usage_err(["read", "book.hemo", "--range", "bad"])
+    expect_usage_err(["read", "book.hemo", "--range", "A1:B2:C3"])
+    expect_usage_err(["read", "book.hemo", "--range", "A1", "--range", "B2"])
+    expect_usage_err(["read", "book.hemo", "--bogus"])
+    expect_usage_err(["read", "book.hemo", "extra"])
+    expect_usage_err(["inspect", "book.hemo"])
+    expect_usage_err(["inspect", "book.hemo", "b2"])
+    expect_usage_err(["inspect", "book.hemo", "A1", "extra"])
+    expect_usage_err(["explain", "book.hemo", "A0"])
+    expect_usage_err(["mutate", "book.hemo"])
+    expect_usage_err(["mutate", "book.hemo", "--cmd"])
+    expect_usage_err(["mutate", "book.hemo", "--bogus", "--cmd", "set A1 1"])
+    expect_usage_err(["mutate", "book.hemo", "--cmd", "set A1 1", "extra"])
+    expect_usage_err(["mutate", "--cmd", "set A1 1"])
+    expect_usage_err(["format"])
+    expect_usage_err(["format", "a", "b"])
+    expect_usage_err(["import", "a.csv"])
+    expect_usage_err(["import", "a.csv", "b.hemo", "c"])
+    expect_usage_err(["import", "", "b.hemo"])
+    expect_usage_err(["export", "a.hemo"])
+    expect_usage_err(["export", "a.hemo", "b.csv", "c"])
+    expect_usage_err(["export", "a.hemo", ""])
+}
+
+test "cli: exit-code mapping is central and deterministic" {
+    assert exit_code_for_code(effects.E_REVISION_CONFLICT) == 3
+    assert exit_code_for_code(effects.E_IO) == 3
+    assert exit_code_for_code(effects.E_FILE_NOT_FOUND) == 3
+    assert exit_code_for_code(effects.E_UTF8) == 3
+    assert exit_code_for_code(E_CLI_USAGE) == 2
+    assert exit_code_for_code("E_FORMULA_SYNTAX") == 1
+    assert exit_code_for_code("E_CIRCULAR_REF") == 1
+    assert exit_code_for_code(commands.E_USAGE) == 1
+    assert exit_code_for_code(commands.E_UNKNOWN_COMMAND) == 1
+    assert exit_code_for_code("E_SOMETHING_ELSE") == 1
+
+    let empty: Vec<model.Diagnostic> = []
+    assert exit_code_for_diagnostics(empty) == 0
+
+    let usage_cli: Vec<model.Diagnostic> = [model.Diagnostic.new(E_CLI_USAGE, "bad args")]
+    assert exit_code_for_diagnostics(usage_cli) == 2
+
+    let cmd_usage: Vec<model.Diagnostic> = [model.Diagnostic.new(commands.E_USAGE, "bad command args")]
+    assert exit_code_for_diagnostics(cmd_usage) == 1
+
+    let io_beats_validation: Vec<model.Diagnostic> = [
+        model.Diagnostic.new("E_FORMULA_SYNTAX", "bad formula"),
+        model.Diagnostic.new(effects.E_IO, "io"),
+    ]
+    assert exit_code_for_diagnostics(io_beats_validation) == 3
+
+    let conflict_beats_usage: Vec<model.Diagnostic> = [
+        model.Diagnostic.new(E_CLI_USAGE, "bad args"),
+        model.Diagnostic.new(effects.E_REVISION_CONFLICT, "changed"),
+    ]
+    assert exit_code_for_diagnostics(conflict_beats_usage) == 3
+}
+
+test "cli: diagnostics envelope includes optional fields with contract shape" {
+    let a = ct_addr("B2")
+    let full: Vec<model.Diagnostic> = [model.Diagnostic {
+        code: "E_SAMPLE"
+        message: "sample diag"
+        file: .Some("book.hemo")
+        line: .Some(7)
+        cell: .Some(a)
+        span: .Some((3, 9))
+    }]
+    let env = diagnostics_envelope(full)
+    assert jget_u64(env, "schema_version") == 1
+    assert jget_bool(env, "ok") == false
+    let d = jat(jget(env, "diagnostics"), 0)
+    assert jget_str(d, "code") == "E_SAMPLE"
+    assert jget_str(d, "message") == "sample diag"
+    assert jget_str(d, "file") == "book.hemo"
+    assert jget_u64(d, "line") == 7
+    assert jget_str(d, "cell") == "B2"
+    let sp = jget(d, "span")
+    assert sp.is_array()
+    assert jlen(sp) == 2
+    assert jat(sp, 0).as_u64() == .Some(3)
+    assert jat(sp, 1).as_u64() == .Some(9)
+
+    let minimal: Vec<model.Diagnostic> = [model.Diagnostic.new("E_MIN", "minimal")]
+    let env2 = diagnostics_envelope(minimal)
+    let d2 = jat(jget(env2, "diagnostics"), 0)
+    assert jget_str(d2, "code") == "E_MIN"
+    assert !has_key(d2, "file")
+    assert !has_key(d2, "line")
+    assert !has_key(d2, "cell")
+    assert !has_key(d2, "span")
+}
+
+// ---------------------------------------------------------------------------
+// check
+// ---------------------------------------------------------------------------
+
+test "cli: check returns a valid summary for a clean workbook" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        effects.MockFs.seed("book.hemo", "hemo 1\nsheet \"Budget\"\n\nA1: text \"Title\"\nA2: number 10\nB2: formula \"=A2*2\"\nformat B2 currency\n")
+
+        let code = run_cli(["check", "book.hemo"])
+        assert code == 0
+        assert ct_exit() == 0
+
+        let out_text = ct_stdout_text()
+        assert is_single_line_json(out_text)
+        let env = parse_json(out_text)
+        assert_envelope(env, "check", true)
+        assert ct_stderr_text() == ""
+
+        let data = jget(env, "data")
+        assert jget_str(data, "file") == "book.hemo"
+        assert jget_bool(data, "valid")
+        assert jget_str(data, "sheet") == "Budget"
+        assert jget_u64(data, "sheets") == 1
+        assert jget_u64(data, "cells") == 3
+        assert jget_u64(data, "formulas") == 1
+        assert jget_u64(data, "diagnostics") == 0
+        assert effects.MockFs.atomic_write_count() == 0
+    }
+}
+
+test "cli: check reports formula, reference and circular diagnostics with exit 1" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        effects.MockFs.seed("book.hemo", "hemo 1\nsheet \"Bad\"\n\nA1: formula \"=1+\"\nA2: formula \"=A3+1\"\nA3: formula \"=A2+1\"\nA4: formula \"=A0+1\"\n")
+
+        let code = run_cli(["check", "book.hemo"])
+        assert code == 1
+        assert ct_exit() == 1
+
+        let out_text = ct_stdout_text()
+        assert is_single_line_json(out_text)
+        let env = parse_json(out_text)
+        assert_envelope(env, "check", false)
+        assert has_key(jget(env, "data"), "error")
+
+        let err_text = ct_stderr_text()
+        assert is_single_line_json(err_text)
+        let err_env = parse_json(err_text)
+        assert_diag_envelope(err_env)
+        assert diag_has_code(err_env, "E_FORMULA_SYNTAX")
+        assert diag_has_code(err_env, "E_INVALID_REF")
+        assert diag_has_code(err_env, "E_CIRCULAR_REF")
+
+        let syntax_diag = diag_for_code(err_env, "E_FORMULA_SYNTAX")
+        assert jget_str(syntax_diag, "file") == "book.hemo"
+        assert jget_str(syntax_diag, "cell") == "A1"
+        assert has_key(syntax_diag, "span")
+        let span = jget(syntax_diag, "span")
+        assert span.is_array()
+        assert jlen(span) == 2
+        assert jat(span, 0).as_u64().is_some()
+        assert jat(span, 1).as_u64().is_some()
+
+        let cyc = diag_for_code(err_env, "E_CIRCULAR_REF")
+        assert jget_str(cyc, "file") == "book.hemo"
+        assert jget_str(cyc, "cell") == "A2" || jget_str(cyc, "cell") == "A3"
+        assert effects.MockFs.atomic_write_count() == 0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// read
+// ---------------------------------------------------------------------------
+
+test "cli: read without --range returns a workbook summary" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        effects.MockFs.seed("book.hemo", "hemo 1\nsheet \"Budget\"\n\nA1: text \"Title\"\nA2: number 10\nB2: formula \"=A2*2\"\nD5: number 3\n")
+
+        let code = run_cli(["read", "book.hemo"])
+        assert code == 0
+        assert ct_exit() == 0
+        let out_text = ct_stdout_text()
+        assert is_single_line_json(out_text)
+        let env = parse_json(out_text)
+        assert_envelope(env, "read", true)
+        assert ct_stderr_text() == ""
+
+        let data = jget(env, "data")
+        assert jget_str(data, "file") == "book.hemo"
+        assert jget_str(data, "sheet") == "Budget"
+        assert jget_u64(data, "active_sheet") == 0
+        assert jget_u64(data, "sheets") == 1
+        assert jget_u64(data, "cells") == 4
+        assert jget_u64(data, "diagnostics") == 0
+        let dims = jget(data, "dimensions")
+        assert jget_u64(dims, "rows") == 5
+        assert jget_u64(dims, "cols") == 4
+        assert jget_str(dims, "start") == "A1"
+        assert jget_str(dims, "end") == "D5"
+
+        // Empty workbook summary still succeeds with zero dimensions.
+        effects.MockFs.seed("empty.hemo", "hemo 1\nsheet \"Empty\"\n")
+        effects.MockStdio.reset()
+        let code2 = run_cli(["read", "empty.hemo"])
+        assert code2 == 0
+        let env2 = parse_json(ct_stdout_text())
+        assert_envelope(env2, "read", true)
+        let data2 = jget(env2, "data")
+        assert jget_str(data2, "sheet") == "Empty"
+        assert jget_u64(data2, "cells") == 0
+        let dims2 = jget(data2, "dimensions")
+        assert jget_u64(dims2, "rows") == 0
+        assert jget_u64(dims2, "cols") == 0
+        assert jget(dims2, "start") == std.json.Value.Null
+        assert jget(dims2, "end") == std.json.Value.Null
+    }
+}
+
+test "cli: read --range returns only populated cells in the bounded range" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        effects.MockFs.seed(
+            "book.hemo",
+            "hemo 1\nsheet \"S\"\n\nA1: number 10\nB2: formula \"=A1*2\"\nC2: text \"hi, \\\"x\\\"\"\nC3: formula \"=1/0\"\nD4: number 5\nformat B2 currency\n",
+        )
+
+        let code = run_cli(["read", "book.hemo", "--range", "B2:C2"])
+        assert code == 0
+        let env = parse_json(ct_stdout_text())
+        assert_envelope(env, "read", true)
+        let data = jget(env, "data")
+        assert jget_str(data, "range") == "B2:C2"
+        assert jget_u64(data, "count") == 2
+        assert jget_u64(data, "diagnostics") == 0
+        let cells = jget(data, "cells")
+        assert cells.is_array()
+        assert jlen(cells) == 2
+
+        let b2 = jat(cells, 0)
+        assert jget_str(b2, "addr") == "B2"
+        assert has_key(b2, "input")
+        assert has_key(b2, "value")
+        assert has_key(b2, "display")
+        assert has_key(b2, "style")
+        assert has_key(b2, "error")
+        assert jget_str(jget(b2, "input"), "kind") == "formula"
+        assert jget_str(jget(b2, "input"), "value") == "=A1*2"
+        assert jget_str(jget(b2, "value"), "kind") == "number"
+        assert instance_ok(jget_f64(jget(b2, "value"), "value"), 20.0)
+        assert jget_str(b2, "display") == "$20.00"
+        assert jget(b2, "error") == std.json.Value.Null
+        let style = jget(b2, "style")
+        assert jget_str(style, "num_fmt") == "currency"
+        assert jget_bool(style, "bold") == false
+        assert jget(style, "fill") == std.json.Value.Null
+        assert jget_str(style, "align") == "auto"
+
+        let c2 = jat(cells, 1)
+        assert jget_str(c2, "addr") == "C2"
+        assert jget_str(jget(c2, "input"), "kind") == "text"
+        assert jget_str(jget(c2, "input"), "value") == "hi, \"x\""
+        assert jget_str(c2, "display") == "hi, \"x\""
+        assert jget(c2, "error") == std.json.Value.Null
+
+        // A huge requested range still yields only populated sparse cells, never blanks.
+        effects.MockStdio.reset()
+        let code2 = run_cli(["read", "book.hemo", "--range", "A1:XFD1048576"])
+        assert code2 == 0
+        let env2 = parse_json(ct_stdout_text())
+        assert_envelope(env2, "read", true)
+        let data2 = jget(env2, "data")
+        assert jget_str(data2, "range") == "A1:XFD1048576"
+        assert jget_u64(data2, "count") == 5
+        let cells2 = jget(data2, "cells")
+        assert jlen(cells2) == 5
+        let c3 = jat(cells2, 3)
+        assert jget_str(c3, "addr") == "C3"
+        assert jget_str(jget(c3, "value"), "kind") == "error"
+        assert jget_str(jget(c3, "value"), "value") == "#DIV/0!"
+        assert jget_str(c3, "display") == "#DIV/0!"
+        assert jget_str(c3, "error") == "#DIV/0!"
+
+        // Read returns error cells as values (exit 0) and reports their diagnostic count.
+        assert jget_u64(data2, "diagnostics") == 0
+    }
+}
+
+test "cli: read rejects invalid range values and maps I/O / parse failures" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        effects.MockFs.seed("book.hemo", "hemo 1\nsheet \"S\"\n\nA1: number 1\n")
+        effects.MockFs.seed("bad.hemo", "not hemo\n")
+
+        // Invalid range is a CLI usage error (exit 2).
+        ct_expect_usage(["read", "book.hemo", "--range", "A1:B2:C3"], "read")
+
+        // Missing file is an I/O error (exit 3).
+        effects.MockStdio.reset()
+        let code = run_cli(["read", "missing.hemo"])
+        assert code == 3
+        assert ct_exit() == 3
+        let env = parse_json(ct_stdout_text())
+        assert_envelope(env, "read", false)
+        let err_env = parse_json(ct_stderr_text())
+        assert_diag_envelope(err_env)
+        assert diag_has_code(err_env, effects.E_FILE_NOT_FOUND)
+        let d = diag_for_code(err_env, effects.E_FILE_NOT_FOUND)
+        assert jget_str(d, "file") == "missing.hemo"
+
+        // Malformed .hemo is a validation error (exit 1).
+        effects.MockStdio.reset()
+        let code2 = run_cli(["read", "bad.hemo"])
+        assert code2 == 1
+        assert ct_exit() == 1
+        let env2 = parse_json(ct_stdout_text())
+        assert_envelope(env2, "read", false)
+        let err_env2 = parse_json(ct_stderr_text())
+        assert_diag_envelope(err_env2)
+        assert diag_has_code(err_env2, "E_UNSUPPORTED_VERSION")
+        assert jget_str(diag_for_code(err_env2, "E_UNSUPPORTED_VERSION"), "file") == "bad.hemo"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// inspect / explain
+// ---------------------------------------------------------------------------
+
+test "cli: inspect returns input, value, display, style, precedents and dependents" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        effects.MockFs.seed(
+            "book.hemo",
+            "hemo 1\nsheet \"S\"\n\nA1: number 10\nA2: formula \"=A1+5\"\nB1: formula \"=A2*2\"\nB2: formula \"=SUM(A1:A2)\"\nformat A2 currency\n",
+        )
+
+        let code = run_cli(["inspect", "book.hemo", "A2"])
+        assert code == 0
+        assert ct_exit() == 0
+        assert ct_stderr_text() == ""
+        let env = parse_json(ct_stdout_text())
+        assert_envelope(env, "inspect", true)
+        let data = jget(env, "data")
+        assert jget_str(data, "addr") == "A2"
+        assert jget_str(jget(data, "input"), "kind") == "formula"
+        assert jget_str(jget(data, "input"), "value") == "=A1+5"
+        assert jget_str(jget(data, "value"), "kind") == "number"
+        assert instance_ok(jget_f64(jget(data, "value"), "value"), 15.0)
+        assert jget_str(data, "display") == "$15.00"
+        assert jget(data, "error") == std.json.Value.Null
+        assert jget_str(jget(data, "style"), "num_fmt") == "currency"
+        let precs = jget(data, "precedents")
+        assert jlen(precs) == 1
+        assert jat_str(precs, 0) == "A1"
+        let deps = jget(data, "dependents")
+        assert list_has_str(deps, "B1")
+        assert list_has_str(deps, "B2")
+
+        // Range precedents are exposed too.
+        effects.MockStdio.reset()
+        let code2 = run_cli(["inspect", "book.hemo", "B2"])
+        assert code2 == 0
+        let env2 = parse_json(ct_stdout_text())
+        assert_envelope(env2, "inspect", true)
+        let data2 = jget(env2, "data")
+        let ranges = jget(data2, "ranges")
+        assert jlen(ranges) == 1
+        assert jat_str(ranges, 0) == "A1:A2"
+
+        // Empty cell inspect returns empty input/value and no dependencies.
+        effects.MockStdio.reset()
+        let code3 = run_cli(["inspect", "book.hemo", "Z9"])
+        assert code3 == 0
+        let env3 = parse_json(ct_stdout_text())
+        assert_envelope(env3, "inspect", true)
+        let data3 = jget(env3, "data")
+        assert jget_str(jget(data3, "input"), "kind") == "empty"
+        assert jget_str(jget(data3, "value"), "kind") == "empty"
+        assert jget_str(data3, "display") == ""
+        assert jlen(jget(data3, "precedents")) == 0
+        assert jlen(jget(data3, "dependents")) == 0
+
+        // Invalid A1 positional argument is a CLI usage error.
+        effects.MockStdio.reset()
+        let bad = run_cli(["inspect", "book.hemo", "a2"])
+        assert bad == 2
+        assert ct_exit() == 2
+        let err_env = parse_json(ct_stderr_text())
+        assert_diag_envelope(err_env)
+        assert diag_has_code(err_env, E_CLI_USAGE)
+    }
+}
+
+test "cli: explain returns evaluation trace steps and error origin" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        effects.MockFs.seed(
+            "book.hemo",
+            "hemo 1\nsheet \"S\"\n\nA1: number 10\nA2: formula \"=A1+5\"\nB1: formula \"=A2*2\"\nC1: formula \"=1/0\"\nD1: formula \"=C1+1\"\n",
+        )
+
+        let code = run_cli(["explain", "book.hemo", "D1"])
+        assert code == 0
+        assert ct_exit() == 0
+        assert ct_stderr_text() == ""
+        let env = parse_json(ct_stdout_text())
+        assert_envelope(env, "explain", true)
+        let data = jget(env, "data")
+        assert jget_str(data, "addr") == "D1"
+        assert jget_str(data, "display") == "#DIV/0!"
+        assert jget_str(data, "error") == "#DIV/0!"
+        assert jget_str(data, "error_origin") == "C1"
+        assert jget_str(data, "error_origin_code") == "#DIV/0!"
+        assert jget_bool(data, "truncated") == false
+        let steps = jget(data, "steps")
+        assert jlen(steps) == 2
+        let s0 = jat(steps, 0)
+        assert jget_str(s0, "addr") == "D1"
+        assert jget_u64(s0, "depth") == 0
+        assert jget_str(s0, "error") == "#DIV/0!"
+        let s1 = jat(steps, 1)
+        assert jget_str(s1, "addr") == "C1"
+        assert jget_u64(s1, "depth") == 1
+
+        effects.MockStdio.reset()
+        let code2 = run_cli(["explain", "book.hemo", "B1"])
+        assert code2 == 0
+        let env2 = parse_json(ct_stdout_text())
+        assert_envelope(env2, "explain", true)
+        let data2 = jget(env2, "data")
+        assert jget(data2, "error_origin") == std.json.Value.Null
+        assert jget_str(jget(data2, "value"), "kind") == "number"
+        assert instance_ok(jget_f64(jget(data2, "value"), "value"), 30.0)
+        assert jlen(jget(data2, "steps")) >= 2
+
+        effects.MockStdio.reset()
+        let bad = run_cli(["explain", "book.hemo", "nope"])
+        assert bad == 2
+        assert ct_exit() == 2
+        assert diag_has_code(parse_json(ct_stderr_text()), E_CLI_USAGE)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// mutate
+// ---------------------------------------------------------------------------
+
+test "cli: mutate executes multiple commands in order in one atomic session" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        effects.MockFs.seed("book.hemo", "hemo 1\nsheet \"S\"\n\nA1: number 1\n")
+
+        let code = run_cli([
+            "mutate",
+            "book.hemo",
+            "--cmd",
+            "set A1 2",
+            "--cmd",
+            "set B1 \"=A1*3\"",
+            "--cmd",
+            "format B1 bold",
+            "--cmd",
+            "width A 20",
+            "--force",
+        ])
+        assert code == 0
+        assert ct_exit() == 0
+        assert ct_stderr_text() == ""
+        let out_text = ct_stdout_text()
+        assert is_single_line_json(out_text)
+        let env = parse_json(out_text)
+        assert_envelope(env, "mutate", true)
+        let data = jget(env, "data")
+        assert jget_str(data, "file") == "book.hemo"
+        assert jget_u64(data, "commands") == 4
+        assert jget_u64(data, "mutations_applied") == 4
+        assert jget_bool(data, "forced") == true
+        assert has_key(data, "revision")
+        let rev = jget(data, "revision")
+        assert has_key(rev, "content_hash")
+        assert has_key(rev, "size")
+        assert has_key(rev, "mtime_ns")
+        let results = jget(data, "results")
+        assert results.is_array()
+        assert jlen(results) == 4
+        assert jget_str(jat(results, 0), "addr") == "A1"
+        assert jget_str(jat(results, 1), "display") == "6"
+
+        let saved = effects.read_text("book.hemo")?
+        assert saved.starts_with("hemo 1\nsheet \"S\"\n")
+        assert saved.contains("A1: number 2")
+        assert saved.contains("B1: formula \"=A1*3\"")
+        assert saved.contains("format B1 bold")
+        assert saved.contains("width A 20")
+        assert effects.MockFs.atomic_write_count() == 1
+
+        // copy/paste in one mutate session translates relative references.
+        effects.MockStdio.reset()
+        let code2 = run_cli(["mutate", "book.hemo", "--cmd", "copy B1", "--cmd", "paste C1"])
+        assert code2 == 0
+        assert ct_stderr_text() == ""
+        let env2 = parse_json(ct_stdout_text())
+        assert_envelope(env2, "mutate", true)
+        let data2 = jget(env2, "data")
+        assert jget_u64(data2, "commands") == 2
+        assert jget_u64(data2, "mutations_applied") == 1
+        assert jget_bool(data2, "forced") == false
+        let saved2 = effects.read_text("book.hemo")?
+        assert saved2.contains("C1: formula \"=B1*3\"")
+        assert effects.MockFs.atomic_write_count() == 2
+    }
+}
+
+test "cli: mutate supports goto/clear/undo/redo/height" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        effects.MockFs.seed("book.hemo", "hemo 1\nsheet \"S\"\n\nA1: number 1\nA2: number 2\n")
+
+        // goto updates the active cell for an optional-target command in the same session.
+        let code = run_cli([
+            "mutate",
+            "book.hemo",
+            "--cmd",
+            "set B2 7",
+            "--cmd",
+            "goto B2",
+            "--cmd",
+            "clear",
+            "--cmd",
+            "height 2 30",
+        ])
+        assert code == 0
+        let env = parse_json(ct_stdout_text())
+        assert_envelope(env, "mutate", true)
+        let data = jget(env, "data")
+        assert jget_u64(data, "mutations_applied") == 3
+        let saved = effects.read_text("book.hemo")?
+        assert !saved.contains("B2:")
+        assert saved.contains("height 2 30")
+
+        // undo and redo run through the engine in order.
+        effects.MockStdio.reset()
+        let code2 = run_cli(["mutate", "book.hemo", "--cmd", "set C1 9", "--cmd", "undo"])
+        assert code2 == 0
+        let env2 = parse_json(ct_stdout_text())
+        assert_envelope(env2, "mutate", true)
+        assert jget_u64(jget(env2, "data"), "mutations_applied") == 2
+        let saved2 = effects.read_text("book.hemo")?
+        assert !saved2.contains("C1:")
+
+        // The undo state is not persisted, so redo on a freshly loaded session is a no-op.
+        effects.MockStdio.reset()
+        let code3 = run_cli(["mutate", "book.hemo", "--cmd", "redo"])
+        assert code3 == 0
+        let env3 = parse_json(ct_stdout_text())
+        assert_envelope(env3, "mutate", true)
+        assert jget_u64(jget(env3, "data"), "mutations_applied") == 0
+    }
+}
+
+test "cli: mutate command failures are atomic, leave the file untouched and exit 1" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        let initial = "hemo 1\nsheet \"S\"\n\nA1: number 1\n"
+        effects.MockFs.seed("book.hemo", initial)
+
+        // Formula validation error in the second command: first command must not be saved.
+        let code = run_cli(["mutate", "book.hemo", "--cmd", "set A1 9", "--cmd", "set B1 \"=1+\""])
+        assert code == 1
+        assert ct_exit() == 1
+        let env = parse_json(ct_stdout_text())
+        assert_envelope(env, "mutate", false)
+        assert has_key(jget(env, "data"), "error")
+        let err_env = parse_json(ct_stderr_text())
+        assert_diag_envelope(err_env)
+        assert diag_has_code(err_env, "E_FORMULA_SYNTAX")
+        let d = diag_for_code(err_env, "E_FORMULA_SYNTAX")
+        assert jget_str(d, "file") == "book.hemo"
+        assert jget_str(d, "cell") == "B1"
+        assert effects.read_text("book.hemo")? == initial
+        assert effects.MockFs.atomic_write_count() == 0
+
+        // Unknown command and command usage errors are command errors (exit 1), not CLI usage (exit 2).
+        effects.MockStdio.reset()
+        let unknown = run_cli(["mutate", "book.hemo", "--cmd", "frobnicate A1"])
+        assert unknown == 1
+        assert diag_has_code(parse_json(ct_stderr_text()), commands.E_UNKNOWN_COMMAND)
+        assert effects.read_text("book.hemo")? == initial
+
+        effects.MockStdio.reset()
+        let bad_args = run_cli(["mutate", "book.hemo", "--cmd", "set A1"])
+        assert bad_args == 1
+        assert ct_exit() == 1
+        assert diag_has_code(parse_json(ct_stderr_text()), commands.E_USAGE)
+        assert effects.read_text("book.hemo")? == initial
+
+        effects.MockStdio.reset()
+        let bad_quote = run_cli(["mutate", "book.hemo", "--cmd", "set A1 \"unterminated"])
+        assert bad_quote == 1
+        assert diag_has_code(parse_json(ct_stderr_text()), commands.E_COMMAND_SYNTAX)
+        assert effects.read_text("book.hemo")? == initial
+
+        // File/session commands and non-editing commands are rejected inside mutate.
+        let rejected: Vec<str> = ["w", "w! other.hemo", "e other.hemo", "e! other.hemo", "q", "q!", "import data.csv", "export out.csv", "inspect A1", "explain A1", "help"]
+        for line in rejected {
+            effects.MockStdio.reset()
+            let res_code = run_cli(["mutate", "book.hemo", "--cmd", line.clone()])
+            assert res_code == 1
+            assert ct_exit() == 1
+            let env_i = parse_json(ct_stdout_text())
+            assert_envelope(env_i, "mutate", false)
+            let err_i = parse_json(ct_stderr_text())
+            assert_diag_envelope(err_i)
+            assert diag_has_code(err_i, E_COMMAND_REJECTED)
+            assert effects.read_text("book.hemo")? == initial
+        }
+        assert effects.MockFs.atomic_write_count() == 0
+    }
+}
+
+test "cli: mutate revision conflict returns exit 3 with file untouched; --force overwrites" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        let initial = "hemo 1\nsheet \"S\"\n\nA1: number 1\n"
+        let external = "hemo 1\nsheet \"External\"\n\nA1: number 500\n"
+        effects.MockFs.seed("book.hemo", initial)
+
+        let session = match commands.open_session("book.hemo") {
+            .Ok(s) => s
+            .Err(_) => {
+                assert false
+                commands.CommandSession.empty()
+            }
+        }
+        // External writer changes the file after this session loaded its revision.
+        effects.MockFs.external_write("book.hemo", external)
+
+        // Default save checks the loaded revision -> conflict, exit 3, no write.
+        let res = apply_mutations(mut session, ["set A1 99"], false)
+        assert !res.ok
+        assert res.exit_code == 3
+        assert res.diagnostics.len() == 1
+        assert res.diagnostics[0].code == effects.E_REVISION_CONFLICT
+        assert res.diagnostics[0].file == .Some("book.hemo")
+        assert effects.read_text("book.hemo")? == external
+        assert effects.MockFs.atomic_write_count() == 0
+
+        // Emitting that result produces the contract envelopes and exit code 3.
+        let code = emit_result(res)
+        assert code == 3
+        assert ct_exit() == 3
+        let out_text = ct_stdout_text()
+        assert is_single_line_json(out_text)
+        let env = parse_json(out_text)
+        assert_envelope(env, "mutate", false)
+        let err_text = ct_stderr_text()
+        assert is_single_line_json(err_text)
+        let err_env = parse_json(err_text)
+        assert_diag_envelope(err_env)
+        assert diag_has_code(err_env, effects.E_REVISION_CONFLICT)
+        assert jget_str(diag_for_code(err_env, effects.E_REVISION_CONFLICT), "file") == "book.hemo"
+
+        // Forced apply bypasses the revision check and overwrites the external change atomically.
+        effects.MockStdio.reset()
+        let forced = apply_mutations(mut session, ["set A1 100"], true)
+        assert forced.ok
+        assert forced.exit_code == 0
+        assert jget_bool(forced.data, "forced")
+        assert effects.read_text("book.hemo")? != external
+        let overwritten = effects.read_text("book.hemo")?
+        assert overwritten.contains("sheet \"S\"")
+        assert overwritten.contains("A1: number 100")
+        assert effects.MockFs.atomic_write_count() == 1
+
+        // --force through run_cli records forced:true in the payload.
+        effects.MockStdio.reset()
+        effects.MockFs.reset()
+        effects.MockFs.seed("book.hemo", initial)
+        let code2 = run_cli(["mutate", "book.hemo", "--cmd", "set A2 7", "--force"])
+        assert code2 == 0
+        let env2 = parse_json(ct_stdout_text())
+        assert_envelope(env2, "mutate", true)
+        assert jget_bool(jget(env2, "data"), "forced")
+        assert effects.read_text("book.hemo")?.contains("A2: number 7")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// format / import / export
+// ---------------------------------------------------------------------------
+
+test "cli: format validates and atomically rewrites a workbook in canonical form" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        let messy = "hemo 1\n# leading comment\n\nsheet \"Budget\"\nB2: formula \"=A1*2\"\nwidth B 12\n\nA1: number 2\nformat B2 currency\n"
+        effects.MockFs.seed("book.hemo", messy)
+
+        let code = run_cli(["format", "book.hemo"])
+        assert code == 0
+        assert ct_exit() == 0
+        assert ct_stderr_text() == ""
+        let env = parse_json(ct_stdout_text())
+        assert_envelope(env, "format", true)
+        let data = jget(env, "data")
+        assert jget_str(data, "file") == "book.hemo"
+        assert has_key(data, "bytes")
+        assert has_key(data, "revision")
+        assert effects.MockFs.atomic_write_count() == 1
+
+        let expected = "hemo 1\nsheet \"Budget\"\n\nA1: number 2\nB2: formula \"=A1*2\"\nformat B2 currency\nwidth B 12\n"
+        assert effects.read_text("book.hemo")? == expected
+    }
+}
+
+test "cli: format rejects invalid workbooks without writing" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        let bad_formula = "hemo 1\nsheet \"S\"\n\nA1: formula \"=1+\"\n"
+        effects.MockFs.seed("bad_formula.hemo", bad_formula)
+        let bad_file = "not hemo\n"
+        effects.MockFs.seed("bad_file.hemo", bad_file)
+
+        let code = run_cli(["format", "bad_formula.hemo"])
+        assert code == 1
+        assert ct_exit() == 1
+        let env = parse_json(ct_stdout_text())
+        assert_envelope(env, "format", false)
+        let err_env = parse_json(ct_stderr_text())
+        assert_diag_envelope(err_env)
+        assert diag_has_code(err_env, "E_FORMULA_SYNTAX")
+        let d = diag_for_code(err_env, "E_FORMULA_SYNTAX")
+        assert jget_str(d, "file") == "bad_formula.hemo"
+        assert jget_str(d, "cell") == "A1"
+        assert effects.read_text("bad_formula.hemo")? == bad_formula
+
+        effects.MockStdio.reset()
+        let code2 = run_cli(["format", "bad_file.hemo"])
+        assert code2 == 1
+        assert ct_exit() == 1
+        assert diag_has_code(parse_json(ct_stderr_text()), "E_UNSUPPORTED_VERSION")
+        assert effects.read_text("bad_file.hemo")? == bad_file
+        assert effects.MockFs.atomic_write_count() == 0
+    }
+}
+
+test "cli: import writes a new .hemo file atomically and reports CSV failures" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        effects.MockFs.seed("data.csv", "name,amount\r\n\"apple, red\",1.5\r\npear,2\r\n")
+        effects.MockFs.seed("bad.csv", "a,\"unterminated\n")
+
+        let code = run_cli(["import", "data.csv", "book.hemo"])
+        assert code == 0
+        assert ct_exit() == 0
+        assert ct_stderr_text() == ""
+        let env = parse_json(ct_stdout_text())
+        assert_envelope(env, "import", true)
+        let data = jget(env, "data")
+        assert jget_str(data, "file") == "book.hemo"
+        assert jget_str(data, "csv") == "data.csv"
+        assert jget_u64(data, "cells") == 6
+        assert jget_u64(data, "bytes") > 0
+        assert has_key(data, "revision")
+        assert effects.MockFs.atomic_write_count() == 1
+
+        let text = effects.read_text("book.hemo")?
+        assert text.starts_with("hemo 1\nsheet \"Sheet1\"\n")
+        assert text.contains("A1: text \"name\"")
+        assert text.contains("A2: text \"apple, red\"")
+        assert text.contains("B2: number 1.5")
+        assert text.contains("A3: text \"pear\"")
+        assert text.contains("B3: number 2")
+
+        // Missing CSV -> exit 3, target not created.
+        effects.MockStdio.reset()
+        let missing = run_cli(["import", "missing.csv", "never.hemo"])
+        assert missing == 3
+        assert ct_exit() == 3
+        assert_envelope(parse_json(ct_stdout_text()), "import", false)
+        let err_env = parse_json(ct_stderr_text())
+        assert_diag_envelope(err_env)
+        assert diag_has_code(err_env, effects.E_FILE_NOT_FOUND)
+        assert jget_str(diag_for_code(err_env, effects.E_FILE_NOT_FOUND), "file") == "missing.csv"
+        assert !effects.MockFs.has_file("never.hemo")
+
+        // Malformed CSV -> exit 1 with E_SYNTAX, source file tagged, target not created.
+        effects.MockStdio.reset()
+        let bad = run_cli(["import", "bad.csv", "bad.hemo"])
+        assert bad == 1
+        assert ct_exit() == 1
+        assert_envelope(parse_json(ct_stdout_text()), "import", false)
+        let err_env2 = parse_json(ct_stderr_text())
+        assert_diag_envelope(err_env2)
+        assert diag_has_code(err_env2, "E_SYNTAX")
+        let d = diag_for_code(err_env2, "E_SYNTAX")
+        assert jget_str(d, "file") == "bad.csv"
+        assert jget_u64(d, "line") >= 1
+        assert !effects.MockFs.has_file("bad.hemo")
+    }
+}
+
+test "cli: export writes style-formatted display values as RFC-4180 CSV" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        effects.MockFs.seed(
+            "book.hemo",
+            "hemo 1\nsheet \"Report\"\n\nA1: text \"Name\"\nB1: text \"Amount\"\nA2: text \"apple, \\\"red\\\"\"\nB2: number 12.5\nformat B2 currency\nA3: formula \"=1/0\"\nB3: bool true\nA4: number 0.25\nformat A4 percent\nB4: number 3\nformat B4 number:2\n",
+        )
+
+        let code = run_cli(["export", "book.hemo", "out.csv"])
+        assert code == 0
+        assert ct_exit() == 0
+        assert ct_stderr_text() == ""
+        let env = parse_json(ct_stdout_text())
+        assert_envelope(env, "export", true)
+        let data = jget(env, "data")
+        assert jget_str(data, "file") == "book.hemo"
+        assert jget_str(data, "csv") == "out.csv"
+        assert jget_u64(data, "cells") == 8
+        assert jget_u64(data, "bytes") > 0
+        assert has_key(data, "revision")
+        assert effects.MockFs.atomic_write_count() == 1
+
+        let expected = "Name,Amount\r\n\"apple, \"\"red\"\"\",$12.50\r\n#DIV/0!,TRUE\r\n25.00%,3.00\r\n"
+        assert effects.read_text("out.csv")? == expected
+
+        // Missing source workbook -> exit 3, CSV not written.
+        effects.MockStdio.reset()
+        let missing = run_cli(["export", "missing.hemo", "never.csv"])
+        assert missing == 3
+        assert ct_exit() == 3
+        assert_envelope(parse_json(ct_stdout_text()), "export", false)
+        let err_env = parse_json(ct_stderr_text())
+        assert_diag_envelope(err_env)
+        assert diag_has_code(err_env, effects.E_FILE_NOT_FOUND)
+        assert jget_str(diag_for_code(err_env, effects.E_FILE_NOT_FOUND), "file") == "missing.hemo"
+        assert !effects.MockFs.has_file("never.csv")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Exit codes / envelope separation / I/O failures
+// ---------------------------------------------------------------------------
+
+test "cli: all four exit codes map to contract envelopes and report through Stdio" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        effects.MockFs.seed("good.hemo", "hemo 1\nsheet \"S\"\n\nA1: number 2\n")
+        effects.MockFs.seed("bad.hemo", "hemo 1\nsheet \"S\"\n\nA1: formula \"=1+\"\n")
+
+        // 0: success
+        let c0 = run_cli(["check", "good.hemo"])
+        assert c0 == 0 && ct_exit() == 0
+        assert_envelope(parse_json(ct_stdout_text()), "check", true)
+        assert ct_stderr_text() == ""
+
+        // 1: validation / formula error
+        effects.MockStdio.reset()
+        let c1 = run_cli(["check", "bad.hemo"])
+        assert c1 == 1 && ct_exit() == 1
+        let out1 = parse_json(ct_stdout_text())
+        assert_envelope(out1, "check", false)
+        let err1 = parse_json(ct_stderr_text())
+        assert_diag_envelope(err1)
+        assert diag_has_code(err1, "E_FORMULA_SYNTAX")
+
+        // 2: CLI usage error (missing subcommand has an empty attempted command name)
+        effects.MockStdio.reset()
+        let c2 = run_cli([])
+        assert c2 == 2 && ct_exit() == 2
+        assert_envelope(parse_json(ct_stdout_text()), "", false)
+        let err2 = parse_json(ct_stderr_text())
+        assert_diag_envelope(err2)
+        assert diag_has_code(err2, E_CLI_USAGE)
+
+        // 3: missing file
+        effects.MockStdio.reset()
+        let c3 = run_cli(["check", "missing.hemo"])
+        assert c3 == 3 && ct_exit() == 3
+        assert_envelope(parse_json(ct_stdout_text()), "check", false)
+        let err3 = parse_json(ct_stderr_text())
+        assert_diag_envelope(err3)
+        assert diag_has_code(err3, effects.E_FILE_NOT_FOUND)
+    }
+}
+
+test "cli: unknown subcommand and usage errors keep stdout/stderr separated and exit 2" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        ct_expect_usage([], "")
+        ct_expect_usage(["bogus", "x"], "bogus")
+        ct_expect_usage(["check"], "check")
+        ct_expect_usage(["read", "a.hemo", "--nope"], "read")
+        ct_expect_usage(["read", "a.hemo", "--range", "A1:B2:C3"], "read")
+        ct_expect_usage(["mutate", "a.hemo"], "mutate")
+        ct_expect_usage(["mutate", "a.hemo", "--cmd"], "mutate")
+        ct_expect_usage(["mutate", "a.hemo", "--bad", "--cmd", "set A1 1"], "mutate")
+        ct_expect_usage(["format"], "format")
+        ct_expect_usage(["import", "a.csv"], "import")
+        ct_expect_usage(["export", "a.hemo"], "export")
+        assert effects.MockFs.file_count() == 0
+    }
+}
+
+test "cli: I/O failures map to exit 3 and leave files untouched" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        let initial = "hemo 1\nsheet \"S\"\n\nA1: number 1\n"
+        effects.MockFs.seed("book.hemo", initial)
+
+        // Read failure on check -> E_IO exit 3.
+        effects.MockFs.fail_reads(true)
+        let code = run_cli(["check", "book.hemo"])
+        assert code == 3
+        assert ct_exit() == 3
+        let env = parse_json(ct_stdout_text())
+        assert_envelope(env, "check", false)
+        let err_env = parse_json(ct_stderr_text())
+        assert_diag_envelope(err_env)
+        assert diag_has_code(err_env, effects.E_IO)
+        effects.MockFs.fail_reads(false)
+
+        // Write failure on mutate -> E_IO exit 3, file untouched.
+        effects.MockStdio.reset()
+        effects.MockFs.fail_writes(true)
+        let code2 = run_cli(["mutate", "book.hemo", "--cmd", "set A1 99"])
+        assert code2 == 3
+        assert ct_exit() == 3
+        let env2 = parse_json(ct_stdout_text())
+        assert_envelope(env2, "mutate", false)
+        let err_env2 = parse_json(ct_stderr_text())
+        assert_diag_envelope(err_env2)
+        assert diag_has_code(err_env2, effects.E_IO)
+        let d = diag_for_code(err_env2, effects.E_IO)
+        assert jget_str(d, "file") == "book.hemo"
+        assert effects.read_text("book.hemo")? == initial
+        effects.MockFs.fail_writes(false)
+
+        // Write failure on export -> E_IO exit 3 tagged with the CSV path.
+        effects.MockStdio.reset()
+        effects.MockFs.fail_writes(true)
+        let code3 = run_cli(["export", "book.hemo", "out.csv"])
+        assert code3 == 3
+        assert ct_exit() == 3
+        assert_envelope(parse_json(ct_stdout_text()), "export", false)
+        let err_env3 = parse_json(ct_stderr_text())
+        assert_diag_envelope(err_env3)
+        assert diag_has_code(err_env3, effects.E_IO)
+        assert jget_str(diag_for_code(err_env3, effects.E_IO), "file") == "out.csv"
+        effects.MockFs.fail_writes(false)
+
+        // Write failure on import -> E_IO exit 3 tagged with the target .hemo path.
+        effects.MockFs.seed("data.csv", "a,b\r\n1,2\r\n")
+        effects.MockStdio.reset()
+        effects.MockFs.fail_writes(true)
+        let code4 = run_cli(["import", "data.csv", "new.hemo"])
+        assert code4 == 3
+        assert ct_exit() == 3
+        let err_env4 = parse_json(ct_stderr_text())
+        assert_diag_envelope(err_env4)
+        assert diag_has_code(err_env4, effects.E_IO)
+        assert jget_str(diag_for_code(err_env4, effects.E_IO), "file") == "new.hemo"
+        effects.MockFs.fail_writes(false)
+    }
+}

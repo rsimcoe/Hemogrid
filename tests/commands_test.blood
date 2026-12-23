@@ -1,0 +1,1044 @@
+namespace commands
+
+// Unit and headless tests for src/commands/ (Task P3A):
+// parser/quoting, validation diagnostics, completion, help, the central
+// registry, and end-to-end execution of every registered command with MockFs.
+
+// ---------------------------------------------------------------------------
+// Test helpers
+// ---------------------------------------------------------------------------
+
+priv fn cs_addr(a1: str) -> model.CellAddr {
+    match model.parse_cell_addr(a1) {
+        .Ok(a) => a
+        .Err(_) => {
+            assert false
+            model.CellAddr { col: 0, row: 0 }
+        }
+    }
+}
+
+priv fn cs_expect_number(s: CommandSession, a1: str, want: f64) {
+    match engine.cell_value(s.engine, cs_addr(a1)) {
+        .Number(n) => assert std.f64.abs(n - want) <= 0.0000001
+        _ => assert false
+    }
+}
+
+priv fn cs_expect_text(s: CommandSession, a1: str, want: str) {
+    match engine.cell_value(s.engine, cs_addr(a1)) {
+        .Text(t) => assert t == want
+        _ => assert false
+    }
+}
+
+priv fn cs_expect_bool(s: CommandSession, a1: str, want: bool) {
+    match engine.cell_value(s.engine, cs_addr(a1)) {
+        .Bool(b) => assert b == want
+        _ => assert false
+    }
+}
+
+priv fn cs_expect_formula(s: CommandSession, a1: str, want: str) {
+    match engine.cell_input(s.engine, cs_addr(a1)) {
+        .Formula(f) => assert f == want
+        _ => assert false
+    }
+}
+
+priv fn cs_expect_empty(s: CommandSession, a1: str) {
+    match engine.cell_input(s.engine, cs_addr(a1)) {
+        .Empty => assert true
+        _ => assert false
+    }
+}
+
+priv fn cs_expect_input(s: CommandSession, a1: str, want: model.CellInput) {
+    assert engine.cell_input(s.engine, cs_addr(a1)) == want
+}
+
+priv fn cs_has(xs: Vec<str>, needle: str) -> bool {
+    for x in xs {
+        if x == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn cs_has_code(ds: Vec<model.Diagnostic>, code: str) -> bool {
+    for d in ds {
+        if d.code == code {
+            return true
+        }
+    }
+    false
+}
+
+priv fn jget(v: std.json.Value, key: str) -> std.json.Value {
+    let got: Option<std.json.Value> = try { .Some(std.json.Value.get(v, key)?) } catch { std.NotFound { .. } => .None }
+    match got {
+        .Some(x) => x
+        .None => std.json.Value.Null
+    }
+}
+
+priv fn jget_str(v: std.json.Value, key: str) -> str {
+    let f = jget(v, key)
+    match f.as_str() {
+        .Some(s) => s
+        .None => ""
+    }
+}
+
+priv fn jget_u64(v: std.json.Value, key: str) -> u64 {
+    let f = jget(v, key)
+    match f.as_u64() {
+        .Some(n) => n
+        .None => 999999999
+    }
+}
+
+priv fn jat(v: std.json.Value, i: u64) -> std.json.Value {
+    let got: Option<std.json.Value> = try { .Some(std.json.Value.at(v, i)?) } catch { std.NotFound { .. } => .None }
+    match got {
+        .Some(x) => x
+        .None => std.json.Value.Null
+    }
+}
+
+priv fn jat_str(v: std.json.Value, i: u64) -> str {
+    let item = jat(v, i)
+    match item.as_str() {
+        .Some(s) => s
+        .None => ""
+    }
+}
+
+priv fn jlen(v: std.json.Value) -> u64 {
+    std.json.Value.len(v)
+}
+
+priv fn jget_bool(v: std.json.Value, key: str) -> bool {
+    let f = jget(v, key)
+    match f.as_bool() {
+        .Some(b) => b
+        .None => false
+    }
+}
+
+priv fn cs_check_diag_code(res: CommandResult, code: str) {
+    assert res.mutations_applied == 0
+    assert res.diagnostics.len() > 0
+    assert res.diagnostics[0].code == code
+}
+
+// ---------------------------------------------------------------------------
+// Parser, registry, completion, help
+// ---------------------------------------------------------------------------
+
+test "commands: parser handles colon, quotes, escapes and rejects malformed syntax" {
+    let p = parse_command_line("w")?
+    assert p.name == "w" && p.args.len() == 0
+
+    let p2 = parse_command_line("  :goto B2  ")?
+    assert p2.name == "goto" && p2.args.len() == 1 && p2.args[0] == "B2"
+
+    let p3 = parse_command_line("set A1 \"hello world\"")?
+    assert p3.name == "set" && p3.args.len() == 2
+    assert p3.args[0] == "A1" && p3.args[1] == "hello world"
+
+    let p4 = parse_command_line("set A1 'single quoted'")?
+    assert p4.args[1] == "single quoted"
+
+    let p5 = parse_command_line("set A1 \"a\\\"b\\tc\\\\d\\ne\"")?
+    assert p5.args[1] == "a\"b\tc\\d\ne"
+
+    let p6 = parse_command_line("set A1 \"\"")?
+    assert p6.args.len() == 2 && p6.args[1] == ""
+
+    let p7 = parse_command_line("set A1 \"\"tail")?
+    assert p7.args[1] == "tail"
+
+    match parse_command_line("") {
+        .Ok(_) => assert false
+        .Err(d) => assert d.code == E_COMMAND_SYNTAX
+    }
+    match parse_command_line("   :   ") {
+        .Ok(_) => assert false
+        .Err(d) => assert d.code == E_COMMAND_SYNTAX
+    }
+    match parse_command_line("set A1 \"unterminated") {
+        .Ok(_) => assert false
+        .Err(d) => assert d.code == E_COMMAND_SYNTAX
+    }
+    match parse_command_line("set A1 \"bad\\q\"") {
+        .Ok(_) => assert false
+        .Err(d) => assert d.code == E_COMMAND_SYNTAX
+    }
+    match parse_command_line("set A1 \"dangling\\") {
+        .Ok(_) => assert false
+        .Err(d) => assert d.code == E_COMMAND_SYNTAX
+    }
+    match parse_command_line("set A1 'unterminated") {
+        .Ok(_) => assert false
+        .Err(d) => assert d.code == E_COMMAND_SYNTAX
+    }
+}
+
+test "commands: registry metadata is complete, unique and has every MVP command" {
+    let all = registry()
+    assert all.len() == 21
+    let names = command_names()
+    assert names.len() == 21
+
+    // No duplicate names.
+    for i in 0..names.len() {
+        let j = i + 1
+        while j < names.len() {
+            assert names[i] != names[j]
+            j += 1
+        }
+    }
+
+    // Every spec has non-empty metadata.
+    for sp in all {
+        assert sp.name.len() > 0
+        assert sp.usage.len() > 0
+        assert sp.help.len() > 0
+        assert sp.arg_spec.len() > 0
+        assert sp.usage.starts_with(sp.name)
+        assert find(sp.name).is_some()
+    }
+
+    let expected: Vec<str> = [
+        "w", "w!", "e", "e!", "q", "q!", "import", "export", "goto", "set", "clear", "copy", "paste",
+        "undo", "redo", "format", "width", "height", "inspect", "explain", "help",
+    ]
+    for name in expected {
+        assert cs_has(names, name)
+    }
+    assert find("nope").is_none()
+}
+
+test "commands: help and help_text return structured command documentation" {
+    let all = help(.None)?
+    assert all.len() == 21
+
+    let one = help(.Some("format"))?
+    assert one.len() == 1
+    assert one[0].name == "format"
+    assert one[0].usage == "format <A1|Range> <token>"
+    assert one[0].arg_spec.contains("fill:#RRGGBB")
+
+    match help(.Some("missing")) {
+        .Ok(_) => assert false
+        .Err(d) => assert d.code == E_UNKNOWN_COMMAND
+    }
+
+    let text = help_text(.None)?
+    assert text.contains("format <A1|Range> <token>")
+    assert text.contains("help [command]")
+    assert text.contains("goto <A1>")
+
+    let text_one = help_text(.Some("goto"))?
+    assert text_one.contains("goto <A1>")
+    assert text_one.contains("active cell")
+}
+
+test "commands: complete offers command names and argument tokens" {
+    let all = complete("")
+    assert all.len() == 21
+    assert cs_has(all, "format")
+    assert cs_has(all, "w!")
+
+    let fo = complete("fo")
+    assert fo.len() == 1 && fo[0] == "format"
+
+    let colon = complete(":for")
+    assert colon.len() == 1 && colon[0] == "format"
+
+    let w_names = complete("w")
+    assert w_names.len() == 3
+    assert w_names[0] == "w" && w_names[1] == "w!" && w_names[2] == "width"
+
+    let h_names = complete("h")
+    assert h_names.len() == 2
+    assert h_names[0] == "height" && h_names[1] == "help"
+
+    let help_go = complete("help go")
+    assert cs_has(help_go, "goto")
+    assert !cs_has(help_go, "format")
+
+    let help_all = complete("help ")
+    assert help_all.len() == 21
+
+    let bold = complete("format A1 b")
+    assert bold.len() == 1 && bold[0] == "bold"
+
+    let align = complete("format A1 align:")
+    assert align.len() == 3
+    assert cs_has(align, "align:left")
+    assert cs_has(align, "align:center")
+    assert cs_has(align, "align:right")
+
+    let cur = complete("format A1 cur")
+    assert cur.len() == 1 && cur[0] == "currency"
+
+    let num2 = complete("format A1 number:2")
+    assert cs_has(num2, "number:2")
+    assert cs_has(complete("format A1 number:"), "number:255")
+
+    let afmt = complete("format A1 ")
+    assert cs_has(afmt, "currency")
+    assert cs_has(afmt, "bold")
+    assert cs_has(afmt, "fill:#000000")
+
+    assert complete("format ").len() == 0
+    assert complete("goto ").len() == 0
+    assert complete("set A1 ").len() == 0
+}
+
+test "commands: help command payload lists commands and single command details" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+
+        let res = execute(mut s, "help")
+        assert res.diagnostics.len() == 0
+        assert res.mutations_applied == 0
+        assert std.json.Value.len(jget(res.payload, "commands")) == 21
+        assert jget_str(res.payload, "text").contains("format <A1|Range> <token>")
+
+        let res2 = execute(mut s, "help set")
+        assert res2.diagnostics.len() == 0
+        let info = jget(res2.payload, "command")
+        assert jget_str(info, "name") == "set"
+        assert jget_str(info, "usage") == "set <A1> <value|formula>"
+        assert jget_str(info, "help").contains("formula")
+        assert jget_str(res2.payload, "text").contains("set <A1>")
+
+        let res3 = execute(mut s, "help unknown")
+        cs_check_diag_code(res3, E_UNKNOWN_COMMAND)
+        assert cs_has_code(res3.diagnostics, E_UNKNOWN_COMMAND)
+
+        let res4 = execute(mut s, "help one two")
+        cs_check_diag_code(res4, E_USAGE)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Validation and per-command behavior
+// ---------------------------------------------------------------------------
+
+test "commands: every registered command rejects extra arguments with E_USAGE" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+        for sp in registry() {
+            let line: str = std.text.concat(sp.name, " extra1 extra2 extra3")
+            let res = execute(mut s, line)
+            assert res.diagnostics.len() == 1
+            assert res.diagnostics[0].code == E_USAGE
+            assert res.mutations_applied == 0
+        }
+        // Required-argument commands reject an empty argument list with E_USAGE.
+        let required: Vec<str> = ["import", "export", "goto", "set", "width", "height", "inspect", "explain"]
+        for name in required {
+            let res = execute(mut s, name)
+            assert res.diagnostics.len() == 1
+            assert res.diagnostics[0].code == E_USAGE
+            assert res.mutations_applied == 0
+        }
+    }
+}
+
+test "commands: unknown commands, empty lines and usage validation" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+
+        let r1 = execute(mut s, "frobnicate A1")
+        cs_check_diag_code(r1, E_UNKNOWN_COMMAND)
+
+        let r2 = execute(mut s, "")
+        cs_check_diag_code(r2, E_COMMAND_SYNTAX)
+
+        let r3 = execute(mut s, "   :")
+        cs_check_diag_code(r3, E_COMMAND_SYNTAX)
+
+        let r4 = execute(mut s, "set onlyone")
+        cs_check_diag_code(r4, E_USAGE)
+
+        let r5 = execute(mut s, "format A1")
+        cs_check_diag_code(r5, E_USAGE)
+
+        let r6 = execute(mut s, "width A")
+        cs_check_diag_code(r6, E_USAGE)
+
+        let r7 = execute(mut s, "height 1")
+        cs_check_diag_code(r7, E_USAGE)
+
+        let r8 = execute(mut s, "q extra")
+        cs_check_diag_code(r8, E_USAGE)
+    }
+}
+
+test "commands: goto validates A1 and emits navigation hints" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+
+        let res = execute(mut s, ":goto B3")
+        assert res.diagnostics.len() == 0
+        assert res.mutations_applied == 0
+        assert match res.hints.navigate {
+            .Some(a) => a == cs_addr("B3")
+            .None => false
+        }
+        assert s.active == cs_addr("B3")
+        assert res.hints.active == cs_addr("B3")
+        assert jget_str(res.payload, "addr") == "B3"
+        assert jget_u64(res.payload, "col") == 1
+        assert jget_u64(res.payload, "row") == 2
+
+        let bad = execute(mut s, "goto b3")
+        cs_check_diag_code(bad, "E_INVALID_ADDRESS")
+        assert bad.hints.navigate.is_none()
+        assert s.active == cs_addr("B3")
+
+        let parts = execute_parts(mut s, "goto", ["D4"])
+        assert parts.diagnostics.len() == 0
+        assert s.active == cs_addr("D4")
+    }
+}
+
+test "commands: set infers literals and formulas; invalid formulas reject atomically" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+        assert !s.dirty
+
+        // Invalid formula on a fresh session: diagnostic, no mutation, no dirty.
+        let wb_before = s.engine.workbook.clone()
+        let bad = execute(mut s, "set B1 \"=1+\"")
+        assert bad.diagnostics.len() == 1
+        assert bad.diagnostics[0].code == "E_FORMULA_SYNTAX"
+        assert match bad.diagnostics[0].cell {
+            .Some(c) => c == cs_addr("B1")
+            .None => false
+        }
+        assert bad.mutations_applied == 0
+        assert !s.dirty
+        assert s.engine.workbook == wb_before
+        cs_expect_empty(s, "B1")
+
+        let bad_addr = execute(mut s, "set bad 1")
+        assert bad_addr.diagnostics[0].code == "E_INVALID_ADDRESS"
+        assert bad_addr.mutations_applied == 0
+
+        let r1 = execute(mut s, "set A1 42")
+        assert r1.diagnostics.len() == 0 && r1.mutations_applied == 1
+        assert s.dirty
+        cs_expect_input(s, "A1", model.CellInput.Number(42.0))
+        cs_expect_number(s, "A1", 42.0)
+        assert jget_str(jget(r1.payload, "input"), "kind") == "number"
+        assert jget_str(r1.payload, "display") == "42"
+
+        assert execute(mut s, "set A2 true").diagnostics.len() == 0
+        assert execute(mut s, "set A3 false").diagnostics.len() == 0
+        assert execute(mut s, "set A11 TRUE").diagnostics.len() == 0
+        assert execute(mut s, "set A12 False").diagnostics.len() == 0
+        cs_expect_bool(s, "A2", true)
+        cs_expect_bool(s, "A3", false)
+        cs_expect_bool(s, "A11", true)
+        cs_expect_bool(s, "A12", false)
+        cs_expect_input(s, "A2", model.CellInput.Bool(true))
+        cs_expect_input(s, "A3", model.CellInput.Bool(false))
+
+        let text_res = execute(mut s, "set A4 \"hello world\"")
+        assert text_res.diagnostics.len() == 0
+        cs_expect_input(s, "A4", model.CellInput.Text("hello world"))
+        cs_expect_text(s, "A4", "hello world")
+
+        let f_res = execute(mut s, "set A5 \"=A1*2\"")
+        assert f_res.diagnostics.len() == 0
+        cs_expect_formula(s, "A5", "=A1*2")
+        cs_expect_number(s, "A5", 84.0)
+        assert jget_str(f_res.payload, "display") == "84"
+        assert jget_str(jget(f_res.payload, "input"), "kind") == "formula"
+
+        assert execute(mut s, "set A6 3.5").diagnostics.len() == 0
+        cs_expect_input(s, "A6", model.CellInput.Number(3.5))
+        assert execute(mut s, "set A7 -2").diagnostics.len() == 0
+        cs_expect_input(s, "A7", model.CellInput.Number(-2.0))
+
+        // Non-finite tokens are text, not numbers.
+        assert execute(mut s, "set A8 NaN").diagnostics.len() == 0
+        cs_expect_input(s, "A8", model.CellInput.Text("NaN"))
+        assert execute(mut s, "set A9 Infinity").diagnostics.len() == 0
+        cs_expect_input(s, "A9", model.CellInput.Text("Infinity"))
+
+        // Empty quoted value is empty text.
+        assert execute(mut s, "set A10 \"\"").diagnostics.len() == 0
+        cs_expect_input(s, "A10", model.CellInput.Text(""))
+
+        // Re-setting the same value is a committed no-op.
+        let noop = execute(mut s, "set A1 42")
+        assert noop.diagnostics.len() == 0
+        assert noop.mutations_applied == 0
+    }
+}
+
+test "commands: clear, copy, paste, undo and redo route through engine transactions" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+
+        // No clipboard yet.
+        let noclip = execute(mut s, "paste C1")
+        cs_check_diag_code(noclip, E_NO_CLIPBOARD)
+
+        // Undo/redo on an empty stack are successful no-ops.
+        let u0 = execute(mut s, "undo")
+        assert u0.diagnostics.len() == 0 && u0.mutations_applied == 0
+        assert !jget_bool(u0.payload, "undone")
+        let r0 = execute(mut s, "redo")
+        assert r0.diagnostics.len() == 0 && r0.mutations_applied == 0
+        assert !jget_bool(r0.payload, "redone")
+
+        assert execute(mut s, "set A1 1").diagnostics.len() == 0
+        assert execute(mut s, "set A2 2").diagnostics.len() == 0
+        assert execute(mut s, "set B1 \"=A1+A2\"").diagnostics.len() == 0
+        cs_expect_number(s, "B1", 3.0)
+
+        // Clear range is one undo entry for all three cells.
+        let clr = execute(mut s, "clear A1:B2")
+        assert clr.diagnostics.len() == 0
+        assert clr.mutations_applied == 3
+        assert jget_u64(clr.payload, "cleared") == 3
+        assert jget_str(clr.payload, "range") == "A1:B2"
+        cs_expect_empty(s, "A1")
+        cs_expect_empty(s, "A2")
+        cs_expect_empty(s, "B1")
+        assert s.dirty
+
+        let undo = execute(mut s, "undo")
+        assert undo.diagnostics.len() == 0
+        assert undo.mutations_applied == 3
+        assert jget_bool(undo.payload, "undone")
+        assert jget_u64(undo.payload, "restored") == 3
+        cs_expect_number(s, "A1", 1.0)
+        cs_expect_number(s, "A2", 2.0)
+        cs_expect_number(s, "B1", 3.0)
+        cs_expect_formula(s, "B1", "=A1+A2")
+
+        let redo = execute(mut s, "redo")
+        assert redo.mutations_applied == 3
+        assert jget_bool(redo.payload, "redone")
+        cs_expect_empty(s, "A1")
+        cs_expect_empty(s, "B1")
+
+        assert execute(mut s, "undo").diagnostics.len() == 0
+        cs_expect_number(s, "B1", 3.0)
+
+        // Copy a formula cell and paste with relative reference translation.
+        let cp = execute(mut s, "copy B1")
+        assert cp.diagnostics.len() == 0
+        assert cp.mutations_applied == 0
+        assert jget_str(cp.payload, "range") == "B1"
+        assert jget_u64(cp.payload, "width") == 1
+        assert jget_u64(cp.payload, "height") == 1
+        assert jget_u64(cp.payload, "cells") == 1
+
+        let paste = execute(mut s, "paste C1")
+        assert paste.diagnostics.len() == 0
+        assert paste.mutations_applied == 1
+        assert jget_str(paste.payload, "target") == "C1"
+        cs_expect_formula(s, "C1", "=B1+B2")
+        assert execute(mut s, "paste C2").diagnostics.len() == 0
+        cs_expect_formula(s, "C2", "=B2+B3")
+
+        // Copy a multi-cell range via execute_parts helper.
+        let cp2 = execute_parts(mut s, "copy", ["A1:B1"])
+        assert cp2.diagnostics.len() == 0
+        assert jget_u64(cp2.payload, "width") == 2
+        assert jget_u64(cp2.payload, "cells") == 2
+        // Paste uses the active cell by default; active is still A1.
+        let paste2 = execute(mut s, "paste")
+        assert paste2.diagnostics.len() == 0
+        assert jget_str(paste2.payload, "target") == "A1"
+
+        // Clear with no argument clears the active cell (set by goto).
+        assert execute(mut s, "goto A2").diagnostics.len() == 0
+        let clr2 = execute(mut s, "clear")
+        assert clr2.diagnostics.len() == 0
+        assert jget_str(clr2.payload, "range") == "A2"
+        cs_expect_empty(s, "A2")
+
+        // Invalid range argument.
+        let bad = execute(mut s, "clear A1:B2:C3")
+        assert bad.diagnostics[0].code == "E_INVALID_ADDRESS"
+    }
+}
+
+test "commands: format validates tokens and fill colors, rejects oversized ranges, and applies formats" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+
+        let r1 = execute(mut s, "format A1 currency")
+        assert r1.diagnostics.len() == 0
+        assert r1.mutations_applied == 1
+        assert jget_u64(r1.payload, "formatted") == 1
+        assert s.dirty
+        assert engine.resolved_style(s.engine, cs_addr("A1")).num_fmt == model.NumberFormat.Currency
+
+        let r2 = execute(mut s, "format A1:B2 bold")
+        assert r2.diagnostics.len() == 0
+        assert r2.mutations_applied == 4
+        let st_a1 = engine.resolved_style(s.engine, cs_addr("A1"))
+        assert st_a1.bold && st_a1.num_fmt == model.NumberFormat.Currency
+        assert engine.resolved_style(s.engine, cs_addr("B2")).bold
+
+        assert execute(mut s, "format B1 number:2").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("B1")).num_fmt == model.NumberFormat.Number(2)
+        assert execute(mut s, "format C1 number").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("C1")).num_fmt == model.NumberFormat.Number(0)
+        assert execute(mut s, "format C2 percent").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("C2")).num_fmt == model.NumberFormat.Percent
+        assert execute(mut s, "format D1 general").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("D1")).num_fmt == model.NumberFormat.General
+
+        assert execute(mut s, "format D2 align:left").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("D2")).align == model.Alignment.Left
+        assert execute(mut s, "format D3 align:center").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("D3")).align == model.Alignment.Center
+        assert execute(mut s, "format D4 align:right").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("D4")).align == model.Alignment.Right
+
+        assert execute(mut s, "format E1 fill:#FF00aa").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("E1")).fill == .Some("#FF00aa")
+        assert execute(mut s, "format E2 fill:#123456").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("E2")).fill == .Some("#123456")
+
+        // Invalid tokens / fill colors are rejected with E_INVALID_FORMAT and no mutation.
+        let bad_tokens: Vec<str> = [
+            "bogus", "fill:#FFF", "fill:#GGGGGG", "fill:#1234567", "fill:FF0000", "fill:",
+            "number:", "number:256", "number:-1", "number:1.5", "align:middle",
+        ]
+        let wb_before = s.engine.workbook.clone()
+        for tok in bad_tokens {
+            let line: str = std.text.concat("format F1 ", tok)
+            let bad = execute(mut s, line)
+            assert bad.diagnostics.len() == 1
+            assert bad.diagnostics[0].code == E_INVALID_FORMAT
+            assert bad.mutations_applied == 0
+        }
+        assert s.engine.workbook == wb_before
+
+        // Oversized ranges are rejected before touching the engine.
+        let big = execute(mut s, "format A1:XFD1048576 bold")
+        cs_check_diag_code(big, E_RANGE_TOO_LARGE)
+        let big2 = execute(mut s, "format A1:A100001 bold")
+        cs_check_diag_code(big2, E_RANGE_TOO_LARGE)
+        assert s.engine.workbook == wb_before
+
+        let bad_target = execute(mut s, "format nope bold")
+        assert bad_target.diagnostics[0].code == "E_INVALID_ADDRESS"
+    }
+}
+
+test "commands: width and height validate bounds and set layout" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+
+        let w1 = execute(mut s, "width A 24")
+        assert w1.diagnostics.len() == 0 && w1.mutations_applied == 1
+        assert jget_str(w1.payload, "col") == "A"
+        assert jget_u64(w1.payload, "width") == 24
+        let col_a: model.Col = match model.parse_col("A") {
+            .Ok(c) => c
+            .Err(_) => {
+                assert false
+                let z: model.Col = 0
+                z
+            }
+        }
+        assert match s.engine.workbook.sheets[0].col_widths.lookup(col_a) {
+            .Some(w) => w == 24
+            .None => false
+        }
+        assert s.dirty
+
+        let w2 = execute(mut s, "width AA 0")
+        assert w2.diagnostics.len() == 0
+        let col_aa: model.Col = match model.parse_col("AA") {
+            .Ok(c) => c
+            .Err(_) => {
+                assert false
+                let z: model.Col = 0
+                z
+            }
+        }
+        assert match s.engine.workbook.sheets[0].col_widths.lookup(col_aa) {
+            .Some(w) => w == 0
+            .None => false
+        }
+
+        let h1 = execute(mut s, "height 1 30")
+        assert h1.diagnostics.len() == 0 && h1.mutations_applied == 1
+        assert jget_str(h1.payload, "row") == "1"
+        assert jget_u64(h1.payload, "height") == 30
+        let row1: model.Row = match model.parse_row("1") {
+            .Ok(r) => r
+            .Err(_) => {
+                assert false
+                let z: model.Row = 0
+                z
+            }
+        }
+        assert match s.engine.workbook.sheets[0].row_heights.lookup(row1) {
+            .Some(h) => h == 30
+            .None => false
+        }
+
+        let h2 = execute(mut s, "height 1048576 20")
+        assert h2.diagnostics.len() == 0
+        assert jget_str(h2.payload, "row") == "1048576"
+
+        // Validation failures.
+        let b1 = execute(mut s, "width a 10")
+        assert b1.diagnostics[0].code == "E_INVALID_COL"
+        let b2 = execute(mut s, "width XFE 10")
+        assert b2.diagnostics[0].code == "E_INVALID_COL"
+        let b3 = execute(mut s, "width A 65536")
+        assert b3.diagnostics[0].code == E_INVALID_ARG
+        let b4 = execute(mut s, "width A -1")
+        assert b4.diagnostics[0].code == E_INVALID_ARG
+        let b5 = execute(mut s, "width A 1.5")
+        assert b5.diagnostics[0].code == E_INVALID_ARG
+        let b6 = execute(mut s, "height 0 10")
+        assert b6.diagnostics[0].code == "E_INVALID_ROW"
+        let b7 = execute(mut s, "height 1048577 10")
+        assert b7.diagnostics[0].code == "E_INVALID_ROW"
+        let b8 = execute(mut s, "height 01 10")
+        assert b8.diagnostics[0].code == "E_INVALID_ROW"
+        let b9 = execute(mut s, "height 1 99999")
+        assert b9.diagnostics[0].code == E_INVALID_ARG
+
+        assert s.engine.workbook.sheets[0].col_widths.len() == 2
+        assert s.engine.workbook.sheets[0].row_heights.len() == 2
+    }
+}
+
+test "commands: inspect and explain payloads expose dependencies, styles and error origins" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+        assert execute(mut s, "set A1 10").diagnostics.len() == 0
+        assert execute(mut s, "set A2 \"=A1+5\"").diagnostics.len() == 0
+        assert execute(mut s, "set B1 \"=A2*2\"").diagnostics.len() == 0
+        assert execute(mut s, "set B2 \"=SUM(A1:A2)\"").diagnostics.len() == 0
+        assert execute(mut s, "set C1 \"=1/0\"").diagnostics.len() == 0
+        assert execute(mut s, "set D1 \"=C1+1\"").diagnostics.len() == 0
+        assert execute(mut s, "format A2 currency").diagnostics.len() == 0
+
+        let ins = execute(mut s, "inspect A2")
+        assert ins.diagnostics.len() == 0 && ins.mutations_applied == 0
+        assert jget_str(ins.payload, "addr") == "A2"
+        assert jget_str(ins.payload, "display") == "$15.00"
+        assert jget_str(jget(ins.payload, "input"), "kind") == "formula"
+        assert jget_str(jget(ins.payload, "input"), "value") == "=A1+5"
+        assert jget_str(jget(ins.payload, "value"), "kind") == "number"
+        assert jget(ins.payload, "error") == std.json.Value.Null
+        assert jget_str(jget(ins.payload, "style"), "num_fmt") == "currency"
+        assert jget_bool(jget(ins.payload, "style"), "bold") == false
+        let precs = jget(ins.payload, "precedents")
+        assert jlen(precs) == 1
+        assert jat_str(precs, 0) == "A1"
+        let deps = jget(ins.payload, "dependents")
+        assert jlen(deps) == 2
+        assert jat_str(deps, 0) == "B1"
+        assert jat_str(deps, 1) == "B2"
+
+        let ins2 = execute(mut s, "inspect B2")
+        assert ins2.diagnostics.len() == 0
+        let rngs = jget(ins2.payload, "ranges")
+        assert jlen(rngs) == 1
+        assert jat_str(rngs, 0) == "A1:A2"
+
+        let ex = execute(mut s, "explain D1")
+        assert ex.diagnostics.len() == 0 && ex.mutations_applied == 0
+        assert jget_str(ex.payload, "addr") == "D1"
+        assert jget_str(ex.payload, "display") == "#DIV/0!"
+        assert jget_str(ex.payload, "error_origin") == "C1"
+        assert jget_str(ex.payload, "error_origin_code") == "#DIV/0!"
+        assert jget_bool(ex.payload, "truncated") == false
+        let steps = jget(ex.payload, "steps")
+        assert jlen(steps) == 2
+        assert jget_str(jat(steps, 0), "addr") == "D1"
+        assert jget_u64(jat(steps, 0), "depth") == 0
+        assert jget_str(jat(steps, 0), "error") == "#DIV/0!"
+        assert jget_str(jat(steps, 1), "addr") == "C1"
+        assert jget_u64(jat(steps, 1), "depth") == 1
+
+        let ex_ok = execute(mut s, "explain B1")
+        assert ex_ok.diagnostics.len() == 0
+        assert jget(ex_ok.payload, "error_origin") == std.json.Value.Null
+        assert jlen(jget(ex_ok.payload, "steps")) >= 2
+
+        let bad1 = execute(mut s, "inspect bad")
+        assert bad1.diagnostics[0].code == "E_INVALID_ADDRESS"
+        let bad2 = execute(mut s, "explain bad")
+        assert bad2.diagnostics[0].code == "E_INVALID_ADDRESS"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// File & session commands
+// ---------------------------------------------------------------------------
+
+test "commands: open_session and e/e! load, reload and refuse to discard dirty work" {
+    provide { effects.MockFs } {
+        let text = "hemo 1\nsheet \"S\"\n\nA1: number 1\nA2: formula \"=A1+1\"\n"
+        effects.MockFs.seed("book.hemo", text)
+
+        let s = match open_session("book.hemo") {
+            .Ok(sess) => sess
+            .Err(_) => {
+                assert false
+                CommandSession.empty()
+            }
+        }
+        assert s.path == .Some("book.hemo")
+        assert s.revision.is_some()
+        assert !s.dirty
+        cs_expect_number(s, "A1", 1.0)
+        cs_expect_number(s, "A2", 2.0)
+
+        // Reload when clean succeeds through the command layer.
+        let reload = execute(mut s, "e book.hemo")
+        assert reload.diagnostics.len() == 0
+        assert !s.dirty
+        assert reload.hints.file_path == .Some("book.hemo")
+        assert jget_str(reload.payload, "path") == "book.hemo"
+        assert jget_bool(reload.payload, "dirty") == false
+        assert jget_u64(reload.payload, "cells") == 2
+
+        // Modify and attempt to switch/reload without '!': refused.
+        assert execute(mut s, "set A1 5").diagnostics.len() == 0
+        cs_expect_number(s, "A2", 6.0)
+        assert s.dirty
+
+        let refused = execute(mut s, "e book.hemo")
+        cs_check_diag_code(refused, E_UNSAVED_CHANGES)
+        assert refused.hints.dirty
+        cs_expect_number(s, "A1", 5.0)
+        assert s.dirty
+
+        let refused_other = execute(mut s, "e other.hemo")
+        cs_check_diag_code(refused_other, E_UNSAVED_CHANGES)
+
+        // e! discards changes and reloads from disk.
+        let forced = execute(mut s, "e! book.hemo")
+        assert forced.diagnostics.len() == 0
+        assert !s.dirty
+        cs_expect_number(s, "A1", 1.0)
+        cs_expect_number(s, "A2", 2.0)
+
+        // External change is picked up by an explicit reload.
+        effects.MockFs.external_write("book.hemo", "hemo 1\nsheet \"S\"\n\nA1: number 9\n")
+        let reload2 = execute(mut s, "e")
+        assert reload2.diagnostics.len() == 0
+        cs_expect_number(s, "A1", 9.0)
+        cs_expect_empty(s, "A2")
+
+        // Missing file keeps the current session untouched.
+        let missing = execute(mut s, "e! missing.hemo")
+        assert missing.diagnostics.len() == 1
+        assert missing.diagnostics[0].code == "E_FILE_NOT_FOUND"
+        assert s.path == .Some("book.hemo")
+        cs_expect_number(s, "A1", 9.0)
+
+        // Malformed workbook keeps the current session untouched and reports parse diagnostics.
+        effects.MockFs.seed("bad.hemo", "not hemo\n")
+        let bad = execute(mut s, "e! bad.hemo")
+        assert bad.diagnostics.len() > 0
+        assert bad.diagnostics[0].code == "E_UNSUPPORTED_VERSION"
+        assert s.path == .Some("book.hemo")
+        cs_expect_number(s, "A1", 9.0)
+
+        // No path at all.
+        let fresh = CommandSession.empty()
+        let nopath = execute(mut fresh, "e")
+        cs_check_diag_code(nopath, E_NO_FILE)
+    }
+}
+
+test "commands: w revision-checked save rejects conflicts; w! overwrites; new paths save atomically" {
+    provide { effects.MockFs } {
+        effects.MockFs.seed("book.hemo", "hemo 1\nsheet \"S\"\n\nA1: number 1\n")
+        let s = match open_session("book.hemo") {
+            .Ok(sess) => sess
+            .Err(_) => {
+                assert false
+                CommandSession.empty()
+            }
+        }
+        assert !s.dirty
+
+        assert execute(mut s, "set A1 42").diagnostics.len() == 0
+        assert s.dirty
+        let saved = execute(mut s, "w")
+        assert saved.diagnostics.len() == 0
+        assert saved.mutations_applied == 0
+        assert !s.dirty
+        assert jget_str(saved.payload, "path") == "book.hemo"
+        assert jget_bool(saved.payload, "dirty") == false
+        assert jget_bool(saved.payload, "forced") == false
+        assert saved.hints.file_path == .Some("book.hemo")
+        assert saved.hints.file_revision.is_some()
+        assert !saved.hints.dirty
+        let on_disk = effects.read_text("book.hemo")?
+        assert on_disk.contains("A1: number 42")
+        assert on_disk.starts_with("hemo 1\n")
+
+        // External change: w must refuse with E_REVISION_CONFLICT and preserve the file and dirty state.
+        effects.MockFs.external_write("book.hemo", "hemo 1\nsheet \"External\"\n")
+        assert execute(mut s, "set A2 7").diagnostics.len() == 0
+        assert s.dirty
+        let conflict = execute(mut s, "w")
+        assert conflict.diagnostics.len() == 1
+        assert conflict.diagnostics[0].code == "E_REVISION_CONFLICT"
+        assert conflict.mutations_applied == 0
+        assert s.dirty
+        assert conflict.hints.dirty
+        assert effects.read_text("book.hemo")? == "hemo 1\nsheet \"External\"\n"
+
+        // w! overwrites the external change.
+        let forced = execute(mut s, "w!")
+        assert forced.diagnostics.len() == 0
+        assert !s.dirty
+        assert jget_bool(forced.payload, "forced") == true
+        let overwritten = effects.read_text("book.hemo")?
+        assert overwritten.contains("sheet \"S\"")
+        assert overwritten.contains("A1: number 42")
+        assert overwritten.contains("A2: number 7")
+
+        // A clean save after the forced save uses the new revision successfully.
+        assert execute(mut s, "set A1 43").diagnostics.len() == 0
+        let saved2 = execute(mut s, "w")
+        assert saved2.diagnostics.len() == 0
+        assert !s.dirty
+        assert effects.read_text("book.hemo")?.contains("A1: number 43")
+
+        // Fresh buffer with no path: w needs a path; w <path> writes atomically and records the path.
+        let fresh = CommandSession.new(engine.Engine.empty())
+        let nopath = execute(mut fresh, "w")
+        cs_check_diag_code(nopath, E_NO_FILE)
+
+        assert execute(mut fresh, "set B2 5").diagnostics.len() == 0
+        let first_save = execute(mut fresh, "w fresh.hemo")
+        assert first_save.diagnostics.len() == 0
+        assert !fresh.dirty
+        assert fresh.path == .Some("fresh.hemo")
+        assert fresh.revision.is_some()
+        assert effects.MockFs.has_file("fresh.hemo")
+        let fresh_text = effects.read_text("fresh.hemo")?
+        assert fresh_text.contains("B2: number 5")
+
+        // After tracking a revision, w checks it.
+        effects.MockFs.external_write("fresh.hemo", "hemo 1\nsheet \"Other\"\n")
+        assert execute(mut fresh, "set B2 6").diagnostics.len() == 0
+        let fresh_conflict = execute(mut fresh, "w")
+        assert fresh_conflict.diagnostics[0].code == "E_REVISION_CONFLICT"
+        let fresh_forced = execute(mut fresh, "w!")
+        assert fresh_forced.diagnostics.len() == 0
+        assert effects.read_text("fresh.hemo")?.contains("B2: number 6")
+
+        // Injected write failure surfaces the effect diagnostic and keeps the session dirty.
+        assert execute(mut fresh, "set B2 8").diagnostics.len() == 0
+        effects.MockFs.fail_writes(true)
+        let failed = execute(mut fresh, "w")
+        assert failed.diagnostics.len() == 1
+        assert failed.diagnostics[0].code == "E_IO"
+        assert fresh.dirty
+        effects.MockFs.fail_writes(false)
+    }
+}
+
+test "commands: q refuses unsaved changes and q! quits with force hint" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+
+        let clean = execute(mut s, "q")
+        assert clean.diagnostics.len() == 0
+        assert clean.hints.quit && !clean.hints.force_quit
+        assert jget_bool(clean.payload, "quit")
+
+        assert execute(mut s, "set A1 1").diagnostics.len() == 0
+        assert s.dirty
+        let refused = execute(mut s, "q")
+        cs_check_diag_code(refused, E_UNSAVED_CHANGES)
+        assert !refused.hints.quit
+        assert refused.hints.dirty
+
+        let forced = execute(mut s, "q!")
+        assert forced.diagnostics.len() == 0
+        assert forced.hints.quit
+        assert forced.hints.force_quit
+        assert jget_bool(forced.payload, "forced")
+        // q! does not mutate the engine buffer itself.
+        cs_expect_number(s, "A1", 1.0)
+
+        let clean_forced = execute(mut s, "q!")
+        assert clean_forced.diagnostics.len() == 0
+        assert clean_forced.hints.quit && clean_forced.hints.force_quit
+    }
+}
+
+test "commands: import replaces the buffer and export writes evaluated CSV through effects" {
+    provide { effects.MockFs } {
+        effects.MockFs.seed("data.csv", "name,amount\r\napple,1.5\r\npear,2\r\n")
+        let s = CommandSession.empty()
+
+        let imp = execute(mut s, "import data.csv")
+        assert imp.diagnostics.len() == 0
+        assert s.dirty
+        assert jget_str(imp.payload, "csv") == "data.csv"
+        assert jget_u64(imp.payload, "cells") == 6
+        assert jget_bool(imp.payload, "dirty")
+        cs_expect_text(s, "A1", "name")
+        cs_expect_text(s, "B1", "amount")
+        cs_expect_text(s, "A2", "apple")
+        cs_expect_number(s, "B2", 1.5)
+        cs_expect_text(s, "A3", "pear")
+        cs_expect_number(s, "B3", 2.0)
+
+        // Import failures leave the current buffer intact.
+        let missing = execute(mut s, "import missing.csv")
+        assert missing.diagnostics.len() == 1
+        assert missing.diagnostics[0].code == "E_FILE_NOT_FOUND"
+        cs_expect_text(s, "A2", "apple")
+
+        effects.MockFs.seed("bad.csv", "a,\"unterminated\n")
+        let bad = execute(mut s, "import bad.csv")
+        assert bad.diagnostics.len() == 1
+        assert bad.diagnostics[0].code == "E_SYNTAX"
+        assert bad.diagnostics[0].file == .Some("bad.csv")
+        cs_expect_text(s, "A2", "apple")
+
+        // Export writes style-formatted display values as RFC-4180 CSV (matching `hemo export`).
+        let exp_session = CommandSession.empty()
+        assert execute(mut exp_session, "set A1 12.5").diagnostics.len() == 0
+        assert execute(mut exp_session, "format A1 currency").diagnostics.len() == 0
+        assert execute(mut exp_session, "set B1 \"=A1*2\"").diagnostics.len() == 0
+        assert execute(mut exp_session, "set A2 hi").diagnostics.len() == 0
+        assert execute(mut exp_session, "set B2 true").diagnostics.len() == 0
+        let exported = execute(mut exp_session, "export out.csv")
+        assert exported.diagnostics.len() == 0
+        assert jget_str(exported.payload, "csv") == "out.csv"
+        assert jget_u64(exported.payload, "cells") == 4
+        assert jget_u64(exported.payload, "bytes") > 0
+        assert effects.MockFs.has_file("out.csv")
+        assert effects.read_text("out.csv")? == "$12.50,25\r\nhi,TRUE\r\n"
+        // Export does not clear or change the dirty state.
+        assert exp_session.dirty
+        let err = execute(mut exp_session, "export generated.csv")
+        assert err.diagnostics.len() == 0
+        assert effects.read_text("generated.csv")? == "$12.50,25\r\nhi,TRUE\r\n"
+    }
+}
