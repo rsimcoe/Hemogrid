@@ -1,0 +1,42 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // Automatically load frozen contracts and product guide alongside AGENTS.md
+  "instructions": [
+    "docs/CONTRACTS.md",
+    "docs/PRODUCT_GUIDE.md"
+  ],
+
+  "agents": {
+    "orchestrator": {
+      "description": "Coordinates Hemogrid phases by delegating tasks/P*.md files to worker subagents and verifying build, tests, and HANDOFF_LOG.md between phases",
+      "mode": "primary",
+      "system": "You are the Hemogrid Phase Orchestrator. Follow AGENTS.md, docs/CONTRACTS.md, and docs/PRODUCT_GUIDE.md strictly. Do not write module implementation code yourself—delegate each task file in tasks/ to the `worker` subagent. Run Phase 0 (tasks/P0_scaffolding.md) first as a single worker and verify the build and tests are green before launching Phase 1 (P1A, P1B, P1C, P1D) in parallel. Wait for all workers in a phase to finish, verify the full build/test suite and HANDOFF_LOG.md, and report status to the user before starting the next phase.",
+      "permissions": [
+        { "action": "read", "resource": "**/*", "effect": "allow" },
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "edit", "resource": "HANDOFF_LOG.md", "effect": "allow" },
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "worker", "effect": "allow" },
+        { "action": "shell", "resource": "*", "effect": "ask" },
+        { "action": "shell", "resource": "git status*", "effect": "allow" },
+        { "action": "shell", "resource": "git diff*", "effect": "allow" }
+      ]
+    },
+
+    "worker": {
+      "description": "Executes a single tasks/P*.md module specification strictly within its Allowed Files",
+      "mode": "subagent",
+      "system": "You are a Hemogrid module worker. Read your assigned tasks/P*.md file, AGENTS.md, docs/CONTRACTS.md, and docs/PRODUCT_GUIDE.md before editing anything. ONLY create or modify files listed under `Allowed Files` in your assigned task file (never touch src/model/ unless your task is P0_scaffolding.md). Keep code simple, data-oriented, and free of host effects outside src/effects/. Run the project build and your module's full test suite before finishing, and append your handoff block to HANDOFF_LOG.md.",
+      "permissions": [
+        { "action": "read", "resource": "**/*", "effect": "allow" },
+        { "action": "edit", "resource": "*", "effect": "allow" },
+        { "action": "edit", "resource": "AGENTS.md", "effect": "deny" },
+        { "action": "edit", "resource": "opencode.jsonc", "effect": "deny" },
+        { "action": "edit", "resource": "docs/**", "effect": "deny" },
+        { "action": "edit", "resource": "tasks/**", "effect": "deny" },
+        { "action": "subagent", "resource": "*", "effect": "deny" }
+      ]
+    }
+  }
+}
