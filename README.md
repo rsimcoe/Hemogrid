@@ -129,7 +129,7 @@ Hemogrid has five modes: **Normal** (initial), **Insert**, **Visual**, **Command
 - **Search:** `/` searches displayed values and formula sources; `Enter` jumps to the first match; `n`/`N` cycle matches; `Esc`/`Ctrl+c` cancels.
 - **Help overlay:** `?` opens the key reference; typing filters it; `Backspace` edits the filter; `Esc`/`Ctrl+c` closes it.
 - **External changes:** a file changed on disk prompts for an explicit reload (`:e!`) or forced overwrite (`:w!`); the prompt appears in the status/overlay area and on focus/tick polling.
-- **Top menu bar:** `Alt+f`, `Alt+e`, `Alt+v`, `Alt+s` and `Alt+h` open the File, Edit, View, Settings and Help menus from Normal or Visual mode; `F10` opens the menu bar (File). While open, `Left`/`Right` or `h`/`l` switch sections, `Up`/`Down` or `k`/`j` move the highlight with wrapping, `Enter` runs the item or prefills the command line, and `Esc` or `Ctrl+c` closes the menu and returns to Normal mode. View → Gridlines toggles `[x]`/`[ ]`; File → Open prefills `:e `.
+- **Top menu bar:** `F10` or `Ctrl+f`, `Ctrl+e`, `Ctrl+v`, `Ctrl+s`, `Ctrl+h` (and `Alt+f/e/v/s/h` where the host delivers Alt chords) open the File, Edit, View, Settings and Help menus from Normal or Visual mode. While open, `Left`/`Right` or `h`/`l` switch sections, `Up`/`Down` or `k`/`j` move the highlight with wrapping, `Enter` runs the item or prefills the command line, and `Esc` or `Ctrl+c` closes the menu without discarding your selection. View → Gridlines toggles `[x]`/`[ ]`; File → Open prefills `:e `.
 
 ## Native UI and current limitations
 

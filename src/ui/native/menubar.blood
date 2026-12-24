@@ -340,23 +340,17 @@ pub fn activate_menu_item(mut ui: hemo_ui.state.UiState, section: MenuSection, i
 // Keyboard routing while a menu is open
 // ---------------------------------------------------------------------------
 
-priv fn menu_close_to_normal(mut ui: hemo_ui.state.UiState) needs { effects.FileSystem } {
-    menu_leave_visual(mut ui)
-    if ui.mode == .Command {
-        let _ = dispatch_host_key(mut ui, host_key_special(.Esc))
-    }
-    if ui.mode == .Search {
-        let _ = dispatch_host_key(mut ui, host_key_special(.Esc))
-    }
-}
-
 pub fn handle_menu_key(mut state: AppState, key: HostKey, ctrl: bool, alt: bool) needs { effects.FileSystem } {
     if ctrl {
         match key {
             .Char(ch) => {
                 if ch == 'c' {
                     menu_close(mut state.menu)
-                    menu_close_to_normal(mut state.ui)
+                    return
+                }
+                match menu_section_for_char(ch) {
+                    .Some(sec) => menu_open_section(mut state.menu, sec)
+                    .None => {}
                 }
             }
             _ => {}
@@ -388,7 +382,6 @@ pub fn handle_menu_key(mut state: AppState, key: HostKey, ctrl: bool, alt: bool)
         }
         .Escape => {
             menu_close(mut state.menu)
-            menu_close_to_normal(mut state.ui)
         }
         .Char(ch) => {
             if ch == 'h' || ch == 'H' {
@@ -472,6 +465,10 @@ pub fn draw_menu_bar(menu: MenuState, frame: FrameView, mut v: ui.View<AppMsg>) 
             })
             s += 1
         }
+        v.spacer("menu-bar-spacer", .Fill, .Fixed { pt: 1.0 })
+        v.decorative()
+        v.text_box("menu-bar-hint", "F10 / Ctrl+F,E,V,S,H", .Hug, .Hug, tab_normal_text)
+        v.decorative()
     })
 
     if !menu.open {

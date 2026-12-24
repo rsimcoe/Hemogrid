@@ -27,13 +27,12 @@
     "worker": {
       "description": "Executes a single tasks/P*.md module specification strictly within its Allowed Files",
       "mode": "subagent",
-      "system": "You are a Hemogrid module worker. Read your assigned tasks/P*.md file, AGENTS.md, docs/CONTRACTS.md, and docs/PRODUCT_GUIDE.md before editing anything. ONLY create or modify files listed under `Allowed Files` in your assigned task file (never touch src/model/ unless your task is P0_scaffolding.md). Keep code simple, data-oriented, and free of host effects outside src/effects/. Run the project build and your module's full test suite before finishing, and append your handoff block to HANDOFF_LOG.md.",
+      "system": "You are a Hemogrid module worker. Read your assigned tasks/P*.md file, AGENTS.md, docs/CONTRACTS.md, and docs/PRODUCT_GUIDE.md before editing anything. ONLY create or modify files listed under `Allowed Files` in your assigned task file (never touch src/model/ or docs/ unless explicitly listed in your task's Allowed Files). Keep code simple, data-oriented, and free of host effects outside src/effects/. Run the project build and your module's full test suite before finishing, and append your handoff block to HANDOFF_LOG.md.",
       "permissions": [
         { "action": "read", "resource": "**/*", "effect": "allow" },
         { "action": "edit", "resource": "*", "effect": "allow" },
         { "action": "edit", "resource": "AGENTS.md", "effect": "deny" },
         { "action": "edit", "resource": "opencode.jsonc", "effect": "deny" },
-        { "action": "edit", "resource": "docs/**", "effect": "deny" },
         { "action": "edit", "resource": "tasks/**", "effect": "deny" },
         { "action": "subagent", "resource": "*", "effect": "deny" }
       ]

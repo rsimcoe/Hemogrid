@@ -298,6 +298,7 @@ fn bind_navigation_and_normal(mut v: ui.View<AppMsg>) {
     let menu_keys: [u32; 5] = ['f', 'e', 'v', 's', 'h']
     for ch in menu_keys {
         bind_char(mut v, ch, alt, false, false, true)
+        bind_char(mut v, ch, primary, true, false, false)
     }
     bind_key(mut v, .F10, none, false, false, false)
 }
@@ -981,7 +982,7 @@ pub fn on(
                 if state.menu.open {
                     handle_menu_key(mut state, key, ctrl, alt)
                     menu_handled = true
-                } else if alt && !ctrl && !shift {
+                } else if (alt || ctrl) && !shift {
                     match key {
                         .Char(ch) => {
                             match menu_section_for_char(ch) {

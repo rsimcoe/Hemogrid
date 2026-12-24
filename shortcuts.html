@@ -1,0 +1,1201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hemogrid — Keyboard Shortcuts</title>
+<style>
+  :root {
+    --bg: #111113;
+    --surface: #18181b;
+    --surface-2: #202024;
+    --border: #2e2e33;
+    --text: #f4f4f5;
+    --muted: #a1a1aa;
+    --accent: #dc2626;
+    --accent-soft: rgba(220, 38, 38, 0.14);
+    --selection: #8b5cf6;
+    --selection-soft: rgba(139, 92, 246, 0.16);
+    --warn: #f59e0b;
+    --ok: #34d399;
+    --kbd-bg: #28282d;
+    --kbd-border: #3f3f46;
+    --radius: 10px;
+    --mono: ui-monospace, SFMono-Regular, "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", Menlo, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 15px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 28px 22px 64px;
+  }
+
+  /* ---------- Header ---------- */
+  header.hero {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background:
+      radial-gradient(1200px 260px at 0% 0%, var(--accent-soft), transparent 65%),
+      linear-gradient(180deg, var(--surface-2), var(--surface));
+    padding: 26px 28px 24px;
+    margin-bottom: 22px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 10px;
+  }
+
+  .drop {
+    width: 28px;
+    height: 28px;
+    flex: 0 0 auto;
+    border-radius: 50% 50% 50% 0;
+    background: var(--accent);
+    transform: rotate(-45deg);
+    box-shadow: 0 0 0 4px var(--accent-soft);
+  }
+
+  h1 {
+    font-size: clamp(1.6rem, 2.6vw, 2.15rem);
+    line-height: 1.15;
+    margin: 0;
+    letter-spacing: -0.01em;
+  }
+
+  .subtitle {
+    color: var(--muted);
+    margin: 6px 0 0;
+    font-size: 1rem;
+  }
+
+  .meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 16px;
+  }
+
+  .badge {
+    display: inline-block;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--muted);
+    border-radius: 999px;
+    padding: 3px 11px;
+    font-size: 0.8rem;
+    white-space: nowrap;
+  }
+
+  .badge.accent {
+    border-color: rgba(220, 38, 38, 0.55);
+    color: #fca5a5;
+    background: var(--accent-soft);
+  }
+
+  .badge.sel {
+    border-color: rgba(139, 92, 246, 0.55);
+    color: #c4b5fd;
+    background: var(--selection-soft);
+  }
+
+  /* ---------- TOC ---------- */
+  nav.toc {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 8px;
+    margin-bottom: 22px;
+  }
+
+  nav.toc a {
+    display: block;
+    text-decoration: none;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 0.88rem;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+
+  nav.toc a:hover,
+  nav.toc a:focus {
+    border-color: var(--accent);
+    background: var(--surface-2);
+    outline: none;
+  }
+
+  nav.toc .num {
+    color: var(--accent);
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    margin-right: 6px;
+  }
+
+  /* ---------- Sections & cards ---------- */
+  section {
+    margin: 0 0 26px;
+    scroll-margin-top: 14px;
+  }
+
+  h2 {
+    font-size: 1.18rem;
+    margin: 0 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    letter-spacing: -0.005em;
+  }
+
+  h2 .step {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 26px;
+    height: 26px;
+    padding: 0 7px;
+    border-radius: 7px;
+    background: var(--accent);
+    color: #fff;
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+
+  h3 {
+    font-size: 0.92rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    margin: 0 0 8px;
+    font-weight: 600;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+    gap: 14px;
+    align-items: start;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px 12px;
+    break-inside: avoid;
+  }
+
+  .card + .card { margin-top: 14px; }
+
+  .grid > .card + .card { margin-top: 0; }
+
+  .card.accent-top { border-top: 2px solid var(--accent); }
+  .card.sel-top { border-top: 2px solid var(--selection); }
+
+  .card p {
+    margin: 0 0 8px;
+    color: var(--muted);
+    font-size: 0.9rem;
+  }
+
+  .card p:last-child { margin-bottom: 0; }
+
+  .card p strong, .card p b { color: var(--text); font-weight: 600; }
+
+  /* ---------- Tables ---------- */
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+  }
+
+  thead th {
+    text-align: left;
+    font-size: 0.74rem;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--muted);
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--border);
+    padding: 9px 12px;
+    white-space: nowrap;
+  }
+
+  tbody td, tbody th {
+    text-align: left;
+    vertical-align: top;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  tbody tr:last-child td,
+  tbody tr:last-child th { border-bottom: none; }
+
+  tbody tr:hover { background: rgba(255, 255, 255, 0.02); }
+
+  td.keys, th.keys {
+    white-space: normal;
+    width: 34%;
+    min-width: 180px;
+  }
+
+  td.cmd, th.cmd {
+    font-family: var(--mono);
+    font-size: 0.86rem;
+    color: #fecaca;
+    white-space: nowrap;
+  }
+
+  code, .mono {
+    font-family: var(--mono);
+    font-size: 0.86em;
+  }
+
+  code.cmd {
+    background: #232327;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 1px 5px;
+    color: #fecaca;
+    white-space: nowrap;
+  }
+
+  .note {
+    color: var(--muted);
+    font-size: 0.86rem;
+  }
+
+  /* ---------- kbd ---------- */
+  kbd {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    line-height: 1.35;
+    color: var(--text);
+    background: var(--kbd-bg);
+    border: 1px solid var(--kbd-border);
+    border-bottom-width: 2px;
+    border-radius: 5px;
+    padding: 1px 6px;
+    margin: 1px 1px;
+    white-space: nowrap;
+    box-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
+  }
+
+  kbd.plus { background: transparent; border: none; box-shadow: none; padding: 0 1px; color: var(--muted); font-size: 0.78rem; }
+  kbd.accent { border-color: rgba(220, 38, 38, 0.7); color: #fecaca; }
+  kbd.sel { border-color: rgba(139, 92, 246, 0.7); color: #ddd6fe; }
+
+  .keysep { color: var(--muted); font-size: 0.82rem; padding: 0 2px; }
+
+  ul.plain {
+    margin: 6px 0 0;
+    padding-left: 18px;
+    color: var(--muted);
+    font-size: 0.9rem;
+  }
+
+  ul.plain li { margin: 4px 0; }
+  ul.plain li strong { color: var(--text); font-weight: 600; }
+
+  .pill {
+    display: inline-block;
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    border-radius: 5px;
+    padding: 1px 6px;
+    margin-left: 4px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    background: var(--surface-2);
+    vertical-align: middle;
+  }
+
+  .pill.warn { color: #fcd34d; border-color: rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.1); }
+  .pill.accent { color: #fca5a5; border-color: rgba(220, 38, 38, 0.5); background: var(--accent-soft); }
+  .pill.sel { color: #c4b5fd; border-color: rgba(139, 92, 246, 0.5); background: var(--selection-soft); }
+
+  .mode-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .mode-tile {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 10px 12px;
+  }
+
+  .mode-tile .mname {
+    font-weight: 700;
+    font-size: 0.95rem;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 2px;
+  }
+
+  .mode-tile .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    display: inline-block;
+  }
+
+  .mode-tile .dot.sel { background: var(--selection); }
+  .mode-tile .mdesc { color: var(--muted); font-size: 0.82rem; }
+
+  .callout {
+    border-left: 3px solid var(--accent);
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    border-radius: 0 var(--radius) var(--radius) 0;
+    padding: 10px 14px;
+    color: var(--muted);
+    font-size: 0.89rem;
+    margin: 10px 0;
+  }
+
+  .callout strong { color: var(--text); }
+
+  footer {
+    margin-top: 34px;
+    border-top: 1px solid var(--border);
+    padding-top: 16px;
+    color: var(--muted);
+    font-size: 0.86rem;
+  }
+
+  footer p { margin: 0 0 6px; }
+
+  /* ---------- Light / print ---------- */
+  @media print {
+    :root {
+      --bg: #ffffff;
+      --surface: #ffffff;
+      --surface-2: #f4f4f5;
+      --border: #d4d4d8;
+      --text: #111113;
+      --muted: #52525b;
+      --accent: #b91c1c;
+      --accent-soft: #fef2f2;
+      --selection: #6d28d9;
+      --selection-soft: #f5f3ff;
+      --kbd-bg: #f4f4f5;
+      --kbd-border: #a1a1aa;
+    }
+
+    body { font-size: 11.5pt; background: #fff; color: #111; }
+
+    .wrap { max-width: none; padding: 0; }
+
+    header.hero {
+      background: #fff;
+      border: 1px solid #d4d4d8;
+      margin-bottom: 12px;
+    }
+
+    nav.toc { display: none; }
+
+    .card, .table-wrap, .mode-tile {
+      box-shadow: none;
+      break-inside: avoid;
+    }
+
+    thead th { background: #f4f4f5; color: #3f3f46; }
+
+    td.cmd, code.cmd { color: #7f1d1d; }
+    code.cmd { background: #f4f4f5; border-color: #d4d4d8; }
+
+    kbd {
+      color: #111;
+      background: #f4f4f5;
+      border-color: #8a8a93;
+      box-shadow: none;
+      border-bottom-width: 2px;
+    }
+
+    kbd.accent { color: #7f1d1d; border-color: #b91c1c; }
+    kbd.sel { color: #4c1d95; border-color: #6d28d9; }
+
+    .pill { color: #3f3f46; background: #f4f4f5; border-color: #a1a1aa; }
+    .pill.warn, .pill.accent, .pill.sel { color: #3f3f46; border-color: #8a8a93; background: transparent; }
+
+    a { color: inherit; text-decoration: none; }
+
+    section { break-inside: auto; margin-bottom: 14px; }
+    h2, h3 { break-after: avoid; }
+    tr, .card, .mode-tile { break-inside: avoid; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    nav.toc a { transition: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <div class="brand">
+      <span class="drop" aria-hidden="true"></span>
+      <h1>Hemogrid — Keyboard Shortcuts</h1>
+    </div>
+    <p class="subtitle">Current tool keybindings (keyboard-only, five-mode model)</p>
+    <div class="meta-row">
+      <span class="badge accent">Keyboard only</span>
+      <span class="badge">Normal · Insert · Visual · Command · Search</span>
+      <span class="badge sel">Help overlay &amp; top menu bar</span>
+      <span class="badge">Source: <code>src/ui/state/state.blood</code>, <code>src/ui/native/app.blood</code>, <code>src/ui/native/menubar.blood</code>, <code>src/commands/commands.blood</code></span>
+      <span class="badge">Verified 2026-12-23</span>
+    </div>
+  </header>
+
+  <nav class="toc" aria-label="Sections">
+    <a href="#modes"><span class="num">01</span>Modes &amp; quick access</a>
+    <a href="#normal"><span class="num">02</span>Normal mode</a>
+    <a href="#insert"><span class="num">03</span>Insert mode</a>
+    <a href="#visual"><span class="num">04</span>Visual mode</a>
+    <a href="#command"><span class="num">05</span>Command mode</a>
+    <a href="#search"><span class="num">06</span>Search mode</a>
+    <a href="#help"><span class="num">07</span>Help overlay</a>
+    <a href="#menubar"><span class="num">08</span>Top menu bar</a>
+    <a href="#files"><span class="num">09</span>File coordination</a>
+    <a href="#footer"><span class="num">10</span>Notes</a>
+  </nav>
+
+  <div class="callout" role="note">
+    <strong>Legend.</strong> <kbd>k</kbd> marks a key; <kbd>Ctrl</kbd><kbd class="plus">+</kbd><kbd>r</kbd> is a chord; <kbd>Shift</kbd> is written explicitly when the behaviour differs. Commands typed on the <code>:</code> command line are shown as <code class="cmd">:name args</code>. Hemogrid is keyboard-only: there is no pointer interaction, and every workflow is reachable from keys and named commands. Alt-based menu chords (<kbd>Alt</kbd>+<kbd>f</kbd>/<kbd>e</kbd>/<kbd>v</kbd>/<kbd>s</kbd>/<kbd>h</kbd>) depend on host support — on Windows the Blood host delivers the Ctrl chords, and Alt chords are honoured where delivered.
+  </div>
+
+  <!-- ============================================================ -->
+  <section id="modes">
+    <h2><span class="step">1</span>Modes overview &amp; quick access</h2>
+    <div class="mode-strip">
+      <div class="mode-tile">
+        <div class="mname"><span class="dot"></span>Normal</div>
+        <div class="mdesc">Initial mode. Motions, edit actions, overlays, menu shortcuts.</div>
+      </div>
+      <div class="mode-tile">
+        <div class="mname"><span class="dot"></span>Insert</div>
+        <div class="mdesc">Text entry into the active cell; commits to input.</div>
+      </div>
+      <div class="mode-tile">
+        <div class="mname"><span class="dot sel"></span>Visual</div>
+        <div class="mdesc">Rectangular range selection anchored at the active cell.</div>
+      </div>
+      <div class="mode-tile">
+        <div class="mname"><span class="dot"></span>Command</div>
+        <div class="mdesc">Command line opened with <kbd>:</kbd>; Tab completion, Enter executes.</div>
+      </div>
+      <div class="mode-tile">
+        <div class="mname"><span class="dot"></span>Search</div>
+        <div class="mdesc">Incremental search over displayed values and formula sources.</div>
+      </div>
+      <div class="mode-tile">
+        <div class="mname"><span class="dot sel"></span>Help overlay</div>
+        <div class="mdesc">Searchable key-reference overlay (<kbd>?</kbd>) layered over any mode.</div>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th class="keys">Key</th><th>From</th><th>Opens / does</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="keys"><kbd>:</kbd></td>
+            <td>Normal, Visual</td>
+            <td>Enters <strong>Command</strong> mode. From Visual, the selection becomes the default target for bare <code>clear</code>, bare <code>copy</code> and <code>format &lt;token&gt;</code>.</td>
+          </tr>
+          <tr>
+            <td class="keys"><kbd>/</kbd></td>
+            <td>Normal</td>
+            <td>Enters <strong>Search</strong> mode with a live match preview.</td>
+          </tr>
+          <tr>
+            <td class="keys"><kbd>?</kbd></td>
+            <td>Normal (also Help → Key Reference)</td>
+            <td>Opens the searchable <strong>Help</strong> key-reference overlay. While open, all keys route to the overlay.</td>
+          </tr>
+          <tr>
+            <td class="keys"><kbd>i</kbd> or <kbd>Enter</kbd></td>
+            <td>Normal</td>
+            <td>Enters <strong>Insert</strong> mode on the active cell, prefilled with the cell's current input.</td>
+          </tr>
+          <tr>
+            <td class="keys"><kbd>v</kbd></td>
+            <td>Normal</td>
+            <td>Enters <strong>Visual</strong> mode with the selection anchor at the active cell.</td>
+          </tr>
+          <tr>
+            <td class="keys"><kbd>F10</kbd></td>
+            <td>Normal, Visual</td>
+            <td>Toggles the <strong>top menu bar</strong>; opening selects the <strong>File</strong> menu. Pressing <kbd>F10</kbd> while the menu is open closes it.</td>
+          </tr>
+          <tr>
+            <td class="keys"><kbd>Ctrl</kbd>+<kbd>f</kbd>/<kbd>e</kbd>/<kbd>v</kbd>/<kbd>s</kbd>/<kbd>h</kbd> or <kbd>Alt</kbd>+<kbd>f</kbd>/<kbd>e</kbd>/<kbd>v</kbd>/<kbd>s</kbd>/<kbd>h</kbd></td>
+            <td>Normal, Visual</td>
+            <td>Opens the <strong>File</strong>, <strong>Edit</strong>, <strong>View</strong>, <strong>Settings</strong> or <strong>Help</strong> menu directly.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="normal">
+    <h2><span class="step">2</span>Normal mode</h2>
+
+    <div class="grid">
+      <div class="card accent-top">
+        <h3>Move the active cell</h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <tbody>
+              <tr>
+                <td class="keys"><kbd>h</kbd> <kbd>Left</kbd> · <kbd>l</kbd> <kbd>Right</kbd></td>
+                <td>Move one column left / right (clamped to <code>A</code>–<code>XFD</code>).</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>j</kbd> <kbd>Down</kbd> · <kbd>k</kbd> <kbd>Up</kbd></td>
+                <td>Move one row down / up (clamped to rows <code>1</code>–<code>1048576</code>).</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>g</kbd> <kbd>g</kbd></td>
+                <td>Jump to <code>A1</code>. After the first <kbd>g</kbd>, status shows <code>pending=g</code>: <kbd>g</kbd> completes the jump; <kbd>Esc</kbd> cancels pending <kbd>g</kbd>; any other key clears pending <kbd>g</kbd>.</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>G</kbd> <span class="note">(or <kbd>Shift</kbd>+<kbd>g</kbd>)</span></td>
+                <td>Jump to the last populated row on the sheet, keeping the current column.</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>Home</kbd></td>
+                <td>Jump to column <code>A</code> in the current row.</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>End</kbd></td>
+                <td>Jump to the last populated column on the sheet, keeping the current row.</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>PageUp</kbd> · <kbd>PageDown</kbd></td>
+                <td>Move one viewport page up / down (by the number of visible rows).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card accent-top">
+        <h3>Edit &amp; act</h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <tbody>
+              <tr>
+                <td class="keys"><kbd>i</kbd> or <kbd>Enter</kbd></td>
+                <td>Edit the active cell in <strong>Insert</strong> mode.</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>v</kbd></td>
+                <td>Enter <strong>Visual</strong> mode (anchor on the active cell).</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>y</kbd></td>
+                <td>Copy the active cell into the clipboard (status: <code>copied A1</code>).</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>d</kbd></td>
+                <td>Clear the contents of the active cell. Never deletes rows or columns.</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>p</kbd></td>
+                <td>Paste the clipboard with its top-left anchored at the active cell; relative formula references are translated by the engine. Empty clipboard → <code>E_NO_CLIPBOARD</code>; area over 100000 cells → <code>E_RANGE_TOO_LARGE</code>.</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>u</kbd></td>
+                <td>Undo the last engine transaction.</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>Ctrl</kbd>+<kbd>r</kbd></td>
+                <td>Redo the last undone transaction.</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>Ctrl</kbd>+<kbd>c</kbd></td>
+                <td>Clear the status message (also cancels a pending <kbd>g</kbd>).</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>Esc</kbd></td>
+                <td>Clear the status message / cancel pending <kbd>g</kbd>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card sel-top">
+        <h3>Overlays</h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <tbody>
+              <tr>
+                <td class="keys"><kbd>:</kbd></td>
+                <td>Open the command line (<strong>Command</strong> mode).</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>/</kbd></td>
+                <td>Open search (<strong>Search</strong> mode).</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>n</kbd> · <kbd>N</kbd></td>
+                <td>Jump to the next / previous match of the last committed search (wraps; reports <code>no previous search</code> when none exists).</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>?</kbd></td>
+                <td>Open the searchable key-reference overlay.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card sel-top">
+        <h3>Top menu shortcuts</h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <tbody>
+              <tr>
+                <td class="keys"><kbd>F10</kbd></td>
+                <td>Toggle the menu bar; opening selects <strong>File</strong>.</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>Ctrl</kbd>+<kbd>f</kbd> or <kbd>Alt</kbd>+<kbd>f</kbd></td>
+                <td>Open the <strong>File</strong> menu.</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>Ctrl</kbd>+<kbd>e</kbd> or <kbd>Alt</kbd>+<kbd>e</kbd></td>
+                <td>Open the <strong>Edit</strong> menu.</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>Ctrl</kbd>+<kbd>v</kbd> or <kbd>Alt</kbd>+<kbd>v</kbd></td>
+                <td>Open the <strong>View</strong> menu.</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>Ctrl</kbd>+<kbd>s</kbd> or <kbd>Alt</kbd>+<kbd>s</kbd></td>
+                <td>Open the <strong>Settings</strong> menu.</td>
+              </tr>
+              <tr>
+                <td class="keys"><kbd>Ctrl</kbd>+<kbd>h</kbd> or <kbd>Alt</kbd>+<kbd>h</kbd></td>
+                <td>Open the <strong>Help</strong> menu.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note" style="margin-top:8px;">Available from Normal and Visual modes. Alt chords depend on host support: the Windows Blood host delivers Ctrl chords; Alt chords are honoured where the host delivers them. See section 8 for in-menu keys and item lists.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="insert">
+    <h2><span class="step">3</span>Insert mode</h2>
+    <div class="grid">
+      <div class="card accent-top">
+        <h3>Text input &amp; inference</h3>
+        <p>Insert mode opens with the active cell's current input prefilled (<code>=</code> included for formulas) and the cursor at the end. Printable characters insert at the cursor.</p>
+        <ul class="plain">
+          <li><strong>Leading <code>=</code></strong> → formula (stored with the <code>=</code>).</li>
+          <li><strong>Empty buffer</strong> → clears the cell.</li>
+          <li><strong><code>true</code> / <code>false</code></strong> (ASCII case-insensitive) → boolean.</li>
+          <li><strong>Finite numeric literal without whitespace</strong> → number.</li>
+          <li><strong>Everything else</strong> → text.</li>
+        </ul>
+      </div>
+
+      <div class="card accent-top">
+        <h3>Cursor &amp; deletion</h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <tbody>
+              <tr><td class="keys"><kbd>Left</kbd> · <kbd>Right</kbd></td><td>Move the editor cursor one character left / right.</td></tr>
+              <tr><td class="keys"><kbd>Home</kbd> · <kbd>End</kbd></td><td>Move the editor cursor to the start / end of the buffer.</td></tr>
+              <tr><td class="keys"><kbd>Backspace</kbd></td><td>Delete the character before the cursor.</td></tr>
+              <tr><td class="keys"><kbd>Delete</kbd></td><td>Delete the character at the cursor.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card accent-top">
+        <h3>Commit, discard, move</h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <tbody>
+              <tr><td class="keys"><kbd>Esc</kbd></td><td>Commit the edit and return to Normal (stays on the same cell).</td></tr>
+              <tr><td class="keys"><kbd>Ctrl</kbd>+<kbd>c</kbd></td><td>Discard the edit and return to Normal.</td></tr>
+              <tr><td class="keys"><kbd>Enter</kbd></td><td>Commit and move down one row.</td></tr>
+              <tr><td class="keys"><kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>Commit and move up one row.</td></tr>
+              <tr><td class="keys"><kbd>Tab</kbd></td><td>Commit and move right one column.</td></tr>
+              <tr><td class="keys"><kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>Commit and move left one column.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note" style="margin-top:8px;"><strong>Invalid formulas</strong> are rejected atomically with an error status; the previous cell input is preserved and the mode returns to Normal.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="visual">
+    <h2><span class="step">4</span>Visual mode</h2>
+    <div class="grid">
+      <div class="card sel-top">
+        <h3>Extend the selection</h3>
+        <p>The selection is the normalized rectangle between the anchor (where <kbd>v</kbd> was pressed) and the active cell. Motions move the active cell and extend the rectangle:</p>
+        <ul class="plain">
+          <li><kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd> and <kbd>Left</kbd> <kbd>Right</kbd> <kbd>Up</kbd> <kbd>Down</kbd> — move one cell.</li>
+          <li><kbd>Home</kbd> — column <code>A</code>, same row; <kbd>End</kbd> — last populated column, same row.</li>
+          <li><kbd>PageUp</kbd> / <kbd>PageDown</kbd> — one viewport page up / down.</li>
+        </ul>
+        <p class="note" style="margin-top:8px;">Status line shows <code>sel=&lt;range&gt;</code> while a selection is active.</p>
+      </div>
+
+      <div class="card sel-top">
+        <h3>Act on the selection</h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <tbody>
+              <tr><td class="keys"><kbd>y</kbd></td><td>Copy the selected range to the clipboard; returns to Normal.</td></tr>
+              <tr><td class="keys"><kbd>d</kbd></td><td>Clear the contents of the selected range; returns to Normal. Never deletes rows or columns.</td></tr>
+              <tr><td class="keys"><kbd>:</kbd></td><td>Open the command line with the selection as target: bare <code>:clear</code> and bare <code>:copy</code> expand to the range, and <code>:format &lt;token&gt;</code> becomes <code>format &lt;range&gt; &lt;token&gt;</code>. Explicit targets typed by hand are unchanged.</td></tr>
+              <tr><td class="keys"><kbd>v</kbd> or <kbd>Esc</kbd></td><td>Leave Visual and return to Normal.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card sel-top">
+        <h3>Menus &amp; selection</h3>
+        <p>Top-menu shortcuts (<kbd>F10</kbd>, <kbd>Ctrl</kbd>/<kbd>Alt</kbd> + <kbd>f</kbd>/<kbd>e</kbd>/<kbd>v</kbd>/<kbd>s</kbd>/<kbd>h</kbd>) work from Visual mode. Edit → Copy and Edit → Clear target the selected range. Closing the menu with <kbd>Esc</kbd> or <kbd>Ctrl</kbd>+<kbd>c</kbd> returns to Visual with the selection intact.</p>
+        <p class="note">Note: leaving Command with <kbd>Esc</kbd>/<kbd>Ctrl</kbd>+<kbd>c</kbd> (or after executing a command) returns to Normal and drops the selection anchor.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="command">
+    <h2><span class="step">5</span>Command mode (<code>:</code>)</h2>
+
+    <div class="grid">
+      <div class="card accent-top">
+        <h3>Line editing keys</h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <tbody>
+              <tr><td class="keys">Printable characters</td><td>Insert text at the cursor.</td></tr>
+              <tr><td class="keys"><kbd>Left</kbd> · <kbd>Right</kbd></td><td>Move the cursor one character left / right.</td></tr>
+              <tr><td class="keys"><kbd>Home</kbd> · <kbd>End</kbd></td><td>Move the cursor to the start / end.</td></tr>
+              <tr><td class="keys"><kbd>Backspace</kbd> · <kbd>Delete</kbd></td><td>Delete before / at the cursor.</td></tr>
+              <tr><td class="keys"><kbd>Tab</kbd></td><td>Complete the current token and cycle through candidates: command names, <code>help</code> command arguments, <code>format</code> tokens, and <code>gridlines</code> <code>on</code>/<code>off</code>.</td></tr>
+              <tr><td class="keys"><kbd>Enter</kbd></td><td>Execute the line. An empty (or whitespace-only) line just closes the command line.</td></tr>
+              <tr><td class="keys"><kbd>Esc</kbd> · <kbd>Ctrl</kbd>+<kbd>c</kbd></td><td>Cancel and return to Normal.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card accent-top">
+        <h3>Syntax &amp; target rules</h3>
+        <ul class="plain">
+          <li><strong>Quoting:</strong> arguments may be wrapped in double quotes (escapes <code>\\</code>, <code>\"</code>, <code>\n</code>, <code>\r</code>, <code>\t</code>) or single quotes.</li>
+          <li><strong>Visual target expansion:</strong> when opened from Visual mode, bare <code>clear</code> → <code>clear &lt;range&gt;</code>, bare <code>copy</code> → <code>copy &lt;range&gt;</code>, and <code>format &lt;token&gt;</code> → <code>format &lt;range&gt; &lt;token&gt;</code>. Explicit targets are unchanged.</li>
+          <li><strong>Errors</strong> surface in the status line with stable codes, e.g. <code>E_UNKNOWN_COMMAND</code>, <code>E_USAGE</code>, <code>E_INVALID_FORMAT</code>, <code>E_RANGE_TOO_LARGE</code>, <code>E_REVISION_CONFLICT</code>, <code>E_UNSAVED_CHANGES</code>, <code>E_NO_CLIPBOARD</code>, <code>E_NO_FILE</code>.</li>
+        </ul>
+      </div>
+    </div>
+
+    <h3 style="margin-top:16px;">Command reference — all 22 commands</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th class="cmd">Usage</th><th>Description</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="cmd">w [path]</td>
+            <td>Save the workbook atomically to its current path (or <code>path</code>). Revision-checked: refuses with <code>E_REVISION_CONFLICT</code> when the file changed on disk since load; use <code>w!</code> to overwrite. No path and no open file → <code>E_NO_FILE</code>.</td>
+          </tr>
+          <tr>
+            <td class="cmd">w! [path]</td>
+            <td>Force-save the workbook atomically, overwriting any external change on disk.</td>
+          </tr>
+          <tr>
+            <td class="cmd">e [path]</td>
+            <td>Open or reload a <code>.hemo</code> workbook from <code>path</code> (or the current path). Refuses to discard unsaved changes with <code>E_UNSAVED_CHANGES</code>; use <code>e!</code> to discard. Resets the active cell to <code>A1</code>.</td>
+          </tr>
+          <tr>
+            <td class="cmd">e! [path]</td>
+            <td>Open or reload a <code>.hemo</code> workbook, discarding any unsaved changes in the current buffer.</td>
+          </tr>
+          <tr>
+            <td class="cmd">q</td>
+            <td>Quit when there are no unsaved changes; refuses with <code>E_UNSAVED_CHANGES</code> otherwise.</td>
+          </tr>
+          <tr>
+            <td class="cmd">q!</td>
+            <td>Quit immediately, discarding unsaved changes.</td>
+          </tr>
+          <tr>
+            <td class="cmd">import &lt;csv&gt;</td>
+            <td>Read a CSV file and replace the active workbook buffer with the imported values; clears undo history and marks the session dirty.</td>
+          </tr>
+          <tr>
+            <td class="cmd">export &lt;csv&gt;</td>
+            <td>Evaluate the active sheet and atomically write its displayed values as RFC-4180 CSV to the given path.</td>
+          </tr>
+          <tr>
+            <td class="cmd">goto &lt;A1&gt;</td>
+            <td>Set the active cell to the given A1 address.</td>
+          </tr>
+          <tr>
+            <td class="cmd">set &lt;A1&gt; &lt;value|formula&gt;</td>
+            <td>Set a cell input. A value starting with <code>=</code> is parsed as a formula; <code>true</code>/<code>false</code> (case-insensitive) are booleans; finite numeric literals are numbers; everything else is text. Quote values containing spaces.</td>
+          </tr>
+          <tr>
+            <td class="cmd">clear [A1|Range]</td>
+            <td>Clear cell inputs in the target range (defaults to the active cell, or the Visual selection when opened from Visual) as one engine transaction.</td>
+          </tr>
+          <tr>
+            <td class="cmd">copy [A1|Range]</td>
+            <td>Copy cell inputs from the target range (defaults to the active cell, or the Visual selection when opened from Visual) into the session clipboard.</td>
+          </tr>
+          <tr>
+            <td class="cmd">paste [A1]</td>
+            <td>Paste the clipboard with its top-left anchored at <code>A1</code> (defaults to the active cell), translating relative formula references in the engine. Empty clipboard → <code>E_NO_CLIPBOARD</code>; area over 100000 cells → <code>E_RANGE_TOO_LARGE</code>.</td>
+          </tr>
+          <tr>
+            <td class="cmd">undo</td>
+            <td>Undo the last engine transaction.</td>
+          </tr>
+          <tr>
+            <td class="cmd">redo</td>
+            <td>Redo the last undone engine transaction.</td>
+          </tr>
+          <tr>
+            <td class="cmd">format &lt;A1|Range&gt; &lt;token&gt;</td>
+            <td>Apply one formatting property to a target range of at most <strong>100000 cells</strong> (<code>E_RANGE_TOO_LARGE</code> above that); see the format tokens below.</td>
+          </tr>
+          <tr>
+            <td class="cmd">width &lt;Col&gt; &lt;u16&gt;</td>
+            <td>Set a column width (<code>0</code>–<code>65535</code>). Column letters are uppercase <code>A</code>–<code>XFD</code>.</td>
+          </tr>
+          <tr>
+            <td class="cmd">height &lt;Row&gt; &lt;u16&gt;</td>
+            <td>Set a row height (<code>0</code>–<code>65535</code>). Rows are <code>1</code>–<code>1048576</code>.</td>
+          </tr>
+          <tr>
+            <td class="cmd">inspect &lt;A1&gt;</td>
+            <td>Show a cell's input, computed value, display text, resolved style, precedents, range subscriptions and dependents.</td>
+          </tr>
+          <tr>
+            <td class="cmd">explain &lt;A1&gt;</td>
+            <td>Trace a cell's evaluation dependencies, error origin and truncation state.</td>
+          </tr>
+          <tr>
+            <td class="cmd">help [command]</td>
+            <td>List all commands with their usage and help, or show details for one command.</td>
+          </tr>
+          <tr>
+            <td class="cmd">gridlines [on|off]</td>
+            <td>Toggle cell gridlines, or turn them on or off explicitly. A view preference only — not a persisted workbook edit (so a clean workbook stays clean).</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="grid" style="margin-top:14px;">
+      <div class="card accent-top">
+        <h3>Format tokens</h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <tbody>
+              <tr><td class="cmd">general</td><td>General number format.</td></tr>
+              <tr><td class="cmd">number</td><td>Shorthand for <code>number:0</code>.</td></tr>
+              <tr><td class="cmd">number:&lt;decimals&gt;</td><td>Fixed decimals, integer <code>0</code>–<code>255</code> (e.g. <code>number:2</code>).</td></tr>
+              <tr><td class="cmd">currency</td><td>Currency number format.</td></tr>
+              <tr><td class="cmd">percent</td><td>Percent number format.</td></tr>
+              <tr><td class="cmd">bold</td><td>Bold text.</td></tr>
+              <tr><td class="cmd">align:left | align:center | align:right</td><td>Horizontal alignment.</td></tr>
+              <tr><td class="cmd">fill:#RRGGBB</td><td>Cell fill colour (7 characters: <code>#</code> plus 6 hex digits).</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note" style="margin-top:8px;">Unknown tokens fail with <code>E_INVALID_FORMAT</code>. <code>format</code> and <code>paste</code> are capped at <code>MAX_RANGE_CELLS = 100000</code>; larger targets fail before engine work with <code>E_RANGE_TOO_LARGE</code>.</p>
+      </div>
+      <div class="card accent-top">
+        <h3>Completion notes</h3>
+        <ul class="plain">
+          <li><strong>Command names</strong> complete from the registry of 22 commands.</li>
+          <li><strong><code>help &lt;command&gt;</code></strong> completes command names.</li>
+          <li><strong><code>format &lt;range&gt; &lt;token&gt;</code></strong> completes <code>general</code>, <code>number</code>, <code>number:0</code> … <code>number:255</code>, <code>currency</code>, <code>percent</code>, <code>bold</code>, <code>align:left|center|right</code>, and sample fills <code>fill:#000000</code>, <code>fill:#FFFFFF</code> (any valid <code>#RRGGBB</code> is accepted on execution).</li>
+          <li><strong><code>gridlines </code></strong> completes <code>on</code> / <code>off</code>.</li>
+          <li>Repeated <kbd>Tab</kbd> cycles the candidate list; editing the line resets completion.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="search">
+    <h2><span class="step">6</span>Search mode (<kbd>/</kbd>)</h2>
+    <div class="grid">
+      <div class="card accent-top">
+        <h3>Keys</h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <tbody>
+              <tr><td class="keys">Printable characters</td><td>Edit the query at the cursor; the match preview updates live (status shows <code>/query (N matches)</code>).</td></tr>
+              <tr><td class="keys"><kbd>Left</kbd> · <kbd>Right</kbd></td><td>Move the cursor one character left / right.</td></tr>
+              <tr><td class="keys"><kbd>Home</kbd> · <kbd>End</kbd></td><td>Move the cursor to the start / end.</td></tr>
+              <tr><td class="keys"><kbd>Backspace</kbd> · <kbd>Delete</kbd></td><td>Delete before / at the cursor.</td></tr>
+              <tr><td class="keys"><kbd>Enter</kbd></td><td>Commit the search: stores the matches and jumps to the first match (reports <code>N matches</code> or <code>0 matches</code>). An empty query cancels.</td></tr>
+              <tr><td class="keys"><kbd>Esc</kbd> · <kbd>Ctrl</kbd>+<kbd>c</kbd></td><td>Cancel the search input and return to Normal.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card accent-top">
+        <h3>Scope &amp; order</h3>
+        <ul class="plain">
+          <li>Matches <strong>displayed values</strong> on the active sheet, and also the <strong>raw formula source</strong> of formula cells (either display text or source matching counts).</li>
+          <li><strong>ASCII case-insensitive</strong> substring match; empty cells never match.</li>
+          <li><strong>Deterministic row-major order</strong> (row then column, ascending) for preview and committed matches.</li>
+          <li>After committing, <kbd>n</kbd> / <kbd>N</kbd> in Normal mode jump to the next / previous match and wrap around.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="help">
+    <h2><span class="step">7</span>Help overlay (<kbd>?</kbd>)</h2>
+    <div class="grid">
+      <div class="card sel-top">
+        <h3>Keys</h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <tbody>
+              <tr><td class="keys"><kbd>?</kbd></td><td>Open the key-reference overlay from Normal mode (also Help → Key Reference in the top menu bar).</td></tr>
+              <tr><td class="keys">Printable characters</td><td>Filter entries (ASCII case-insensitive substring over key names and descriptions).</td></tr>
+              <tr><td class="keys"><kbd>Backspace</kbd></td><td>Delete the last character of the filter.</td></tr>
+              <tr><td class="keys"><kbd>Esc</kbd> · <kbd>Ctrl</kbd>+<kbd>c</kbd></td><td>Close the overlay and clear the filter.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note" style="margin-top:8px;">While the overlay is open, all key input routes to it. The overlay lists the built-in key reference entries from <code>key_help_entries()</code>; status line shows <code>help=&lt;filter&gt;</code>.</p>
+      </div>
+      <div class="card sel-top">
+        <h3>Built-in entries</h3>
+        <p>The overlay's built-in reference covers: motions (<kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd> / arrows, <kbd>gg</kbd> / <kbd>G</kbd>, <kbd>Home</kbd> / <kbd>End</kbd>, <kbd>PageUp</kbd> / <kbd>PageDown</kbd>), editing (<kbd>i</kbd> / <kbd>Enter</kbd>, <kbd>v</kbd>, <kbd>y</kbd>, <kbd>d</kbd>, <kbd>p</kbd>, <kbd>u</kbd> / <kbd>Ctrl</kbd>+<kbd>r</kbd>), overlays (<kbd>:</kbd>, <kbd>:gridlines [on|off]</kbd>, <kbd>/</kbd>, <kbd>n</kbd> / <kbd>N</kbd>, <kbd>?</kbd>, <kbd>Esc</kbd>), per-mode keys for Insert, Visual, Command and Search, and Help filter/close keys.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="menubar">
+    <h2><span class="step">8</span>Top menu bar (keyboard-driven)</h2>
+
+    <div class="grid">
+      <div class="card sel-top">
+        <h3>Opening &amp; closing</h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <tbody>
+              <tr><td class="keys"><kbd>F10</kbd></td><td>Toggle the menu bar from Normal or Visual. Opening selects the <strong>File</strong> menu; pressing <kbd>F10</kbd> while open closes it.</td></tr>
+              <tr><td class="keys"><kbd>Ctrl</kbd>+<kbd>f</kbd>/<kbd>e</kbd>/<kbd>v</kbd>/<kbd>s</kbd>/<kbd>h</kbd> or <kbd>Alt</kbd>+<kbd>f</kbd>/<kbd>e</kbd>/<kbd>v</kbd>/<kbd>s</kbd>/<kbd>h</kbd></td><td>Open the File / Edit / View / Settings / Help menu from Normal or Visual.</td></tr>
+              <tr><td class="keys"><kbd>Esc</kbd> · <kbd>Ctrl</kbd>+<kbd>c</kbd></td><td>Close the menu. From Visual mode, the selection is preserved and you stay in Visual.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card sel-top">
+        <h3>While the menu is open</h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <tbody>
+              <tr><td class="keys"><kbd>Left</kbd> / <kbd>Right</kbd> or <kbd>h</kbd> / <kbd>l</kbd></td><td>Switch to the previous / next section (wraps across the 5 sections; item highlight resets to the first item).</td></tr>
+              <tr><td class="keys"><kbd>Up</kbd> / <kbd>Down</kbd> or <kbd>k</kbd> / <kbd>j</kbd></td><td>Move the item highlight up / down with wrapping.</td></tr>
+              <tr><td class="keys"><kbd>Ctrl</kbd>+<kbd>f</kbd>/<kbd>e</kbd>/<kbd>v</kbd>/<kbd>s</kbd>/<kbd>h</kbd> or <kbd>Alt</kbd>+<kbd>f</kbd>/<kbd>e</kbd>/<kbd>v</kbd>/<kbd>s</kbd>/<kbd>h</kbd></td><td>Jump directly to the File / Edit / View / Settings / Help section.</td></tr>
+              <tr><td class="keys"><kbd>Enter</kbd></td><td>Activate the highlighted item: run a semantic command, prefill the command line, or open the shared Search / Help surface. Closes the menu.</td></tr>
+              <tr><td class="keys"><kbd>F10</kbd></td><td>Close the menu.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note" style="margin-top:8px;">Menu bar hint shown in the UI: <code>F10 / Ctrl+F,E,V,S,H</code>. Prefilled command lines open Command mode with the cursor at the end, ready for an argument; every activation routes through the same semantic commands or shared modes as the keyboard interface.</p>
+      </div>
+    </div>
+
+    <h3 style="margin-top:16px;">Menu contents</h3>
+
+    <div class="grid">
+      <div class="card accent-top">
+        <h3>File <span class="pill accent">6 items</span></h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <thead><tr><th>Item</th><th>Action</th></tr></thead>
+            <tbody>
+              <tr><td>Open</td><td>Prefills <code>:e </code> on the command line.</td></tr>
+              <tr><td>Save</td><td>Runs <code>w</code> (revision-checked save).</td></tr>
+              <tr><td>Save As</td><td>Prefills <code>:w </code> on the command line.</td></tr>
+              <tr><td>Import CSV</td><td>Prefills <code>:import </code> on the command line.</td></tr>
+              <tr><td>Export CSV</td><td>Prefills <code>:export </code> on the command line.</td></tr>
+              <tr><td>Quit</td><td>Runs <code>q</code> (refuses dirty buffer with <code>E_UNSAVED_CHANGES</code>).</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card accent-top">
+        <h3>Edit <span class="pill accent">6 items</span></h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <thead><tr><th>Item</th><th>Action</th></tr></thead>
+            <tbody>
+              <tr><td>Undo</td><td>Runs <code>undo</code>.</td></tr>
+              <tr><td>Redo</td><td>Runs <code>redo</code>.</td></tr>
+              <tr><td>Copy</td><td>Runs <code>copy &lt;target&gt;</code>, where the target is the current Visual selection, or the active cell outside Visual.</td></tr>
+              <tr><td>Paste</td><td>Runs <code>paste</code> (anchored at the active cell).</td></tr>
+              <tr><td>Clear</td><td>Runs <code>clear &lt;target&gt;</code> (selection or active cell).</td></tr>
+              <tr><td>Find</td><td>Leaves Visual if needed and opens Search mode (<kbd>/</kbd>).</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card sel-top">
+        <h3>View <span class="pill sel">5 items</span></h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <thead><tr><th>Item</th><th>Action</th></tr></thead>
+            <tbody>
+              <tr><td>Gridlines [x] / [ ]</td><td>Runs <code>gridlines</code>, toggling cell gridlines (view preference only). The label shows <code>[x]</code> when gridlines are on and <code>[ ]</code> when off.</td></tr>
+              <tr><td>Go to Cell</td><td>Prefills <code>:goto </code> on the command line.</td></tr>
+              <tr><td>Jump to A1</td><td>Runs <code>goto A1</code>.</td></tr>
+              <tr><td>Inspect Cell</td><td>Runs <code>inspect &lt;active&gt;</code>.</td></tr>
+              <tr><td>Explain Cell</td><td>Runs <code>explain &lt;active&gt;</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card sel-top">
+        <h3>Settings <span class="pill sel">10 items</span></h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <thead><tr><th>Item</th><th>Action</th></tr></thead>
+            <tbody>
+              <tr><td>Column Width</td><td>Prefills <code>:width &lt;col&gt; </code> using the active cell's column letter.</td></tr>
+              <tr><td>Row Height</td><td>Prefills <code>:height &lt;row&gt; </code> using the active cell's row number.</td></tr>
+              <tr><td>Format: General</td><td>Runs <code>format &lt;target&gt; general</code>.</td></tr>
+              <tr><td>Format: Number</td><td>Runs <code>format &lt;target&gt; number:2</code>.</td></tr>
+              <tr><td>Format: Currency</td><td>Runs <code>format &lt;target&gt; currency</code>.</td></tr>
+              <tr><td>Format: Percent</td><td>Runs <code>format &lt;target&gt; percent</code>.</td></tr>
+              <tr><td>Format: Bold</td><td>Runs <code>format &lt;target&gt; bold</code>.</td></tr>
+              <tr><td>Align: Left</td><td>Runs <code>format &lt;target&gt; align:left</code>.</td></tr>
+              <tr><td>Align: Center</td><td>Runs <code>format &lt;target&gt; align:center</code>.</td></tr>
+              <tr><td>Align: Right</td><td>Runs <code>format &lt;target&gt; align:right</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note" style="margin-top:8px;">Format targets are the Visual selection when present, otherwise the active cell.</p>
+      </div>
+
+      <div class="card sel-top">
+        <h3>Help <span class="pill sel">2 items</span></h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <thead><tr><th>Item</th><th>Action</th></tr></thead>
+            <tbody>
+              <tr><td>Key Reference</td><td>Leaves Visual if needed and opens the <kbd>?</kbd> key-reference overlay.</td></tr>
+              <tr><td>Command Help</td><td>Runs <code>help</code> (lists all commands with usage and help).</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="files">
+    <h2><span class="step">9</span>File coordination &amp; external changes</h2>
+    <div class="grid">
+      <div class="card accent-top">
+        <h3>How external changes surface</h3>
+        <p>Hemogrid polls the tracked file's revision on focus and on a 500&nbsp;ms tick, and checks before <code>w</code>/<code>w!</code>. If the file changed on disk, a prompt appears in the status/external-prompt area with the message <code>File changed on disk; use :e! to reload or :w! to overwrite</code> (status line also shows <code>external-prompt</code>). A failed revision-checked save installs a revision-conflict prompt.</p>
+        <p>The prompt lists two keyboard actions: <kbd>:e!</kbd> Reload from disk, and <kbd>:w!</kbd> Overwrite disk. There is no pointer interaction and no silent last-write-wins.</p>
+      </div>
+      <div class="card accent-top">
+        <h3>Command behaviour</h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <tbody>
+              <tr><td class="keys"><code class="cmd">:e!</code> reload</td><td>Reload from disk, discarding local unsaved changes; clears the external prompt on success.</td></tr>
+              <tr><td class="keys"><code class="cmd">:w!</code> overwrite</td><td>Force-save atomically, overwriting the external version on disk; clears the external prompt on success.</td></tr>
+              <tr><td class="keys"><code class="cmd">:w</code></td><td>Revision-checked save; refuses with <code>E_REVISION_CONFLICT</code> when the file changed on disk since load, leaving the file untouched.</td></tr>
+              <tr><td class="keys"><code class="cmd">:e</code></td><td>Refuses to reload/discard a dirty buffer with <code>E_UNSAVED_CHANGES</code>; use <code>:e!</code>.</td></tr>
+              <tr><td class="keys"><code class="cmd">:q</code></td><td>Refuses to quit a dirty buffer with <code>E_UNSAVED_CHANGES</code>; save first or use <code>:q!</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="footer">
+    <h2><span class="step">10</span>Notes</h2>
+    <footer>
+      <p><strong>Keyboard-only interaction.</strong> Hemogrid has no mouse or pointer interface; navigation, selection, editing, formatting, file management and help all work from the keyboard, and named commands are the primary interface with keybindings as shortcuts.</p>
+      <p>Press <kbd>?</kbd> inside Hemogrid for the built-in, searchable key reference overlay; <code class="cmd">:help</code> lists every command from the same registry.</p>
+      <p>Generated from the current Hemogrid tool source (<code>src/ui/state/state.blood</code>, <code>src/ui/native/app.blood</code>, <code>src/ui/native/menubar.blood</code>, <code>src/ui/native/shell.blood</code>, <code>src/ui/native/view.blood</code>, <code>src/commands/commands.blood</code>, <code>README.md</code>, <code>docs/CONTRACTS.md</code>), verified 2026-12-23.</p>
+    </footer>
+  </section>
+
+</div>
+</body>
+</html>

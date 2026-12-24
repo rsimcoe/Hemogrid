@@ -1,0 +1,1232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hemogrid — Formula Function Cheat Sheet</title>
+<style>
+  :root {
+    --bg: #111113;
+    --surface: #18181b;
+    --surface-2: #202024;
+    --border: #2e2e33;
+    --text: #f4f4f5;
+    --muted: #a1a1aa;
+    --accent: #dc2626;
+    --accent-soft: rgba(220, 38, 38, 0.14);
+    --selection: #8b5cf6;
+    --selection-soft: rgba(139, 92, 246, 0.16);
+    --warn: #f59e0b;
+    --ok: #34d399;
+    --kbd-bg: #28282d;
+    --kbd-border: #3f3f46;
+    --radius: 10px;
+    --mono: ui-monospace, SFMono-Regular, "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", Menlo, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 15px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 28px 22px 64px;
+  }
+
+  /* ---------- Header ---------- */
+  header.hero {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background:
+      radial-gradient(1200px 260px at 0% 0%, var(--accent-soft), transparent 65%),
+      linear-gradient(180deg, var(--surface-2), var(--surface));
+    padding: 26px 28px 24px;
+    margin-bottom: 22px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 10px;
+  }
+
+  .drop {
+    width: 28px;
+    height: 28px;
+    flex: 0 0 auto;
+    border-radius: 50% 50% 50% 0;
+    background: var(--accent);
+    transform: rotate(-45deg);
+    box-shadow: 0 0 0 4px var(--accent-soft);
+  }
+
+  h1 {
+    font-size: clamp(1.6rem, 2.6vw, 2.15rem);
+    line-height: 1.15;
+    margin: 0;
+    letter-spacing: -0.01em;
+  }
+
+  .subtitle {
+    color: var(--muted);
+    margin: 6px 0 0;
+    font-size: 1rem;
+  }
+
+  .meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 16px;
+  }
+
+  .badge {
+    display: inline-block;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--muted);
+    border-radius: 999px;
+    padding: 3px 11px;
+    font-size: 0.8rem;
+    white-space: nowrap;
+  }
+
+  .badge.accent {
+    border-color: rgba(220, 38, 38, 0.55);
+    color: #fca5a5;
+    background: var(--accent-soft);
+  }
+
+  .badge.sel {
+    border-color: rgba(139, 92, 246, 0.55);
+    color: #c4b5fd;
+    background: var(--selection-soft);
+  }
+
+  /* ---------- TOC ---------- */
+  nav.toc {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 8px;
+    margin-bottom: 22px;
+  }
+
+  nav.toc a {
+    display: block;
+    text-decoration: none;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 0.88rem;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+
+  nav.toc a:hover,
+  nav.toc a:focus {
+    border-color: var(--accent);
+    background: var(--surface-2);
+    outline: none;
+  }
+
+  nav.toc .num {
+    color: var(--accent);
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    margin-right: 6px;
+  }
+
+  /* ---------- Sections & cards ---------- */
+  section {
+    margin: 0 0 26px;
+    scroll-margin-top: 14px;
+  }
+
+  h2 {
+    font-size: 1.18rem;
+    margin: 0 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    letter-spacing: -0.005em;
+  }
+
+  h2 .step {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 26px;
+    height: 26px;
+    padding: 0 7px;
+    border-radius: 7px;
+    background: var(--accent);
+    color: #fff;
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+
+  h3 {
+    font-size: 0.92rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    margin: 0 0 8px;
+    font-weight: 600;
+  }
+
+  h3 .fn {
+    text-transform: none;
+    letter-spacing: 0;
+    font-family: var(--mono);
+    font-size: 0.98rem;
+    color: var(--text);
+    font-weight: 700;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+    gap: 14px;
+    align-items: start;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px 12px;
+    break-inside: avoid;
+  }
+
+  .card + .card { margin-top: 14px; }
+
+  .grid > .card + .card { margin-top: 0; }
+
+  .card.accent-top { border-top: 2px solid var(--accent); }
+  .card.sel-top { border-top: 2px solid var(--selection); }
+
+  .card p {
+    margin: 0 0 8px;
+    color: var(--muted);
+    font-size: 0.9rem;
+  }
+
+  .card p:last-child { margin-bottom: 0; }
+
+  .card p strong, .card p b { color: var(--text); font-weight: 600; }
+
+  /* ---------- Tables ---------- */
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+  }
+
+  thead th {
+    text-align: left;
+    font-size: 0.74rem;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--muted);
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--border);
+    padding: 9px 12px;
+    white-space: nowrap;
+  }
+
+  tbody td, tbody th {
+    text-align: left;
+    vertical-align: top;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  tbody tr:last-child td,
+  tbody tr:last-child th { border-bottom: none; }
+
+  tbody tr:hover { background: rgba(255, 255, 255, 0.02); }
+
+  td.keys, th.keys {
+    white-space: normal;
+    width: 30%;
+    min-width: 170px;
+  }
+
+  td.cmd, th.cmd {
+    font-family: var(--mono);
+    font-size: 0.86rem;
+    color: #fecaca;
+    white-space: nowrap;
+  }
+
+  code, .mono {
+    font-family: var(--mono);
+    font-size: 0.86em;
+  }
+
+  code.cmd {
+    background: #232327;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 1px 5px;
+    color: #fecaca;
+    white-space: nowrap;
+  }
+
+  code.fx {
+    background: #232327;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 1px 5px;
+    color: #fecaca;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .sig {
+    margin: 0 0 8px;
+    font-family: var(--mono);
+    font-size: 0.86rem;
+    color: #fecaca;
+  }
+
+  .sig code {
+    background: #232327;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 1px 5px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ex {
+    margin: 8px 0 0;
+    padding-left: 18px;
+    color: var(--muted);
+    font-size: 0.86rem;
+  }
+
+  .ex li { margin: 3px 0; }
+
+  .ex code {
+    background: #232327;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 1px 5px;
+    color: #fecaca;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ex strong { color: var(--text); font-weight: 600; }
+
+  .cat {
+    display: inline-block;
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    border-radius: 5px;
+    padding: 1px 6px;
+    margin-left: 6px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    background: var(--surface-2);
+    vertical-align: middle;
+    font-weight: 600;
+  }
+
+  .cat.agg { color: #fca5a5; border-color: rgba(220, 38, 38, 0.5); background: var(--accent-soft); }
+  .cat.logic { color: #c4b5fd; border-color: rgba(139, 92, 246, 0.5); background: var(--selection-soft); }
+  .cat.arith { color: #fcd34d; border-color: rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.1); }
+  .cat.text { color: #a1a1aa; border-color: var(--border); background: var(--surface-2); }
+  .cat.lookup { color: #fca5a5; border-color: rgba(220, 38, 38, 0.5); background: var(--accent-soft); }
+
+  .note {
+    color: var(--muted);
+    font-size: 0.86rem;
+  }
+
+  .fn-list {
+    margin: 4px 0 0;
+    padding-left: 0;
+    list-style: none;
+    font-size: 0.86rem;
+  }
+
+  .fn-list li {
+    margin: 5px 0;
+    color: var(--muted);
+  }
+
+  .fn-list code {
+    background: #232327;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 1px 5px;
+    color: #fecaca;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* ---------- kbd ---------- */
+  kbd {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    line-height: 1.35;
+    color: var(--text);
+    background: var(--kbd-bg);
+    border: 1px solid var(--kbd-border);
+    border-bottom-width: 2px;
+    border-radius: 5px;
+    padding: 1px 6px;
+    margin: 1px 1px;
+    white-space: nowrap;
+    box-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
+  }
+
+  kbd.plus { background: transparent; border: none; box-shadow: none; padding: 0 1px; color: var(--muted); font-size: 0.78rem; }
+  kbd.accent { border-color: rgba(220, 38, 38, 0.7); color: #fecaca; }
+  kbd.sel { border-color: rgba(139, 92, 246, 0.7); color: #ddd6fe; }
+
+  .keysep { color: var(--muted); font-size: 0.82rem; padding: 0 2px; }
+
+  ul.plain {
+    margin: 6px 0 0;
+    padding-left: 18px;
+    color: var(--muted);
+    font-size: 0.9rem;
+  }
+
+  ul.plain li { margin: 4px 0; }
+  ul.plain li strong { color: var(--text); font-weight: 600; }
+
+  .pill {
+    display: inline-block;
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    border-radius: 5px;
+    padding: 1px 6px;
+    margin-left: 4px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    background: var(--surface-2);
+    vertical-align: middle;
+  }
+
+  .pill.warn { color: #fcd34d; border-color: rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.1); }
+  .pill.accent { color: #fca5a5; border-color: rgba(220, 38, 38, 0.5); background: var(--accent-soft); }
+  .pill.sel { color: #c4b5fd; border-color: rgba(139, 92, 246, 0.5); background: var(--selection-soft); }
+
+  .mode-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .mode-tile {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 10px 12px;
+  }
+
+  .mode-tile .mname {
+    font-weight: 700;
+    font-size: 0.95rem;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 2px;
+  }
+
+  .mode-tile .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    display: inline-block;
+  }
+
+  .mode-tile .dot.sel { background: var(--selection); }
+  .mode-tile .mdesc { color: var(--muted); font-size: 0.82rem; }
+
+  .callout {
+    border-left: 3px solid var(--accent);
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    border-radius: 0 var(--radius) var(--radius) 0;
+    padding: 10px 14px;
+    color: var(--muted);
+    font-size: 0.89rem;
+    margin: 10px 0;
+  }
+
+  .callout strong { color: var(--text); }
+
+  .callout code {
+    background: #232327;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 1px 5px;
+    color: #fecaca;
+  }
+
+  footer {
+    margin-top: 34px;
+    border-top: 1px solid var(--border);
+    padding-top: 16px;
+    color: var(--muted);
+    font-size: 0.86rem;
+  }
+
+  footer p { margin: 0 0 6px; }
+
+  /* ---------- Light / print ---------- */
+  @media print {
+    :root {
+      --bg: #ffffff;
+      --surface: #ffffff;
+      --surface-2: #f4f4f5;
+      --border: #d4d4d8;
+      --text: #111113;
+      --muted: #52525b;
+      --accent: #b91c1c;
+      --accent-soft: #fef2f2;
+      --selection: #6d28d9;
+      --selection-soft: #f5f3ff;
+      --kbd-bg: #f4f4f5;
+      --kbd-border: #a1a1aa;
+    }
+
+    body { font-size: 11.5pt; background: #fff; color: #111; }
+
+    .wrap { max-width: none; padding: 0; }
+
+    header.hero {
+      background: #fff;
+      border: 1px solid #d4d4d8;
+      margin-bottom: 12px;
+    }
+
+    nav.toc { display: none; }
+
+    .card, .table-wrap, .mode-tile {
+      box-shadow: none;
+      break-inside: avoid;
+    }
+
+    thead th { background: #f4f4f5; color: #3f3f46; }
+
+    td.cmd, code.cmd, code.fx, .sig code, .ex code, .fn-list code, .callout code { color: #7f1d1d; background: #f4f4f5; border-color: #d4d4d8; }
+    .sig { color: #7f1d1d; }
+
+    kbd {
+      color: #111;
+      background: #f4f4f5;
+      border-color: #8a8a93;
+      box-shadow: none;
+      border-bottom-width: 2px;
+    }
+
+    kbd.accent { color: #7f1d1d; border-color: #b91c1c; }
+    kbd.sel { color: #4c1d95; border-color: #6d28d9; }
+
+    .pill { color: #3f3f46; background: #f4f4f5; border-color: #a1a1aa; }
+    .pill.warn, .pill.accent, .pill.sel { color: #3f3f46; border-color: #8a8a93; background: transparent; }
+
+    .cat { color: #3f3f46 !important; border-color: #8a8a93 !important; background: transparent !important; }
+
+    a { color: inherit; text-decoration: none; }
+
+    section { break-inside: auto; margin-bottom: 14px; }
+    h2, h3 { break-after: avoid; }
+    tr, .card, .mode-tile { break-inside: avoid; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    nav.toc a { transition: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <div class="brand">
+      <span class="drop" aria-hidden="true"></span>
+      <h1>Hemogrid — Formula Function Cheat Sheet</h1>
+    </div>
+    <p class="subtitle">26 built-in functions available today</p>
+    <div class="meta-row">
+      <span class="badge accent">26 built-in functions</span>
+      <span class="badge">Function names case-insensitive</span>
+      <span class="badge">Formulas start with <code>=</code></span>
+      <span class="badge">Unknown function → <code>#NAME?</code></span>
+      <span class="badge">Arity error → <code>#VALUE!</code></span>
+      <span class="badge sel">Verified 2026-12-23</span>
+      <span class="badge">Source: <code>src/eval/functions.blood</code>, <code>src/eval/coerce.blood</code>, <code>src/eval/eval.blood</code>, <code>src/formula/formula.blood</code></span>
+    </div>
+  </header>
+
+  <nav class="toc" aria-label="Sections">
+    <a href="#syntax"><span class="num">01</span>Syntax &amp; operators</a>
+    <a href="#coercion"><span class="num">02</span>Coercion &amp; aggregation</a>
+    <a href="#index"><span class="num">03</span>Function index</a>
+    <a href="#reference"><span class="num">04</span>Function reference</a>
+    <a href="#errors"><span class="num">05</span>Error codes</a>
+    <a href="#unsupported"><span class="num">06</span>Not yet available</a>
+    <a href="#footer"><span class="num">07</span>Notes</a>
+  </nav>
+
+  <div class="callout" role="note">
+    <strong>Basics.</strong> Function names are <strong>case-insensitive</strong> (<code>=sum(...)</code> and <code>=SUM(...)</code> are the same function) and formulas start with <code>=</code>. An unknown function name returns <code>#NAME?</code>. An argument-count (arity) error returns <code>#VALUE!</code>. There are exactly <strong>26</strong> built-in functions today; the full registry lives in <code>src/eval/functions.blood</code>.
+  </div>
+
+  <!-- ============================================================ -->
+  <section id="syntax">
+    <h2><span class="step">1</span>Formula syntax &amp; operators quick reference</h2>
+
+    <div class="grid">
+      <div class="card accent-top">
+        <h3>Literals &amp; references</h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <tbody>
+              <tr>
+                <td class="keys"><code>=</code> formula</td>
+                <td>A formula is an expression beginning with <code>=</code>. Missing expressions, trailing tokens and unexpected characters are parse errors (<code>E_FORMULA_SYNTAX</code>).</td>
+              </tr>
+              <tr>
+                <td class="keys">Numbers <code>42</code>, <code>3.14</code>, <code>.5</code></td>
+                <td>Integer or decimal literals with at most one <code>.</code>; a leading <code>.</code> is allowed. <strong>No exponent syntax</strong> in formula source (<code>1.</code>, <code>1.2.3</code>, <code>1e</code> are rejected).</td>
+              </tr>
+              <tr>
+                <td class="keys">Text <code>"hello"</code></td>
+                <td>Double-quoted. An embedded quote is written <code>""</code>, e.g. <code>="say ""hi"""</code> → <code>say "hi"</code>.</td>
+              </tr>
+              <tr>
+                <td class="keys">Booleans <code>TRUE</code> / <code>FALSE</code></td>
+                <td>Case-insensitive (<code>=TrUe</code> is <code>true</code>).</td>
+              </tr>
+              <tr>
+                <td class="keys">Error literals</td>
+                <td><code>#DIV/0!</code>, <code>#VALUE!</code>, <code>#REF!</code>, <code>#NAME?</code>, <code>#NUM!</code>, <code>#N/A</code>, <code>#CIRC!</code> (matched case-insensitively; an unknown <code>#...</code> literal is a syntax error).</td>
+              </tr>
+              <tr>
+                <td class="keys">References <code>A1</code>, <code>aa10</code></td>
+                <td>A1 references are case-insensitive. Absolute markers: <code>$A$1</code>, <code>$A1</code>, <code>A$1</code> — they affect copy/paste reference translation only, not evaluation.</td>
+              </tr>
+              <tr>
+                <td class="keys">Ranges <code>A1:B10</code></td>
+                <td>Rectangular. Endpoints are normalized so <code>D4:B2</code> equals <code>B2:D4</code>. Ranges are walked <strong>row-major</strong> (rows outer, columns inner).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note" style="margin-top:8px;">A function call is a name followed by <code>(</code>; an identifier not followed by <code>(</code> is a syntax error. Function names may contain digits (<code>LOG10()</code> lexes as a function name, then evaluates to <code>#NAME?</code> because it is not in the registry).</p>
+      </div>
+
+      <div class="card accent-top">
+        <h3>Operators &amp; precedence</h3>
+        <p>Tightest (binds first) to loosest. Parentheses <code>( ... )</code> are supported; binary operators at the same level are left-associative. Unary <code>+</code>/<code>-</code> bind tighter than <code>*</code>/<code>/</code> (so <code>=-2*3</code> is <code>(-2)*3</code>, and <code>--5</code> is allowed).</p>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <thead><tr><th>Precedence</th><th>Operators</th><th>Example</th></tr></thead>
+            <tbody>
+              <tr><td class="keys">1 (tightest)</td><td><code>+</code> <code>-</code> (unary)</td><td><code>=-A1</code>, <code>=+5</code></td></tr>
+              <tr><td class="keys">2</td><td><code>*</code> <code>/</code></td><td><code>=1+2*3</code> → <code>7</code></td></tr>
+              <tr><td class="keys">3</td><td><code>+</code> <code>-</code> (binary)</td><td><code>=10-2-3</code> → <code>5</code></td></tr>
+              <tr><td class="keys">4</td><td><code>&amp;</code> (text concatenation)</td><td><code>=1+2&amp;3</code> → <code>33</code></td></tr>
+              <tr><td class="keys">5 (loosest)</td><td><code>=</code> <code>&lt;&gt;</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code></td><td><code>=1+2=3</code> → <code>TRUE</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note" style="margin-top:8px;"><strong>Not supported:</strong> <code>^</code>, <code>%</code>, array operators, and cross-sheet qualifiers. Unsupported characters fail the formula with <code>E_FORMULA_SYNTAX</code>.</p>
+      </div>
+
+      <div class="card sel-top">
+        <h3>Operator semantics</h3>
+        <ul class="plain">
+          <li><strong>Arithmetic</strong> (<code>+ - * /</code> and unary <code>+ -</code>): IEEE-754 doubles. Operands are numeric-coerced — Empty → <code>0</code>, Bool → <code>1</code>/<code>0</code>, Text → trimmed numeric parse (invalid → <code>#VALUE!</code>, non-finite → <code>#NUM!</code>). Division by zero → <code>#DIV/0!</code>. A non-finite result → <code>#NUM!</code>.</li>
+          <li><strong>Concatenation</strong> (<code>&amp;</code>): coerces each side to text — Empty → <code>""</code>, Bool → <code>"TRUE"</code>/<code>"FALSE"</code>, Number → General-like text (e.g. <code>0</code> → <code>"0"</code>, <code>2</code> → <code>"2"</code>, <code>1.5</code> → <code>"1.5"</code>). Errors propagate. Example: <code>="Total: " &amp; 42</code> → <code>Total: 42</code>.</li>
+          <li><strong>Comparisons</strong> (<code>= &lt;&gt; &lt; &lt;= &gt; &gt;=</code>): return a boolean. Errors propagate. Type order is <strong>Number &lt; Text &lt; Bool</strong>; text compares <strong>ASCII case-insensitively</strong>; Empty coerces to the other operand's zero (<code>0</code>, <code>""</code>, <code>FALSE</code>). Examples: <code>=1&lt;"1"</code> → <code>TRUE</code>, <code>="abc"="ABC"</code> → <code>TRUE</code>.</li>
+        </ul>
+      </div>
+
+      <div class="card sel-top">
+        <h3>Errors, ranges &amp; limits</h3>
+        <ul class="plain">
+          <li><strong>Errors are values</strong> and propagate left-to-right through operators and function arguments. <code>IF</code> evaluates only the selected branch; <code>IFERROR</code> evaluates its fallback only when the first argument is an error. All other functions evaluate all arguments before the call.</li>
+          <li><strong>Range arguments:</strong> a bare range in scalar position (e.g. <code>=A1:A3+1</code>, <code>=NOT(A1:A2)</code>) or passed to a scalar function yields <code>#VALUE!</code>. <code>SUMIF</code>/<code>COUNTIF</code> require a range for their range parameter; <code>VLOOKUP</code> requires a range for its table. A scalar where one of those ranges is expected yields <code>#VALUE!</code>.</li>
+          <li><strong>Errors in ranges:</strong> in this build, an error cell in a range propagates through every function that accepts ranges (SUM, AVERAGE, MIN, MAX, COUNT, COUNTA, SUMIF, COUNTIF, AND, OR, VLOOKUP, CONCAT) — stricter than some spreadsheet defaults.</li>
+          <li><strong>Limits:</strong> maximum formula nesting depth <code>MAX_AST_DEPTH = 64</code> (deeper formulas are rejected at parse with <code>E_FORMULA_DEPTH</code>). Maximum evaluation depth <code>MAX_EVAL_DEPTH = 256</code>; exceeding it returns <code>#VALUE!</code>.</li>
+          <li><strong>Volatile / dynamic functions</strong> (<code>RAND</code>, <code>NOW</code>, <code>INDIRECT</code>, <code>OFFSET</code>) are unsupported and return <code>#NAME?</code>.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="coercion">
+    <h2><span class="step">2</span>Coercion &amp; aggregation rules</h2>
+
+    <div class="card accent-top" style="margin-bottom:14px;">
+      <h3>Value coercion table</h3>
+      <div class="table-wrap" style="border:none;background:transparent;">
+        <table>
+          <thead>
+            <tr><th>Source value</th><th>→ Numeric</th><th>→ Text</th><th>→ Boolean</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="keys"><strong>Number</strong></td>
+              <td>itself; a non-finite number → <code>#NUM!</code></td>
+              <td><code>0</code> → <code>"0"</code>; integral values up to 2<sup>53</sup> (9007199254740992) → digits without <code>.0</code>; otherwise shortest decimal/exponent form. Non-finite → <code>#NUM!</code></td>
+              <td><code>!= 0</code> (true unless zero)</td>
+            </tr>
+            <tr>
+              <td class="keys"><strong>Text</strong></td>
+              <td>trimmed <code>f64</code> parse; invalid → <code>#VALUE!</code>; non-finite → <code>#NUM!</code></td>
+              <td>itself</td>
+              <td>trimmed, ASCII case-insensitive <code>"TRUE"</code>/<code>"FALSE"</code>; anything else → <code>#VALUE!</code></td>
+            </tr>
+            <tr>
+              <td class="keys"><strong>Bool</strong></td>
+              <td><code>1</code> / <code>0</code></td>
+              <td><code>"TRUE"</code> / <code>"FALSE"</code></td>
+              <td>itself</td>
+            </tr>
+            <tr>
+              <td class="keys"><strong>Empty</strong></td>
+              <td><code>0</code></td>
+              <td><code>""</code></td>
+              <td><code>false</code></td>
+            </tr>
+            <tr>
+              <td class="keys"><strong>Error</strong></td>
+              <td>same error</td>
+              <td>same error</td>
+              <td>same error</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note" style="margin-top:8px;">Text-to-number parsing trims surrounding whitespace and rejects empty/blank text with <code>#VALUE!</code>. Boolean text parsing trims and folds ASCII case only.</p>
+    </div>
+
+    <div class="grid">
+      <div class="card accent-top">
+        <h3>Aggregation over ranges &amp; scalars</h3>
+        <div class="table-wrap" style="border:none;background:transparent;">
+          <table>
+            <thead>
+              <tr><th>Function</th><th>Range arguments</th><th>Scalar arguments</th><th>No values / edges</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="keys"><code>SUM</code>, <code>AVERAGE</code>, <code>MIN</code>, <code>MAX</code></td>
+                <td>Only <strong>Number</strong> cells are collected; Empty, Text and Bool cells are ignored; any error cell propagates.</td>
+                <td>Numeric-coerced (Text and Bool convert); a scalar Empty is ignored; errors propagate.</td>
+                <td><code>AVERAGE</code> with no numbers → <code>#DIV/0!</code>; <code>MIN</code>/<code>MAX</code> with no numbers → <code>0</code>; <code>SUM</code> overflow → <code>#NUM!</code>.</td>
+              </tr>
+              <tr>
+                <td class="keys"><code>COUNT</code></td>
+                <td>Counts <strong>Number</strong> cells only (Text, Bool and Empty cells are ignored); error cells propagate.</td>
+                <td>Counts Number, Bool, and Text that parses as a number; non-numeric Text and Empty are ignored; errors propagate.</td>
+                <td>No matches → <code>0</code>.</td>
+              </tr>
+              <tr>
+                <td class="keys"><code>COUNTA</code></td>
+                <td>Counts every <strong>non-Empty</strong> cell (including empty-string Text); error cells propagate.</td>
+                <td>Counts any non-Empty value including <code>""</code> Text; Empty is ignored; errors propagate.</td>
+                <td>No matches → <code>0</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note" style="margin-top:8px;">In every case, an error cell encountered in a range or a scalar error argument propagates as the function's result.</p>
+      </div>
+
+      <div class="card accent-top">
+        <h3>Criteria syntax for <code>SUMIF</code> / <code>COUNTIF</code></h3>
+        <ul class="plain">
+          <li><strong>Operator prefix</strong> (optional): <code>=</code>, <code>&lt;&gt;</code>, <code>&gt;=</code>, <code>&lt;=</code>, <code>&gt;</code>, <code>&lt;</code>. No prefix means <code>=</code>.</li>
+          <li><strong>Target:</strong> the remaining text is parsed as a <strong>number</strong> if it parses numerically, else as a <strong>boolean</strong> if it is trimmed case-insensitive <code>TRUE</code>/<code>FALSE</code>, else as <strong>text</strong>. A number, boolean or blank criterion value matches by equality with its own type.</li>
+          <li><strong>Same-type matching:</strong> numbers compare numerically (ordered operators work); booleans order <code>FALSE &lt; TRUE</code>; text compares ASCII case-insensitively; blanks match only blank cells with <code>=</code>/<code>&lt;&gt;</code> (ordered comparisons never match blank). <code>&lt;&gt;</code> matches cells of a different type as not equal.</li>
+          <li><strong>Wildcards</strong> (text <code>=</code>/<code>&lt;&gt;</code>): <code>*</code> matches any run of characters (including empty), <code>?</code> matches exactly one character. Ordered text comparisons (<code>&lt;</code>, <code>&gt;</code>, <code>&lt;=</code>, <code>&gt;=</code>) compare case-insensitively without wildcards.</li>
+          <li><strong>Errors:</strong> an error in the range, the criterion or (for <code>SUMIF</code>) a matched <code>sum_range</code> cell propagates.</li>
+        </ul>
+        <p class="note" style="margin-top:8px;">Example: <code>=COUNTIF(B2:B100, "&gt;=2")</code> matches numeric cells ≥ 2 only; text cells do not match a numeric target. <code>=COUNTIF(A2:A100, "N*")</code> matches text cells beginning with N/n.</p>
+      </div>
+
+      <div class="card sel-top">
+        <h3>Unicode, trimming &amp; case</h3>
+        <ul class="plain">
+          <li><strong>Character counts:</strong> <code>LEN</code>, <code>LEFT</code>, <code>RIGHT</code> and <code>MID</code> operate on UTF-8 scalar values (characters). <code>=LEN("héllo")</code> → <code>5</code>.</li>
+          <li><strong>Case folding:</strong> <code>UPPER</code> and <code>LOWER</code> fold ASCII <code>a–z</code>/<code>A–Z</code> only; other characters are unchanged. <code>=UPPER("héllo")</code> → <code>HéLLO</code>.</li>
+          <li><strong>Text comparison and matching</strong> (operators, criteria, wildcards, <code>VLOOKUP</code>) is ASCII case-insensitive only.</li>
+          <li><strong><code>TRIM</code></strong> handles ASCII space (<code>0x20</code>) only: removes leading and trailing spaces and collapses runs of spaces to one. Tabs and other whitespace are preserved.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="index">
+    <h2><span class="step">3</span>Function index — 26 built-in functions</h2>
+    <p class="note" style="margin:0 0 12px;">All 26 functions are in one table-driven registry (<code>function_specs</code>). Names are case-insensitive; argument counts are enforced before dispatch (arity errors return <code>#VALUE!</code>).</p>
+    <div class="grid">
+      <div class="card accent-top">
+        <h3>Aggregation <span class="pill accent">8 functions</span></h3>
+        <ul class="fn-list">
+          <li><code>SUM(number1, ...)</code> — 1+ args</li>
+          <li><code>AVERAGE(number1, ...)</code> — 1+ args</li>
+          <li><code>MIN(number1, ...)</code> — 1+ args</li>
+          <li><code>MAX(number1, ...)</code> — 1+ args</li>
+          <li><code>COUNT(value1, ...)</code> — 1+ args</li>
+          <li><code>COUNTA(value1, ...)</code> — 1+ args</li>
+          <li><code>SUMIF(range, criterion, [sum_range])</code> — 2–3 args</li>
+          <li><code>COUNTIF(range, criterion)</code> — 2 args</li>
+        </ul>
+      </div>
+
+      <div class="card sel-top">
+        <h3>Logic <span class="pill sel">5 functions</span></h3>
+        <ul class="fn-list">
+          <li><code>IF(condition, value_if_true, [value_if_false])</code> — 2–3 args</li>
+          <li><code>IFERROR(value, value_if_error)</code> — 2 args</li>
+          <li><code>AND(logical1, ...)</code> — 1+ args</li>
+          <li><code>OR(logical1, ...)</code> — 1+ args</li>
+          <li><code>NOT(logical)</code> — 1 arg</li>
+        </ul>
+      </div>
+
+      <div class="card accent-top">
+        <h3>Arithmetic <span class="pill warn">4 functions</span></h3>
+        <ul class="fn-list">
+          <li><code>ABS(number)</code> — 1 arg</li>
+          <li><code>ROUND(number, num_digits)</code> — 2 args</li>
+          <li><code>INT(number)</code> — 1 arg</li>
+          <li><code>MOD(number, divisor)</code> — 2 args</li>
+        </ul>
+      </div>
+
+      <div class="card sel-top">
+        <h3>Text <span class="pill">8 functions</span></h3>
+        <ul class="fn-list">
+          <li><code>LEN(text)</code> — 1 arg</li>
+          <li><code>LEFT(text, [num_chars])</code> — 1–2 args (default 1)</li>
+          <li><code>RIGHT(text, [num_chars])</code> — 1–2 args (default 1)</li>
+          <li><code>MID(text, start, num_chars)</code> — 3 args</li>
+          <li><code>TRIM(text)</code> — 1 arg</li>
+          <li><code>CONCAT(value1, ...)</code> — 1+ args</li>
+          <li><code>UPPER(text)</code> — 1 arg</li>
+          <li><code>LOWER(text)</code> — 1 arg</li>
+        </ul>
+      </div>
+
+      <div class="card accent-top">
+        <h3>Lookup <span class="pill accent">1 function</span></h3>
+        <ul class="fn-list">
+          <li><code>VLOOKUP(lookup_value, table_range, col_index, range_lookup)</code> — 3–4 args, exact match only</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="reference">
+    <h2><span class="step">4</span>Detailed function reference</h2>
+
+    <h3 style="margin-top:4px;">Aggregation</h3>
+    <div class="grid">
+      <div class="card accent-top">
+        <h3><span class="fn">SUM</span> <span class="cat agg">Aggregation</span> <span class="pill">1+ args</span></h3>
+        <p class="sig"><code>SUM(number1, ...)</code></p>
+        <p>Adds numeric arguments. In ranges, only <strong>Number</strong> cells count — Empty, Text and Bool cells are ignored. Scalar arguments are numeric-coerced, and a scalar Empty is ignored. Any error propagates. A non-finite sum returns <code>#NUM!</code>.</p>
+        <ul class="ex">
+          <li><code>=SUM(A1:A10)</code></li>
+          <li><code>=SUM(1, "2.5", TRUE)</code> → <strong>4.5</strong></li>
+        </ul>
+      </div>
+
+      <div class="card accent-top">
+        <h3><span class="fn">AVERAGE</span> <span class="cat agg">Aggregation</span> <span class="pill">1+ args</span></h3>
+        <p class="sig"><code>AVERAGE(number1, ...)</code></p>
+        <p>Collects numbers using the same rules as <code>SUM</code> (range: Number cells only; scalars numeric-coerced; scalar Empty ignored), then divides the sum by the count of collected numbers. With no numbers (all blanks/ignored cells or only ignored scalar Empty) the result is <code>#DIV/0!</code>. Errors propagate.</p>
+        <ul class="ex">
+          <li><code>=AVERAGE(B2:B10)</code></li>
+          <li><code>=AVERAGE(TRUE, "3")</code> → <strong>2</strong></li>
+        </ul>
+      </div>
+
+      <div class="card accent-top">
+        <h3><span class="fn">MIN</span> <span class="cat agg">Aggregation</span> <span class="pill">1+ args</span></h3>
+        <p class="sig"><code>MIN(number1, ...)</code></p>
+        <p>Returns the smallest collected number, using the same collection rules as <code>SUM</code>. With no numbers the result is <code>0</code>. Errors propagate.</p>
+        <ul class="ex">
+          <li><code>=MIN(A1:A10)</code></li>
+          <li><code>=MIN(TRUE, "2")</code> → <strong>1</strong></li>
+        </ul>
+      </div>
+
+      <div class="card accent-top">
+        <h3><span class="fn">MAX</span> <span class="cat agg">Aggregation</span> <span class="pill">1+ args</span></h3>
+        <p class="sig"><code>MAX(number1, ...)</code></p>
+        <p>Returns the largest collected number, using the same collection rules as <code>SUM</code>. With no numbers the result is <code>0</code>. Errors propagate.</p>
+        <ul class="ex">
+          <li><code>=MAX(A1:A10)</code></li>
+          <li><code>=MAX(TRUE, "2")</code> → <strong>2</strong></li>
+        </ul>
+      </div>
+
+      <div class="card accent-top">
+        <h3><span class="fn">COUNT</span> <span class="cat agg">Aggregation</span> <span class="pill">1+ args</span></h3>
+        <p class="sig"><code>COUNT(value1, ...)</code></p>
+        <p>Counts numeric values. A range counts only <strong>Number</strong> cells (Text, Bool and Empty ignored). A scalar counts Number, Bool, and Text that parses as a number; non-numeric Text and Empty are ignored. Errors propagate.</p>
+        <ul class="ex">
+          <li><code>=COUNT(A1:A10)</code></li>
+          <li><code>=COUNT("3", TRUE, "x")</code> → <strong>2</strong></li>
+        </ul>
+      </div>
+
+      <div class="card accent-top">
+        <h3><span class="fn">COUNTA</span> <span class="cat agg">Aggregation</span> <span class="pill">1+ args</span></h3>
+        <p class="sig"><code>COUNTA(value1, ...)</code></p>
+        <p>Counts non-empty values. A range counts every non-<strong>Empty</strong> cell (any non-empty value, including empty-string Text). A scalar counts any non-Empty value including <code>""</code> Text; Empty is ignored. Errors propagate.</p>
+        <ul class="ex">
+          <li><code>=COUNTA(A1:A10)</code></li>
+          <li><code>=COUNTA("", 0)</code> → <strong>2</strong></li>
+        </ul>
+      </div>
+
+      <div class="card accent-top">
+        <h3><span class="fn">SUMIF</span> <span class="cat agg">Aggregation</span> <span class="pill">2–3 args</span></h3>
+        <p class="sig"><code>SUMIF(range, criterion, [sum_range])</code></p>
+        <p>Walks <code>range</code> row-major and tests each cell against <code>criterion</code> (see criteria syntax). <code>range</code> must be a range (scalar → <code>#VALUE!</code>). With omitted <code>sum_range</code>, matching <strong>Number</strong> cells in <code>range</code> are summed (non-numbers ignored). With <code>sum_range</code>, each matching cell adds the value at the same offset from <code>sum_range</code>'s top-left; offsets outside the <code>sum_range</code> rectangle are ignored, and non-Number sum cells are ignored. Errors in <code>range</code>, the criterion, or a matched <code>sum_range</code> cell propagate; <code>sum_range</code> must be a range if supplied. Overflow → <code>#NUM!</code>.</p>
+        <ul class="ex">
+          <li><code>=SUMIF(C2:C100, "North", D2:D100)</code></li>
+          <li><code>=SUMIF(B2:B100, "&gt;=2")</code></li>
+        </ul>
+      </div>
+
+      <div class="card accent-top">
+        <h3><span class="fn">COUNTIF</span> <span class="cat agg">Aggregation</span> <span class="pill">2 args</span></h3>
+        <p class="sig"><code>COUNTIF(range, criterion)</code></p>
+        <p>Counts cells in <code>range</code> that match <code>criterion</code> (see criteria syntax). Both <code>range</code> and <code>criterion</code> must be arguments; <code>range</code> must be a range and the criterion must be a scalar (a range in either position yields <code>#VALUE!</code>). Errors in the range or criterion propagate.</p>
+        <ul class="ex">
+          <li><code>=COUNTIF(B2:B100, "&gt;=2")</code></li>
+          <li><code>=COUNTIF(A2:A100, "N*")</code></li>
+        </ul>
+      </div>
+    </div>
+
+    <h3 style="margin-top:18px;">Logic</h3>
+    <div class="grid">
+      <div class="card sel-top">
+        <h3><span class="fn">IF</span> <span class="cat logic">Logic</span> <span class="pill">2–3 args</span></h3>
+        <p class="sig"><code>IF(condition, value_if_true, [value_if_false])</code></p>
+        <p>Boolean-coerces <code>condition</code> (Bool itself, Number <code>!= 0</code>, Empty → false, Text trimmed case-insensitive <code>TRUE</code>/<code>FALSE</code> else <code>#VALUE!</code>; an error in the condition propagates). <strong>Only the selected branch is evaluated</strong> (lazy), so errors in the untaken branch do not appear. Branch arguments must be scalar (a bare range yields <code>#VALUE!</code>). If <code>value_if_false</code> is omitted and the condition is false, the result is <code>FALSE</code>.</p>
+        <ul class="ex">
+          <li><code>=IF(B2&gt;=100, "ok", "low")</code></li>
+          <li><code>=IF(A1&gt;0, 1)</code> → <strong>FALSE</strong> when A1 ≤ 0</li>
+        </ul>
+      </div>
+
+      <div class="card sel-top">
+        <h3><span class="fn">IFERROR</span> <span class="cat logic">Logic</span> <span class="pill">2 args</span></h3>
+        <p class="sig"><code>IFERROR(value, value_if_error)</code></p>
+        <p>Returns <code>value</code> unless it is any error (<code>#DIV/0!</code>, <code>#VALUE!</code>, <code>#REF!</code>, <code>#NAME?</code>, <code>#NUM!</code>, <code>#N/A</code>, <code>#CIRC!</code>); on error it evaluates and returns <code>value_if_error</code>. The fallback is evaluated only on error (lazy). If the fallback itself errors, that error becomes the result. Arguments are scalar; a bare range evaluates to <code>#VALUE!</code> (caught by <code>IFERROR</code> when in the value position).</p>
+        <ul class="ex">
+          <li><code>=IFERROR(A1/B1, 0)</code></li>
+          <li><code>=IFERROR(RAND(), "unsupported")</code> → <strong>unsupported</strong></li>
+        </ul>
+      </div>
+
+      <div class="card sel-top">
+        <h3><span class="fn">AND</span> <span class="cat logic">Logic</span> <span class="pill">1+ args</span></h3>
+        <p class="sig"><code>AND(logical1, ...)</code></p>
+        <p>Returns <code>TRUE</code> only if every logical value is true; otherwise <code>FALSE</code>. Scalars are boolean-coerced; a scalar Empty is ignored; a scalar error propagates. Ranges use only <strong>Bool</strong> cells and <strong>Number</strong> cells (Number <code>!= 0</code>); Empty, Text and other cells in ranges are ignored; an error cell in a range propagates. If no logical value was seen at all, the result is <code>#VALUE!</code>. Arguments are evaluated eagerly.</p>
+        <ul class="ex">
+          <li><code>=AND(A1&gt;0, B1&lt;10)</code></li>
+          <li><code>=AND(A1:A5)</code> — blank/text cells ignored; none left → <strong>#VALUE!</strong></li>
+        </ul>
+      </div>
+
+      <div class="card sel-top">
+        <h3><span class="fn">OR</span> <span class="cat logic">Logic</span> <span class="pill">1+ args</span></h3>
+        <p class="sig"><code>OR(logical1, ...)</code></p>
+        <p>Returns <code>TRUE</code> if any logical value is true; otherwise <code>FALSE</code>. Same collection and coercion rules as <code>AND</code>: scalar values boolean-coerced (scalar Empty ignored), ranges use only Bool and Number cells (Number <code>!= 0</code>) with other cells ignored, errors propagate, and no logical values at all → <code>#VALUE!</code>. Arguments are evaluated eagerly.</p>
+        <ul class="ex">
+          <li><code>=OR(A1&gt;0, B1&gt;0)</code></li>
+          <li><code>=OR(FALSE, 0)</code> → <strong>FALSE</strong></li>
+        </ul>
+      </div>
+
+      <div class="card sel-top">
+        <h3><span class="fn">NOT</span> <span class="cat logic">Logic</span> <span class="pill">1 arg</span></h3>
+        <p class="sig"><code>NOT(logical)</code></p>
+        <p>Boolean-coerces its single scalar argument and returns the opposite Bool. A range argument yields <code>#VALUE!</code>; errors propagate; invalid text yields <code>#VALUE!</code>.</p>
+        <ul class="ex">
+          <li><code>=NOT(A1=0)</code></li>
+          <li><code>=NOT("FALSE")</code> → <strong>TRUE</strong></li>
+        </ul>
+      </div>
+    </div>
+
+    <h3 style="margin-top:18px;">Arithmetic</h3>
+    <div class="grid">
+      <div class="card accent-top">
+        <h3><span class="fn">ABS</span> <span class="cat arith">Arithmetic</span> <span class="pill">1 arg</span></h3>
+        <p class="sig"><code>ABS(number)</code></p>
+        <p>Numeric-coerces its scalar argument and returns the absolute value. A range argument yields <code>#VALUE!</code>; errors propagate.</p>
+        <ul class="ex">
+          <li><code>=ABS(A1-B1)</code></li>
+          <li><code>=ABS(-5)</code> → <strong>5</strong></li>
+        </ul>
+      </div>
+
+      <div class="card accent-top">
+        <h3><span class="fn">ROUND</span> <span class="cat arith">Arithmetic</span> <span class="pill">2 args</span></h3>
+        <p class="sig"><code>ROUND(number, num_digits)</code></p>
+        <p>Both arguments are scalar numeric-coerced. Rounds <code>number</code> to <code>num_digits</code> decimal places, <strong>half away from zero</strong> (<code>2.5</code> → <code>3</code>, <code>-2.5</code> → <code>-3</code>). <code>num_digits</code> is truncated toward zero and clamped to <strong>−15..15</strong>; negative digits are allowed and round left of the decimal point (<code>1234.56</code> with <code>-2</code> → <code>1200</code>). Errors propagate; a non-finite rounded output returns <code>#NUM!</code>.</p>
+        <ul class="ex">
+          <li><code>=ROUND(D2*0.2, 2)</code></li>
+          <li><code>=ROUND(1234.56, -2)</code> → <strong>1200</strong></li>
+        </ul>
+      </div>
+
+      <div class="card accent-top">
+        <h3><span class="fn">INT</span> <span class="cat arith">Arithmetic</span> <span class="pill">1 arg</span></h3>
+        <p class="sig"><code>INT(number)</code></p>
+        <p>Numeric-coerces its scalar argument and floors toward −infinity. A range argument yields <code>#VALUE!</code>; errors propagate.</p>
+        <ul class="ex">
+          <li><code>=INT(-3.1)</code> → <strong>-4</strong></li>
+          <li><code>=INT(3.9)</code> → <strong>3</strong></li>
+        </ul>
+      </div>
+
+      <div class="card accent-top">
+        <h3><span class="fn">MOD</span> <span class="cat arith">Arithmetic</span> <span class="pill">2 args</span></h3>
+        <p class="sig"><code>MOD(number, divisor)</code></p>
+        <p>Both arguments are scalar numeric-coerced. Computes <code>n - divisor * floor(n / divisor)</code>, so the result takes the <strong>sign of the divisor</strong>. A zero divisor returns <code>#DIV/0!</code>; a non-finite result returns <code>#NUM!</code>; errors propagate.</p>
+        <ul class="ex">
+          <li><code>=MOD(5, 3)</code> → <strong>2</strong></li>
+          <li><code>=MOD(-3, 2)</code> → <strong>1</strong>; <code>=MOD(3, -2)</code> → <strong>-1</strong></li>
+        </ul>
+      </div>
+    </div>
+
+    <h3 style="margin-top:18px;">Text</h3>
+    <div class="grid">
+      <div class="card sel-top">
+        <h3><span class="fn">LEN</span> <span class="cat text">Text</span> <span class="pill">1 arg</span></h3>
+        <p class="sig"><code>LEN(text)</code></p>
+        <p>Text-coerces its scalar argument and returns the number of UTF-8 scalar values (characters). A range argument yields <code>#VALUE!</code>; errors propagate.</p>
+        <ul class="ex">
+          <li><code>=LEN("hello")</code> → <strong>5</strong></li>
+          <li><code>=LEN("héllo")</code> → <strong>5</strong>; <code>=LEN(12345)</code> → <strong>5</strong></li>
+        </ul>
+      </div>
+
+      <div class="card sel-top">
+        <h3><span class="fn">LEFT</span> <span class="cat text">Text</span> <span class="pill">1–2 args</span></h3>
+        <p class="sig"><code>LEFT(text, [num_chars])</code></p>
+        <p>Text-coerces <code>text</code>; <code>num_chars</code> is numeric-coerced, defaults to <strong>1</strong>, and is truncated toward zero. A negative count returns <code>#VALUE!</code>; count <code>0</code> returns <code>""</code>; a count past the end returns the whole string. Errors propagate; range arguments yield <code>#VALUE!</code>.</p>
+        <ul class="ex">
+          <li><code>=LEFT(A1, 3)</code></li>
+          <li><code>=LEFT("abcdef")</code> → <strong>a</strong></li>
+        </ul>
+      </div>
+
+      <div class="card sel-top">
+        <h3><span class="fn">RIGHT</span> <span class="cat text">Text</span> <span class="pill">1–2 args</span></h3>
+        <p class="sig"><code>RIGHT(text, [num_chars])</code></p>
+        <p>Text-coerces <code>text</code>; <code>num_chars</code> is numeric-coerced, defaults to <strong>1</strong>, and is truncated toward zero. A negative count returns <code>#VALUE!</code>; count <code>0</code> returns <code>""</code>; a count past the end returns the whole string. Errors propagate; range arguments yield <code>#VALUE!</code>.</p>
+        <ul class="ex">
+          <li><code>=RIGHT(A1, 2)</code></li>
+          <li><code>=RIGHT("abcdef")</code> → <strong>f</strong></li>
+        </ul>
+      </div>
+
+      <div class="card sel-top">
+        <h3><span class="fn">MID</span> <span class="cat text">Text</span> <span class="pill">3 args</span></h3>
+        <p class="sig"><code>MID(text, start, num_chars)</code></p>
+        <p>Text-coerces <code>text</code>; <code>start</code> and <code>num_chars</code> are numeric-coerced and truncated toward zero. <code>start</code> is <strong>1-based</strong>: <code>start &lt; 1</code> → <code>#VALUE!</code>; negative <code>num_chars</code> → <code>#VALUE!</code>. A start past the end or count <code>0</code> returns <code>""</code>; a count past the end is clipped to the remaining characters. Errors propagate; range arguments yield <code>#VALUE!</code>.</p>
+        <ul class="ex">
+          <li><code>=MID(A1, 2, 3)</code></li>
+          <li><code>=MID("abcdef", 2, 3)</code> → <strong>bcd</strong></li>
+        </ul>
+      </div>
+
+      <div class="card sel-top">
+        <h3><span class="fn">TRIM</span> <span class="cat text">Text</span> <span class="pill">1 arg</span></h3>
+        <p class="sig"><code>TRIM(text)</code></p>
+        <p>Text-coerces its scalar argument. Removes leading/trailing ASCII spaces (<code>0x20</code>) and collapses runs of ASCII spaces to a single space; tabs and other whitespace are preserved. Range arguments yield <code>#VALUE!</code>; errors propagate.</p>
+        <ul class="ex">
+          <li><code>=TRIM(A1)</code></li>
+          <li><code>=TRIM("  hello   world  ")</code> → <strong>hello world</strong></li>
+        </ul>
+      </div>
+
+      <div class="card sel-top">
+        <h3><span class="fn">CONCAT</span> <span class="cat text">Text</span> <span class="pill">1+ args</span></h3>
+        <p class="sig"><code>CONCAT(value1, ...)</code></p>
+        <p>Text-coerces every value and joins them in argument order. Ranges are walked row-major and every cell is text-coerced (Empty → <code>""</code>). Errors propagate.</p>
+        <ul class="ex">
+          <li><code>=CONCAT(A1, " ", B1)</code></li>
+          <li><code>=CONCAT("a", "b", 1, TRUE)</code> → <strong>ab1TRUE</strong></li>
+        </ul>
+      </div>
+
+      <div class="card sel-top">
+        <h3><span class="fn">UPPER</span> <span class="cat text">Text</span> <span class="pill">1 arg</span></h3>
+        <p class="sig"><code>UPPER(text)</code></p>
+        <p>Text-coerces its scalar argument and folds ASCII <code>a–z</code> to <code>A–Z</code> only; all other characters are unchanged. Range arguments yield <code>#VALUE!</code>; errors propagate.</p>
+        <ul class="ex">
+          <li><code>=UPPER(A1)</code></li>
+          <li><code>=UPPER("héllo")</code> → <strong>HéLLO</strong></li>
+        </ul>
+      </div>
+
+      <div class="card sel-top">
+        <h3><span class="fn">LOWER</span> <span class="cat text">Text</span> <span class="pill">1 arg</span></h3>
+        <p class="sig"><code>LOWER(text)</code></p>
+        <p>Text-coerces its scalar argument and folds ASCII <code>A–Z</code> to <code>a–z</code> only; all other characters are unchanged. Range arguments yield <code>#VALUE!</code>; errors propagate.</p>
+        <ul class="ex">
+          <li><code>=LOWER(A1)</code></li>
+          <li><code>=LOWER(TRUE)</code> → <strong>true</strong></li>
+        </ul>
+      </div>
+    </div>
+
+    <h3 style="margin-top:18px;">Lookup</h3>
+    <div class="grid">
+      <div class="card accent-top">
+        <h3><span class="fn">VLOOKUP</span> <span class="cat lookup">Lookup</span> <span class="pill">3–4 args</span></h3>
+        <p class="sig"><code>VLOOKUP(lookup_value, table_range, col_index, range_lookup)</code></p>
+        <p><strong>Exact match only.</strong> <code>range_lookup</code> <strong>must be supplied</strong> and boolean-coerce to <code>FALSE</code> (accepts <code>FALSE</code> or <code>0</code>; <strong>omitted or <code>TRUE</code> → <code>#VALUE!</code></strong>). <code>col_index</code> is numeric-coerced and truncated toward zero: <code>&lt; 1</code> → <code>#VALUE!</code>; greater than the table width → <code>#REF!</code>. Scans the table's first column top-to-bottom and returns the value in the first matching row at <code>col_index</code> (the result may be Empty or an Error value). No match → <code>#N/A</code>.</p>
+        <ul class="ex">
+          <li><code>=VLOOKUP(A2, A2:C100, 2, FALSE)</code></li>
+          <li><code>=VLOOKUP("b*", A2:C100, 2, FALSE)</code> — wildcard exact text match</li>
+        </ul>
+        <p class="note" style="margin-top:8px;"><strong>Matching:</strong> numbers compare by exact equality; text matches ASCII case-insensitively with <code>*</code>/<code>?</code> wildcards in <code>lookup_value</code>; booleans match exactly; a blank lookup value matches a blank cell. <code>table_range</code> must be a range and <code>lookup_value</code> must be scalar (a range yields <code>#VALUE!</code>). Errors in <code>lookup_value</code>, the first-column scan, <code>col_index</code> or <code>range_lookup</code> propagate.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="errors">
+    <h2><span class="step">5</span>Error code reference</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th class="keys">Code</th><th>Meaning</th><th>Common triggers</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="keys"><code>#DIV/0!</code></td>
+            <td>Division by zero.</td>
+            <td><code>=1/0</code>; <code>=MOD(5, 0)</code>; <code>=AVERAGE(...)</code> with no numeric values (empty range or only ignored cells).</td>
+          </tr>
+          <tr>
+            <td class="keys"><code>#VALUE!</code></td>
+            <td>Invalid value, argument type or argument count (arity).</td>
+            <td>Wrong number of arguments (<code>=SUM()</code>, <code>=ABS(1, 2)</code>, <code>=ROUND(1)</code>); bare range in scalar position (<code>=A1:A3+1</code>, <code>=NOT(A1:A2)</code>); text that cannot coerce (<code>="abc"+1</code>, <code>=ABS("x")</code>); negative count for <code>LEFT</code>/<code>RIGHT</code>/<code>MID</code>, <code>start &lt; 1</code> in <code>MID</code>; scalar where a range is required (<code>=COUNTIF(1, "1")</code>) or range where a scalar is required; <code>VLOOKUP</code> with omitted or TRUE <code>range_lookup</code>, or <code>col_index &lt; 1</code>; <code>AND</code>/<code>OR</code> with no logical values; evaluation depth over <code>MAX_EVAL_DEPTH = 256</code>.</td>
+          </tr>
+          <tr>
+            <td class="keys"><code>#REF!</code></td>
+            <td>Invalid reference.</td>
+            <td><code>VLOOKUP</code> <code>col_index</code> greater than the table width; a relative reference shifted out of bounds by copy/paste translation becomes <code>#REF!</code>.</td>
+          </tr>
+          <tr>
+            <td class="keys"><code>#NAME?</code></td>
+            <td>Unknown function name.</td>
+            <td><code>=RAND()</code>, <code>=NOW()</code>, <code>=INDIRECT("A1")</code>, <code>=OFFSET(...)</code>, <code>=HLOOKUP(...)</code>, <code>=INDEX(...)</code>, <code>=MATCH(...)</code>, or a misspelled name such as <code>=SUMM(A1:A3)</code>.</td>
+          </tr>
+          <tr>
+            <td class="keys"><code>#NUM!</code></td>
+            <td>Numeric overflow or non-finite result.</td>
+            <td>Arithmetic that overflows to a non-finite double; <code>SUM</code> or <code>SUMIF</code> overflow; numeric text coercion that yields a non-finite value; <code>ROUND</code>/<code>MOD</code> non-finite output.</td>
+          </tr>
+          <tr>
+            <td class="keys"><code>#N/A</code></td>
+            <td>Value not available (no match).</td>
+            <td><code>VLOOKUP</code> finds no matching row in the table's first column, e.g. <code>=VLOOKUP("Z", A2:C100, 2, FALSE)</code>.</td>
+          </tr>
+          <tr>
+            <td class="keys"><code>#CIRC!</code></td>
+            <td>Circular dependency (Hemogrid extension).</td>
+            <td>Produced by the calculation engine for cells in a dependency cycle; it propagates to dependents like any other error value.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note" style="margin-top:8px;">All seven codes are also valid error literals in formulas (matched case-insensitively), and errors are values: they propagate through operators and most functions, except where <code>IF</code> skips an untaken branch or <code>IFERROR</code> replaces an error with its fallback.</p>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="unsupported">
+    <h2><span class="step">6</span>Not yet available</h2>
+    <div class="grid">
+      <div class="card accent-top">
+        <h3>Unsupported functions</h3>
+        <ul class="plain">
+          <li><strong>Volatile / dynamic functions:</strong> <code>RAND</code>, <code>NOW</code>, <code>TODAY</code>, <code>INDIRECT</code>, <code>OFFSET</code> are unsupported. They have no volatility/dependency policy yet.</li>
+          <li><strong>Other lookup functions:</strong> <code>HLOOKUP</code>, <code>INDEX</code>, <code>MATCH</code>; <code>VLOOKUP</code> supports exact match only.</li>
+          <li><strong>Unknown names:</strong> any function name not in the 26-name registry returns <code>#NAME?</code>.</li>
+        </ul>
+      </div>
+      <div class="card sel-top">
+        <h3>Unsupported syntax</h3>
+        <ul class="plain">
+          <li><strong>Array formulas</strong> and array operators; no implicit range-to-array evaluation.</li>
+          <li><strong>Cross-sheet references</strong> (single active sheet only; no sheet qualifiers or cross-sheet ranges).</li>
+          <li><strong>Operators:</strong> no <code>^</code> (power) or <code>%</code> (percent) operators; no exponent literals in formula source.</li>
+          <li><strong>Dynamic dependency functions</strong> and functions built on them remain outside the supported subset until explicitly specified.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section id="footer">
+    <h2><span class="step">7</span>Notes</h2>
+    <footer>
+      <p><strong>Generated from current <code>src/eval</code> and <code>src/formula</code> sources; see <code>docs/PRODUCT_GUIDE.md</code> for the product contract.</strong></p>
+      <p>Verified 2026-12-23 against <code>src/eval/functions.blood</code> (registry, arities, <code>fn_*</code>, criteria, <code>VLOOKUP</code>), <code>src/eval/coerce.blood</code> (coercion, text helpers, wildcard match, number→text), <code>src/eval/eval.blood</code> (operators, comparisons, lazy <code>IF</code>/<code>IFERROR</code>, <code>MAX_EVAL_DEPTH</code>, errors), <code>src/formula/formula.blood</code> (literals, operators/precedence, references, error literals, <code>MAX_AST_DEPTH</code>), and the conformance/unit tests in <code>tests/conformance/functions_test.blood</code> and <code>tests/eval_test.blood</code>.</p>
+      <p>26 built-in functions: Aggregation (8) · Logic (5) · Arithmetic (4) · Text (8) · Lookup (1).</p>
+    </footer>
+  </section>
+
+</div>
+</body>
+</html>
