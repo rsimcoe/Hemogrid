@@ -1,0 +1,522 @@
+namespace hemo_ui.native
+
+// Keyboard-driven top menu bar (Task P7C).
+//
+// Owns menu definitions, open/index state, keyboard navigation and draw helpers.
+// Every activation routes through existing semantic commands
+// (`execute_command_line`) or opens the shared Command/Search/Help modes; no
+// spreadsheet logic lives here. Keyboard-only: all input arrives as keys.
+
+pub const MENU_BAR_HEIGHT_PT: f32 = 26.0
+pub const MENU_ITEM_HEIGHT_PT: f32 = 24.0
+pub const MENU_DROPDOWN_WIDTH_PT: f32 = 244.0
+pub const MENU_DROPDOWN_PAD_PT: f32 = 4.0
+
+@derive(Copy, Eq)
+pub enum MenuSection {
+    File
+    Edit
+    View
+    Settings
+    Help
+}
+
+pub struct MenuState {
+    pub open: bool
+    pub section: MenuSection
+    pub index: u64
+}
+
+pub fn MenuState.new() -> MenuState {
+    MenuState { open: false, section: .File, index: 0 }
+}
+
+pub fn MenuState.closed() -> MenuState {
+    MenuState.new()
+}
+
+pub fn MenuState.is_open(state: MenuState) -> bool {
+    state.open
+}
+
+pub fn menu_section_count() -> u64 {
+    5u64
+}
+
+pub fn menu_section_from_index(i: u64) -> MenuSection {
+    match i % 5u64 {
+        0 => .File
+        1 => .Edit
+        2 => .View
+        3 => .Settings
+        _ => .Help
+    }
+}
+
+pub fn menu_section_index(section: MenuSection) -> u64 {
+    match section {
+        .File => 0u64
+        .Edit => 1u64
+        .View => 2u64
+        .Settings => 3u64
+        .Help => 4u64
+    }
+}
+
+pub fn menu_section_key(section: MenuSection) -> str {
+    match section {
+        .File => "file"
+        .Edit => "edit"
+        .View => "view"
+        .Settings => "settings"
+        .Help => "help"
+    }
+}
+
+pub fn menu_section_name(section: MenuSection) -> str {
+    match section {
+        .File => "File"
+        .Edit => "Edit"
+        .View => "View"
+        .Settings => "Settings"
+        .Help => "Help"
+    }
+}
+
+pub fn menu_section_for_char(ch: u32) -> Option<MenuSection> {
+    if ch == 'f' || ch == 'F' {
+        return .Some(.File)
+    }
+    if ch == 'e' || ch == 'E' {
+        return .Some(.Edit)
+    }
+    if ch == 'v' || ch == 'V' {
+        return .Some(.View)
+    }
+    if ch == 's' || ch == 'S' {
+        return .Some(.Settings)
+    }
+    if ch == 'h' || ch == 'H' {
+        return .Some(.Help)
+    }
+    .None
+}
+
+pub fn menu_tab_width(section: MenuSection) -> f32 {
+    match section {
+        .File => 56.0
+        .Edit => 56.0
+        .View => 60.0
+        .Settings => 84.0
+        .Help => 56.0
+    }
+}
+
+pub fn menu_section_offset(section: MenuSection) -> f32 {
+    let target = menu_section_index(section)
+    let x: f32 = 0.0
+    let i: u64 = 0
+    while i < target {
+        x = x + menu_tab_width(menu_section_from_index(i))
+        i += 1
+    }
+    x
+}
+
+pub fn menu_item_count(section: MenuSection) -> u64 {
+    match section {
+        .File => 6u64
+        .Edit => 6u64
+        .View => 5u64
+        .Settings => 10u64
+        .Help => 2u64
+    }
+}
+
+pub fn menu_item_label(section: MenuSection, index: u64, show_gridlines: bool) -> str {
+    match section {
+        .File => match index {
+            0 => "Open"
+            1 => "Save"
+            2 => "Save As"
+            3 => "Import CSV"
+            4 => "Export CSV"
+            _ => "Quit"
+        }
+        .Edit => match index {
+            0 => "Undo"
+            1 => "Redo"
+            2 => "Copy"
+            3 => "Paste"
+            4 => "Clear"
+            _ => "Find"
+        }
+        .View => match index {
+            0 => if show_gridlines { "Gridlines [x]" } else { "Gridlines [ ]" }
+            1 => "Go to Cell"
+            2 => "Jump to A1"
+            3 => "Inspect Cell"
+            _ => "Explain Cell"
+        }
+        .Settings => match index {
+            0 => "Column Width"
+            1 => "Row Height"
+            2 => "Format: General"
+            3 => "Format: Number"
+            4 => "Format: Currency"
+            5 => "Format: Percent"
+            6 => "Format: Bold"
+            7 => "Align: Left"
+            8 => "Align: Center"
+            _ => "Align: Right"
+        }
+        .Help => match index {
+            0 => "Key Reference"
+            _ => "Command Help"
+        }
+    }
+}
+
+pub fn menu_open_section(mut state: MenuState, section: MenuSection) {
+    state.open = true
+    state.section = section
+    state.index = 0
+}
+
+pub fn menu_close(mut state: MenuState) {
+    state.open = false
+    state.index = 0
+}
+
+pub fn menu_move_section(mut state: MenuState, delta: i64) {
+    let n = menu_section_count().to_i64()
+    let next = menu_section_index(state.section).to_i64() + delta
+    if next < 0 {
+        next = next + n
+    }
+    if next >= n {
+        next = next - n
+    }
+    state.section = menu_section_from_index(next.to_u64())
+    state.index = 0
+}
+
+pub fn menu_move_item(mut state: MenuState, delta: i64) {
+    let count = menu_item_count(state.section).to_i64()
+    if count <= 0 {
+        state.index = 0
+        return
+    }
+    let next = state.index.to_i64() + delta
+    if next < 0 {
+        next = next + count
+    }
+    if next >= count {
+        next = next - count
+    }
+    state.index = next.to_u64()
+}
+
+// ---------------------------------------------------------------------------
+// Activation: dispatch through the shared command/state surfaces only
+// ---------------------------------------------------------------------------
+
+priv fn menu_cat(a: str, b: str) -> str {
+    std.text.concat(a, b)
+}
+
+priv fn menu_run(mut ui: hemo_ui.state.UiState, line: str) needs { effects.FileSystem } {
+    let _ = execute_command_line(mut ui, line)
+}
+
+priv fn menu_open_command(mut ui: hemo_ui.state.UiState, prefill: str) needs { effects.FileSystem } {
+    let _ = dispatch_host_key(mut ui, host_key_char(":"))
+    ui.command_buffer = prefill.clone()
+    ui.command_cursor = prefill.len()
+    ui.completion_candidates = []
+    ui.completion_index = 0
+    ui.completion_start = 0
+    ui.completion_end = 0
+}
+
+priv fn menu_leave_visual(mut ui: hemo_ui.state.UiState) needs { effects.FileSystem } {
+    if ui.mode == .Visual {
+        let _ = dispatch_host_key(mut ui, host_key_special(.Esc))
+    }
+}
+
+priv fn menu_open_search(mut ui: hemo_ui.state.UiState) needs { effects.FileSystem } {
+    menu_leave_visual(mut ui)
+    let _ = dispatch_host_key(mut ui, host_key_char("/"))
+}
+
+priv fn menu_open_help(mut ui: hemo_ui.state.UiState) needs { effects.FileSystem } {
+    menu_leave_visual(mut ui)
+    let _ = dispatch_host_key(mut ui, host_key_char("?"))
+}
+
+priv fn menu_target_text(ui: hemo_ui.state.UiState) -> str {
+    match hemo_ui.state.selection_range(ui) {
+        .Some(r) => commands.format_range(r)
+        .None => model.format_cell_addr(ui.active)
+    }
+}
+
+priv fn menu_format_token(index: u64) -> str {
+    match index {
+        2 => "general"
+        3 => "number:2"
+        4 => "currency"
+        5 => "percent"
+        6 => "bold"
+        7 => "align:left"
+        8 => "align:center"
+        _ => "align:right"
+    }
+}
+
+pub fn activate_menu_item(mut ui: hemo_ui.state.UiState, section: MenuSection, index: u64) needs { effects.FileSystem } {
+    match section {
+        .File => match index {
+            0 => menu_open_command(mut ui, "e ")
+            1 => menu_run(mut ui, "w")
+            2 => menu_open_command(mut ui, "w ")
+            3 => menu_open_command(mut ui, "import ")
+            4 => menu_open_command(mut ui, "export ")
+            _ => menu_run(mut ui, "q")
+        }
+        .Edit => match index {
+            0 => menu_run(mut ui, "undo")
+            1 => menu_run(mut ui, "redo")
+            2 => {
+                let line = menu_cat("copy ", menu_target_text(ui))
+                menu_run(mut ui, line)
+            }
+            3 => menu_run(mut ui, "paste")
+            4 => {
+                let line = menu_cat("clear ", menu_target_text(ui))
+                menu_run(mut ui, line)
+            }
+            _ => menu_open_search(mut ui)
+        }
+        .View => match index {
+            0 => menu_run(mut ui, "gridlines")
+            1 => menu_open_command(mut ui, "goto ")
+            2 => menu_run(mut ui, "goto A1")
+            3 => {
+                let line = menu_cat("inspect ", model.format_cell_addr(ui.active))
+                menu_run(mut ui, line)
+            }
+            _ => {
+                let line = menu_cat("explain ", model.format_cell_addr(ui.active))
+                menu_run(mut ui, line)
+            }
+        }
+        .Settings => match index {
+            0 => {
+                let prefill = menu_cat("width ", model.format_col(ui.active.col))
+                menu_open_command(mut ui, menu_cat(prefill, " "))
+            }
+            1 => {
+                let prefill = menu_cat("height ", model.format_row(ui.active.row))
+                menu_open_command(mut ui, menu_cat(prefill, " "))
+            }
+            _ => {
+                let line: str = "format "
+                std.text.push(mut line, menu_target_text(ui))
+                std.text.push(mut line, " ")
+                std.text.push(mut line, menu_format_token(index))
+                menu_run(mut ui, line)
+            }
+        }
+        .Help => match index {
+            0 => menu_open_help(mut ui)
+            _ => menu_run(mut ui, "help")
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard routing while a menu is open
+// ---------------------------------------------------------------------------
+
+priv fn menu_close_to_normal(mut ui: hemo_ui.state.UiState) needs { effects.FileSystem } {
+    menu_leave_visual(mut ui)
+    if ui.mode == .Command {
+        let _ = dispatch_host_key(mut ui, host_key_special(.Esc))
+    }
+    if ui.mode == .Search {
+        let _ = dispatch_host_key(mut ui, host_key_special(.Esc))
+    }
+}
+
+pub fn handle_menu_key(mut state: AppState, key: HostKey, ctrl: bool, alt: bool) needs { effects.FileSystem } {
+    if ctrl {
+        match key {
+            .Char(ch) => {
+                if ch == 'c' {
+                    menu_close(mut state.menu)
+                    menu_close_to_normal(mut state.ui)
+                }
+            }
+            _ => {}
+        }
+        return
+    }
+    if alt {
+        match key {
+            .Char(ch) => {
+                match menu_section_for_char(ch) {
+                    .Some(sec) => menu_open_section(mut state.menu, sec)
+                    .None => {}
+                }
+            }
+            _ => {}
+        }
+        return
+    }
+    match key {
+        .Left => menu_move_section(mut state.menu, -1)
+        .Right => menu_move_section(mut state.menu, 1)
+        .Up => menu_move_item(mut state.menu, -1)
+        .Down => menu_move_item(mut state.menu, 1)
+        .Enter => {
+            let sec = state.menu.section
+            let idx = state.menu.index
+            menu_close(mut state.menu)
+            activate_menu_item(mut state.ui, sec, idx)
+        }
+        .Escape => {
+            menu_close(mut state.menu)
+            menu_close_to_normal(mut state.ui)
+        }
+        .Char(ch) => {
+            if ch == 'h' || ch == 'H' {
+                menu_move_section(mut state.menu, -1)
+            } else if ch == 'l' || ch == 'L' {
+                menu_move_section(mut state.menu, 1)
+            } else if ch == 'k' || ch == 'K' {
+                menu_move_item(mut state.menu, -1)
+            } else if ch == 'j' || ch == 'J' {
+                menu_move_item(mut state.menu, 1)
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Draw helpers
+// ---------------------------------------------------------------------------
+
+priv fn menu_index_key(prefix: str, ix: u64) -> str {
+    let s: str = ""
+    std.text.push(mut s, prefix)
+    std.text.push_u64(mut s, ix)
+    s
+}
+
+priv fn menu_text_style(mut v: ui.View<AppMsg>, active: bool, centered: bool) -> ui.StyleId {
+    let align: ui.TextAlign = if centered { .Center } else { .Left }
+    let face: u8 = if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+    let fg = if active { color_text() } else { color_muted() }
+    v.style(ui.Style {
+        font: ui.Font.aligned(HEADER_PT, face, align)
+        color: .Some(fg)
+        pad: ui.Insets.xy(8.0, 2.0)
+        text_align: .Some(align)
+        text_trim: .Cap
+    })
+}
+
+priv fn menu_dropdown_text_style(mut v: ui.View<AppMsg>, active: bool) -> ui.StyleId {
+    let face: u8 = if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+    v.style(ui.Style {
+        font: ui.Font.aligned(HEADER_PT, face, .Left)
+        color: .Some(color_text())
+        pad: ui.Insets.xy(10.0, 2.0)
+        text_align: .Some(.Left)
+        text_trim: .Cap
+    })
+}
+
+pub fn draw_menu_bar(menu: MenuState, frame: FrameView, mut v: ui.View<AppMsg>) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(color_bg())
+        border_w: 1.0
+        border: .Some(color_border())
+    })
+    let tab_active_st = v.style(ui.Style {
+        bg: .Some(color_surface())
+        border_w: 1.0
+        border: .Some(color_accent())
+    })
+    let tab_normal_text = menu_text_style(mut v, false, true)
+    let tab_active_text = menu_text_style(mut v, true, true)
+
+    v.row("menubar", ui.Box { w: .Fill, h: .Fixed { pt: MENU_BAR_HEIGHT_PT }, style: bar_st, align: .Center, gap: 0.0 }, |mut v| {
+        v.decorative()
+        let s: u64 = 0
+        while s < menu_section_count() {
+            let sec = menu_section_from_index(s)
+            let active = menu.open && menu.section == sec
+            let key = menu_cat("menu-tab-", menu_section_key(sec))
+            let name = menu_section_name(sec)
+            let box_st = if active { tab_active_st } else { ui.StyleId.none() }
+            let text_st = if active { tab_active_text } else { tab_normal_text }
+            let tab_w = menu_tab_width(sec)
+            v.row(key, ui.Box { w: .Fixed { pt: tab_w }, h: .Fill, style: box_st, align: .Center, justify: .Center }, |mut v| {
+                v.decorative()
+                v.text_box("text", name, .Hug, .Hug, text_st)
+                v.decorative()
+            })
+            s += 1
+        }
+    })
+
+    if !menu.open {
+        return
+    }
+
+    let count = menu_item_count(menu.section)
+    let dd_h = MENU_DROPDOWN_PAD_PT * 2.0 + count.to_f32() * MENU_ITEM_HEIGHT_PT
+    let offset = menu_section_offset(menu.section)
+    let dd_st = v.style(ui.Style {
+        overlay: true
+        bg: .Some(color_surface())
+        border_w: 1.0
+        border: .Some(color_border())
+        pad: ui.Insets.xy(MENU_DROPDOWN_PAD_PT, MENU_DROPDOWN_PAD_PT)
+    })
+    let item_active_st = v.style(ui.Style {
+        overlay: true
+        bg: .Some(color_accent().with_alpha(0.18))
+        border_w: 1.0
+        border: .Some(color_accent())
+    })
+    let item_normal_st = v.style(ui.Style { overlay: true })
+    let item_normal_text = menu_dropdown_text_style(mut v, false)
+    let item_active_text = menu_dropdown_text_style(mut v, true)
+
+    v.row("menu-dropdown-anchor", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 }, align: .Start, gap: 0.0 }, |mut v| {
+        v.decorative()
+        v.spacer("menu-dropdown-offset", .Fixed { pt: offset }, .Fixed { pt: 0.0 })
+        v.decorative()
+        v.col("menu-dropdown", ui.Box { w: .Fixed { pt: MENU_DROPDOWN_WIDTH_PT }, h: .Fixed { pt: dd_h }, style: dd_st, gap: 0.0 }, |mut v| {
+            v.decorative()
+            let i: u64 = 0
+            while i < count {
+                let active = i == menu.index
+                let label = menu_item_label(menu.section, i, frame.show_gridlines)
+                let box_st = if active { item_active_st } else { item_normal_st }
+                let text_st = if active { item_active_text } else { item_normal_text }
+                v.row(menu_index_key("menu-item-", i), ui.Box { w: .Fill, h: .Fixed { pt: MENU_ITEM_HEIGHT_PT }, style: box_st, align: .Center }, |mut v| {
+                    v.decorative()
+                    v.text_box("text", label, .Fill, .Fill, text_st)
+                    v.decorative()
+                })
+                i += 1
+            }
+        })
+    })
+}

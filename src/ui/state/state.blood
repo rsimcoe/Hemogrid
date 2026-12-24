@@ -182,6 +182,8 @@ pub struct UiState {
     // Feedback for the status line.
     pub status_message: str
     pub status_level: StatusLevel
+    // View preference: show cell gridlines (not persisted in the workbook).
+    pub show_gridlines: bool
     // File/session hints surfaced from command results.
     pub quit_requested: bool
     pub force_quit: bool
@@ -215,6 +217,7 @@ pub struct ViewportSnapshot {
     pub status_line: str
     pub status_message: str
     pub status_level: StatusLevel
+    pub show_gridlines: bool
     pub pending_g: bool
     pub command_buffer: str
     pub command_cursor: u64
@@ -537,6 +540,7 @@ pub fn UiState.new(move session: commands.CommandSession) -> UiState {
         help_filter: ""
         status_message: ""
         status_level: .Info
+        show_gridlines: true
         quit_requested: false
         force_quit: false
         external_prompt: .None
@@ -1474,6 +1478,7 @@ pub fn key_help_entries() -> Vec<HelpEntry> {
     xs.push(HelpEntry { keys: "p", description: "Paste clipboard at active cell" })
     xs.push(HelpEntry { keys: "u / Ctrl+r", description: "Undo / redo" })
     xs.push(HelpEntry { keys: ":", description: "Open command line" })
+    xs.push(HelpEntry { keys: ":gridlines [on|off]", description: "Toggle or set cell gridlines" })
     xs.push(HelpEntry { keys: "/", description: "Search values and formulas" })
     xs.push(HelpEntry { keys: "n / N", description: "Next / previous search match" })
     xs.push(HelpEntry { keys: "?", description: "Open this searchable key reference" })
@@ -1759,6 +1764,13 @@ pub fn apply_command_result(mut state: UiState, result: commands.CommandResult) 
         .Some(nav) => move_active_to(mut state, nav)
         .None => {}
     }
+    if hints.toggle_gridlines {
+        state.show_gridlines = !state.show_gridlines
+    }
+    match hints.gridlines {
+        .Some(enabled) => state.show_gridlines = enabled
+        .None => {}
+    }
 
     if hints.quit {
         state.quit_requested = true
@@ -1775,6 +1787,9 @@ pub fn apply_command_result(mut state: UiState, result: commands.CommandResult) 
         } else {
             set_diag_status(mut state, .Error, d)
         }
+    } else if hints.toggle_gridlines || hints.gridlines.is_some() {
+        let msg: str = if state.show_gridlines { "gridlines: on" } else { "gridlines: off" }
+        set_status(mut state, .Info, msg)
     } else if result.mutations_applied > 0 {
         let msg: str = "ok: "
         let tail = u64_text(result.mutations_applied)
@@ -1941,6 +1956,7 @@ pub fn UiState.render_snapshot(state: UiState) -> ViewportSnapshot {
         status_line: build_status_line(state)
         status_message: state.status_message.clone()
         status_level: state.status_level
+        show_gridlines: state.show_gridlines
         pending_g: state.pending_g
         command_buffer: state.command_buffer.clone()
         command_cursor: state.command_cursor

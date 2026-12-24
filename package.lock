@@ -14,7 +14,7 @@ Lock {
       version: "0.1.0"
       ref: "refs/tags/v0.0.19"
       commit: "2d107f137191b2c89b36998034017627a48fbf34"
-      hash: "blake3:84fe0229f1c499e7d82c6bcb2eace217255bcaef76dc6e74a8d611dbf3e2dd1f"
+      hash: "blake3:998f1368c098a44df71c70d736f761e5c2a4e892b7e0b238aa36de04d325c992"
       path: "pkg/ui"
       deps: ["abi", "ui.authority", "ui.doc", "ui.handoff", "ui.render_plan", "ui.tokens"]
       allow_ffi: true

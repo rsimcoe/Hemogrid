@@ -188,9 +188,9 @@ test "commands: parser handles colon, quotes, escapes and rejects malformed synt
 
 test "commands: registry metadata is complete, unique and has every MVP command" {
     let all = registry()
-    assert all.len() == 21
+    assert all.len() == 22
     let names = command_names()
-    assert names.len() == 21
+    assert names.len() == 22
 
     // No duplicate names.
     for i in 0..names.len() {
@@ -213,7 +213,7 @@ test "commands: registry metadata is complete, unique and has every MVP command"
 
     let expected: Vec<str> = [
         "w", "w!", "e", "e!", "q", "q!", "import", "export", "goto", "set", "clear", "copy", "paste",
-        "undo", "redo", "format", "width", "height", "inspect", "explain", "help",
+        "undo", "redo", "format", "width", "height", "inspect", "explain", "help", "gridlines",
     ]
     for name in expected {
         assert cs_has(names, name)
@@ -223,7 +223,7 @@ test "commands: registry metadata is complete, unique and has every MVP command"
 
 test "commands: help and help_text return structured command documentation" {
     let all = help(.None)?
-    assert all.len() == 21
+    assert all.len() == 22
 
     let one = help(.Some("format"))?
     assert one.len() == 1
@@ -248,7 +248,7 @@ test "commands: help and help_text return structured command documentation" {
 
 test "commands: complete offers command names and argument tokens" {
     let all = complete("")
-    assert all.len() == 21
+    assert all.len() == 22
     assert cs_has(all, "format")
     assert cs_has(all, "w!")
 
@@ -271,7 +271,7 @@ test "commands: complete offers command names and argument tokens" {
     assert !cs_has(help_go, "format")
 
     let help_all = complete("help ")
-    assert help_all.len() == 21
+    assert help_all.len() == 22
 
     let bold = complete("format A1 b")
     assert bold.len() == 1 && bold[0] == "bold"
@@ -306,7 +306,7 @@ test "commands: help command payload lists commands and single command details" 
         let res = execute(mut s, "help")
         assert res.diagnostics.len() == 0
         assert res.mutations_applied == 0
-        assert std.json.Value.len(jget(res.payload, "commands")) == 21
+        assert std.json.Value.len(jget(res.payload, "commands")) == 22
         assert jget_str(res.payload, "text").contains("format <A1|Range> <token>")
 
         let res2 = execute(mut s, "help set")
@@ -323,6 +323,65 @@ test "commands: help command payload lists commands and single command details" 
 
         let res4 = execute(mut s, "help one two")
         cs_check_diag_code(res4, E_USAGE)
+    }
+}
+
+test "commands: gridlines toggles or sets the view preference through hints" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+        let wb_before = s.engine.workbook.clone()
+
+        let toggle = execute(mut s, "gridlines")
+        assert toggle.diagnostics.len() == 0
+        assert toggle.mutations_applied == 0
+        assert toggle.hints.toggle_gridlines
+        assert toggle.hints.gridlines.is_none()
+        assert jget_bool(toggle.payload, "toggle")
+        assert s.engine.workbook == wb_before
+        assert !s.dirty
+
+        let on = execute(mut s, "gridlines on")
+        assert on.diagnostics.len() == 0
+        assert on.mutations_applied == 0
+        assert !on.hints.toggle_gridlines
+        assert on.hints.gridlines == .Some(true)
+        assert jget_bool(on.payload, "gridlines")
+
+        let off = execute(mut s, "gridlines off")
+        assert off.diagnostics.len() == 0
+        assert off.mutations_applied == 0
+        assert off.hints.gridlines == .Some(false)
+        assert !jget_bool(off.payload, "gridlines")
+        assert s.engine.workbook == wb_before
+        assert !s.dirty
+
+        let bad = execute(mut s, "gridlines maybe")
+        cs_check_diag_code(bad, E_INVALID_ARG)
+        let extra = execute(mut s, "gridlines on extra")
+        cs_check_diag_code(extra, E_USAGE)
+
+        let spec = match find("gridlines") {
+            .Some(sp) => sp
+            .None => {
+                assert false
+                CommandSpec { name: "", usage: "", help: "", arg_spec: "", kind: .Gridlines }
+            }
+        }
+        assert spec.usage == "gridlines [on|off]"
+        assert spec.arg_spec == "[on|off]"
+        assert spec.kind == .Gridlines
+        assert spec.help.contains("gridlines")
+        assert help_text(.Some("gridlines"))?.contains("gridlines [on|off]")
+
+        let opts = complete("gridlines ")
+        assert opts.len() == 2
+        assert cs_has(opts, "on")
+        assert cs_has(opts, "off")
+        let offs = complete("gridlines of")
+        assert offs.len() == 1 && offs[0] == "off"
+        let ons = complete("gridlines on")
+        assert ons.len() == 1 && ons[0] == "on"
+        assert complete("gridlines on ").len() == 0
     }
 }
 

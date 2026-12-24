@@ -51,6 +51,7 @@ pub enum CommandKind {
     Inspect
     Explain
     Help
+    Gridlines
 }
 
 @derive(Eq)
@@ -89,6 +90,8 @@ pub struct UiHints {
     pub file_path: Option<str>
     pub file_revision: Option<effects.FileRevision>
     pub dirty: bool
+    pub gridlines: Option<bool>
+    pub toggle_gridlines: bool
 }
 
 pub struct CommandResult {
@@ -802,6 +805,13 @@ pub fn registry() -> Vec<CommandSpec> {
         arg_spec: "[command]"
         kind: .Help
     })
+    specs.push(CommandSpec {
+        name: "gridlines"
+        usage: "gridlines [on|off]"
+        help: "Toggle cell gridlines, or turn them on or off explicitly. This is a view preference, not a persisted workbook edit."
+        arg_spec: "[on|off]"
+        kind: .Gridlines
+    })
 
     specs
 }
@@ -1008,6 +1018,14 @@ pub fn complete(prefix: str) -> Vec<str> {
         let empty: Vec<str> = []
         return empty
     }
+    if cmd_name == "gridlines" {
+        if arg_index == 0 {
+            let opts: Vec<str> = ["on", "off"]
+            return filter_starts(opts, partial)
+        }
+        let empty: Vec<str> = []
+        return empty
+    }
     let empty: Vec<str> = []
     empty
 }
@@ -1095,6 +1113,8 @@ priv fn make_result(session: CommandSession, mutations: u64, move diags: Vec<mod
             file_path: session.path.clone()
             file_revision: session.revision
             dirty: session.dirty
+            gridlines: .None
+            toggle_gridlines: false
         }
     }
 }
@@ -1682,6 +1702,33 @@ priv fn cmd_explain(session: CommandSession, args: Vec<str>, spec: CommandSpec) 
     make_result(session, 0, [], o.finish())
 }
 
+priv fn cmd_gridlines(session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 0, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    if args.len() == 0 {
+        let o = std.json.object()
+        o.push("toggle", jbool(true))
+        let r = make_result(session, 0, [], o.finish())
+        r.hints.toggle_gridlines = true
+        return r
+    }
+    let arg = args[0].clone()
+    let enabled: bool = if arg == "on" {
+        true
+    } else if arg == "off" {
+        false
+    } else {
+        return fail_one(session, diag(E_INVALID_ARG, "Gridlines argument must be 'on' or 'off'"))
+    }
+    let o = std.json.object()
+    o.push("gridlines", jbool(enabled))
+    let r = make_result(session, 0, [], o.finish())
+    r.hints.gridlines = .Some(enabled)
+    r
+}
+
 priv fn spec_info_json(spec: CommandSpec) -> std.json.Value {
     let o = std.json.object()
     o.push("name", jstr(spec.name))
@@ -1764,6 +1811,7 @@ priv fn dispatch(mut session: CommandSession, parsed: ParsedCommand) -> CommandR
         .Inspect => cmd_inspect(session, args, spec)
         .Explain => cmd_explain(session, args, spec)
         .Help => cmd_help(session, args, spec)
+        .Gridlines => cmd_gridlines(session, args, spec)
     }
 }
 

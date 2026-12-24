@@ -601,6 +601,10 @@ priv fn key_input(key: ui.KeyIn) -> ui.Input {
     ui.Input.Key { key: key, mods: ui.Mods {} }
 }
 
+priv fn alt_input(ch: u32) -> ui.Input {
+    ui.Input.Key { key: .Char { ch: ch }, mods: ui.Mods { opt: true } }
+}
+
 priv fn text_inputs(text: str) -> Vec<ui.Input> {
     let out: Vec<ui.Input> = []
     let i: u64 = 0
@@ -1049,6 +1053,432 @@ test "native app: scene handles non-empty insert, command tab completion and cap
     }
 }
 
+test "native: active and in-selection column/row headers track motions, gg/G and visual selection" {
+    provide { effects.MockFs } {
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(4u16, 4u16)
+
+        let f0 = frame_view(state.ui)
+        match find_header(f0, ta("A1").col) {
+            .Some(h) => {
+                assert h.active
+                assert !h.in_selection
+            }
+            .None => assert false
+        }
+        match find_header(f0, ta("B1").col) {
+            .Some(h) => {
+                assert !h.active
+                assert !h.in_selection
+            }
+            .None => assert false
+        }
+        match find_row_header(f0, ta("A1").row) {
+            .Some(h) => {
+                assert h.active
+                assert !h.in_selection
+            }
+            .None => assert false
+        }
+        match find_row_header(f0, ta("A2").row) {
+            .Some(h) => {
+                assert !h.active
+                assert !h.in_selection
+            }
+            .None => assert false
+        }
+
+        // h/j/k/l move the active header flags.
+        let _l = press_host(mut state.ui, host_key_char("l"))
+        let f_b1 = frame_view(state.ui)
+        match find_header(f_b1, ta("B1").col) {
+            .Some(h) => {
+                assert h.active
+                assert !h.in_selection
+            }
+            .None => assert false
+        }
+        match find_header(f_b1, ta("A1").col) {
+            .Some(h) => assert !h.active
+            .None => assert false
+        }
+        match find_row_header(f_b1, ta("A1").row) {
+            .Some(h) => assert h.active
+            .None => assert false
+        }
+
+        let _j = press_host(mut state.ui, host_key_char("j"))
+        let f_b2 = frame_view(state.ui)
+        match find_row_header(f_b2, ta("A2").row) {
+            .Some(h) => {
+                assert h.active
+                assert !h.in_selection
+            }
+            .None => assert false
+        }
+        match find_row_header(f_b2, ta("A1").row) {
+            .Some(h) => assert !h.active
+            .None => assert false
+        }
+        let _k = press_host(mut state.ui, host_key_char("k"))
+        let _h = press_host(mut state.ui, host_key_char("h"))
+        assert state.ui.active == ta("A1")
+
+        // G jumps to the last populated row; gg returns to A1.
+        let _g = press_host(mut state.ui, host_key_char("G"))
+        assert state.ui.active == ta("A2")
+        let f_g = frame_view(state.ui)
+        match find_row_header(f_g, ta("A2").row) {
+            .Some(h) => assert h.active
+            .None => assert false
+        }
+        match find_row_header(f_g, ta("A1").row) {
+            .Some(h) => assert !h.active
+            .None => assert false
+        }
+        let _l2 = press_host(mut state.ui, host_key_char("l"))
+        assert state.ui.active == ta("B2")
+        let _g1 = press_host(mut state.ui, host_key_char("g"))
+        let _g2 = press_host(mut state.ui, host_key_char("g"))
+        assert state.ui.active == ta("A1")
+        let f_gg = frame_view(state.ui)
+        match find_header(f_gg, ta("A1").col) {
+            .Some(h) => assert h.active
+            .None => assert false
+        }
+        match find_row_header(f_gg, ta("A1").row) {
+            .Some(h) => assert h.active
+            .None => assert false
+        }
+
+        // Visual selection A1:B2 marks spanned headers while keeping active ones distinct.
+        let _v = press_host(mut state.ui, host_key_char("v"))
+        let _l3 = press_host(mut state.ui, host_key_char("l"))
+        let _j2 = press_host(mut state.ui, host_key_char("j"))
+        assert state.ui.mode == .Visual
+        assert state.ui.active == ta("B2")
+        let f_vis = frame_view(state.ui)
+        assert f_vis.selection == .Some(trange("A1", "B2"))
+        match find_header(f_vis, ta("A1").col) {
+            .Some(h) => {
+                assert !h.active
+                assert h.in_selection
+            }
+            .None => assert false
+        }
+        match find_header(f_vis, ta("B1").col) {
+            .Some(h) => {
+                assert h.active
+                assert h.in_selection
+            }
+            .None => assert false
+        }
+        match find_header(f_vis, ta("C1").col) {
+            .Some(h) => {
+                assert !h.active
+                assert !h.in_selection
+            }
+            .None => assert false
+        }
+        match find_row_header(f_vis, ta("A1").row) {
+            .Some(h) => {
+                assert !h.active
+                assert h.in_selection
+            }
+            .None => assert false
+        }
+        match find_row_header(f_vis, ta("A2").row) {
+            .Some(h) => {
+                assert h.active
+                assert h.in_selection
+            }
+            .None => assert false
+        }
+        match find_row_header(f_vis, ta("A3").row) {
+            .Some(h) => {
+                assert !h.active
+                assert !h.in_selection
+            }
+            .None => assert false
+        }
+
+        // Scene renders cleanly with active/selected styling and selection status.
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+        let text_vis = decl_text(w)
+        assert text_vis.contains("Name")
+        assert text_vis.contains("VISUAL B2 sel=A1:B2")
+
+        // Esc leaves Visual: selection flags clear while active B2 stays highlighted.
+        let _esc = press_host(mut state.ui, host_key_special(.Esc))
+        assert state.ui.mode == .Normal
+        let f_after = frame_view(state.ui)
+        match find_header(f_after, ta("A1").col) {
+            .Some(h) => {
+                assert !h.active
+                assert !h.in_selection
+            }
+            .None => assert false
+        }
+        match find_row_header(f_after, ta("A2").row) {
+            .Some(h) => {
+                assert h.active
+                assert !h.in_selection
+            }
+            .None => assert false
+        }
+        w.invalidate()
+        app_step(mut w, state, mut sh)
+        let text_norm = decl_text(w)
+        assert text_norm.contains("NORMAL B2")
+    }
+}
+
+test "native app: top menu bar opens with Alt/F10, navigates, toggles gridlines, prefills and closes" {
+    provide { effects.MockFs } {
+        assert MENU_BAR_HEIGHT_PT == 26.0
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(4u16, 4u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+        let base = decl_text(w)
+        assert base.contains("File")
+        assert base.contains("Edit")
+        assert base.contains("View")
+        assert base.contains("Settings")
+        assert base.contains("Help")
+        assert !state.menu.open
+
+        let (vc, vr) = viewport_for_window(WINDOW_WIDTH, WINDOW_HEIGHT)
+        assert vc >= 1u16 && vr >= 1u16
+        assert viewport_for_window(1120.0, 720.0) == (vc, vr)
+
+        // Alt+f opens the File section with File > Open highlighted.
+        let seq_alt_f = [alt_input('f')]
+        for ev in seq_alt_f {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.open
+        assert state.menu.section == .File
+        assert state.menu.index == 0
+        let file_text = decl_text(w)
+        assert file_text.contains("Open")
+        assert file_text.contains("Save")
+        assert file_text.contains("Save As")
+        assert file_text.contains("Import CSV")
+        assert file_text.contains("Export CSV")
+        assert file_text.contains("Quit")
+
+        // Down/Up and j/k move items with wrapping.
+        let seq_down1 = [key_input(.Down)]
+        for ev in seq_down1 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.index == 1
+        let seq_down2 = [key_input(.Down)]
+        for ev in seq_down2 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.index == 2
+        let seq_up1 = [key_input(.Up)]
+        for ev in seq_up1 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.index == 1
+        let seq_j = [key_input(.Char { ch: 'j' })]
+        for ev in seq_j {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.index == 2
+        let seq_k = [key_input(.Char { ch: 'k' })]
+        for ev in seq_k {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.index == 1
+        let seq_up2 = [key_input(.Up)]
+        for ev in seq_up2 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.index == 0
+        let seq_up_wrap = [key_input(.Up)]
+        for ev in seq_up_wrap {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.index == 5
+        let seq_down_wrap = [key_input(.Down)]
+        for ev in seq_down_wrap {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.index == 0
+
+        // Right/Left and l/h switch top-level sections.
+        let seq_l = [key_input(.Char { ch: 'l' })]
+        for ev in seq_l {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.section == .Edit
+        assert state.menu.index == 0
+        let seq_h = [key_input(.Char { ch: 'h' })]
+        for ev in seq_h {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.section == .File
+        let seq_right = [key_input(.Right)]
+        for ev in seq_right {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.section == .Edit
+        let seq_left = [key_input(.Left)]
+        for ev in seq_left {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.section == .File
+
+        // Alt+v opens View with the Gridlines checkbox reflecting state.
+        let seq_alt_v = [alt_input('v')]
+        for ev in seq_alt_v {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.open
+        assert state.menu.section == .View
+        assert state.menu.index == 0
+        let view_text_on = decl_text(w)
+        assert view_text_on.contains("Gridlines [x]")
+        assert view_text_on.contains("Go to Cell")
+        assert view_text_on.contains("Jump to A1")
+        assert view_text_on.contains("Inspect Cell")
+        assert view_text_on.contains("Explain Cell")
+
+        // Enter runs Gridlines through the semantic command layer and closes the menu.
+        let seq_enter_grid = [key_input(.Enter)]
+        for ev in seq_enter_grid {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        w.invalidate()
+        app_step(mut w, state, mut sh)
+        assert !state.menu.open
+        assert !state.ui.show_gridlines
+        assert state.ui.status_message == "gridlines: off"
+        assert decl_text(w).contains("gridlines: off")
+
+        let seq_alt_v2 = [alt_input('v')]
+        for ev in seq_alt_v2 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.section == .View
+        assert decl_text(w).contains("Gridlines [ ]")
+
+        // Esc closes the menu and returns to Normal mode.
+        let seq_esc_menu = [key_input(.Escape)]
+        for ev in seq_esc_menu {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert !state.menu.open
+        assert state.ui.mode == .Normal
+
+        // File > Open prefills the command bar and focuses the command field.
+        let seq_alt_f2 = [alt_input('f')]
+        for ev in seq_alt_f2 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.open
+        assert state.menu.section == .File
+        assert state.menu.index == 0
+        let seq_enter_open = [key_input(.Enter)]
+        for ev in seq_enter_open {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert !state.menu.open
+        assert state.ui.mode == .Command
+        assert state.ui.command_buffer == "e "
+        assert state.ui.command_cursor == 2u64
+        assert w.focused() == field_id(COMMAND_FIELD_KEY)
+        match frame_view(state.ui).command {
+            .Some(cmd) => {
+                assert cmd.field.value == "e "
+                assert cmd.field.cursor == 2u64
+            }
+            .None => assert false
+        }
+        let seq_cancel_open = [key_input(.Escape)]
+        for ev in seq_cancel_open {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Normal
+
+        // F10 opens the menu bar and Esc closes it.
+        let seq_f10 = [key_input(.F { n: 10u8 })]
+        for ev in seq_f10 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.open
+        assert state.menu.section == .File
+        let seq_esc_f10 = [key_input(.Escape)]
+        for ev in seq_esc_f10 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert !state.menu.open
+        assert state.ui.mode == .Normal
+    }
+}
+
+test "native app: gridlines preference flows through frame view and scene draw" {
+    provide { effects.MockFs } {
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(3u16, 3u16)
+        assert state.ui.show_gridlines
+        assert frame_view(state.ui).show_gridlines
+        assert hemo_ui.state.render_snapshot(state.ui).show_gridlines
+
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+        let text_on = decl_text(w)
+        assert text_on.contains("Name")
+        assert text_on.contains("NORMAL A1")
+
+        let out = run_line(mut state.ui, "gridlines off")
+        assert out == .Redraw
+        assert !state.ui.show_gridlines
+        assert !frame_view(state.ui).show_gridlines
+        assert state.ui.status_message == "gridlines: off"
+        w.invalidate()
+        app_step(mut w, state, mut sh)
+        let text_off = decl_text(w)
+        assert text_off.contains("gridlines: off")
+        assert text_off.contains("Name")
+
+        let out2 = run_line(mut state.ui, "gridlines")
+        assert out2 == .Redraw
+        assert state.ui.show_gridlines
+        assert frame_view(state.ui).show_gridlines
+        assert state.ui.status_message == "gridlines: on"
+        w.invalidate()
+        app_step(mut w, state, mut sh)
+        assert decl_text(w).contains("gridlines: on")
+    }
+}
+
 test "native: source has no host-effect calls or non-keyboard input handlers" {
     provide { effects.MockFs, std.sys.Host } {
         let forbidden: Vec<str> = []
@@ -1069,6 +1499,7 @@ test "native: source has no host-effect calls or non-keyboard input handlers" {
         paths.push("src/ui/native/a11y.blood")
         paths.push("src/ui/native/shell.blood")
         paths.push("src/ui/native/app.blood")
+        paths.push("src/ui/native/menubar.blood")
         for p in paths {
             let text = read_source(p)?
             for word in forbidden {

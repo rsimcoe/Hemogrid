@@ -30,13 +30,19 @@ pub const HELP_MAX_VISIBLE_ENTRIES: u64 = 12u64
 pub const EXTERNAL_CHECK_MS: i64 = 500i64
 
 // Presentation palette (standalone dark tokens; no business state).
-priv fn color_bg() -> ui.Color { ui.Color.from_rgb(0x111113u32, 1.0) }
-priv fn color_surface() -> ui.Color { ui.Color.from_rgb(0x18181bu32, 1.0) }
-priv fn color_header() -> ui.Color { ui.Color.from_rgb(0x202024u32, 1.0) }
-priv fn color_border() -> ui.Color { ui.Color.from_rgb(0x2e2e33u32, 1.0) }
-priv fn color_text() -> ui.Color { ui.Color.from_rgb(0xf4f4f5u32, 1.0) }
-priv fn color_muted() -> ui.Color { ui.Color.from_rgb(0xa1a1aau32, 1.0) }
-priv fn color_accent() -> ui.Color { ui.Color.from_rgb(0xdc2626u32, 1.0) }
+pub fn color_bg() -> ui.Color { ui.Color.from_rgb(0x111113u32, 1.0) }
+pub fn color_surface() -> ui.Color { ui.Color.from_rgb(0x18181bu32, 1.0) }
+pub fn color_header() -> ui.Color { ui.Color.from_rgb(0x202024u32, 1.0) }
+pub fn color_border() -> ui.Color { ui.Color.from_rgb(0x2e2e33u32, 1.0) }
+pub fn color_text() -> ui.Color { ui.Color.from_rgb(0xf4f4f5u32, 1.0) }
+pub fn color_muted() -> ui.Color { ui.Color.from_rgb(0xa1a1aau32, 1.0) }
+priv fn color_gridline() -> ui.Color { ui.Color.from_rgb(0x34343cu32, 1.0) }
+priv fn color_crosshair() -> ui.Color { ui.Color.from_rgb(0x16161bu32, 1.0) }
+priv fn color_active_cell_bg() -> ui.Color { ui.Color.from_rgb(0x222229u32, 1.0) }
+priv fn color_header_active_bg() -> ui.Color { ui.Color.from_rgb(0x2d2d36u32, 1.0) }
+priv fn color_header_selected_bg() -> ui.Color { ui.Color.from_rgb(0x251d2bu32, 1.0) }
+priv fn color_header_active_border() -> ui.Color { ui.Color.from_rgb(0x52525eu32, 1.0) }
+pub fn color_accent() -> ui.Color { ui.Color.from_rgb(0xdc2626u32, 1.0) }
 priv fn color_selection_bg() -> ui.Color { ui.Color.from_rgb(0x2a1c2eu32, 1.0) }
 priv fn color_selection_edge() -> ui.Color { ui.Color.from_rgb(0x8b5cf6u32, 1.0) }
 priv fn color_warning() -> ui.Color { ui.Color.from_rgb(0xf59e0bu32, 1.0) }
@@ -64,6 +70,7 @@ pub enum HostKey {
     End
     PageUp
     PageDown
+    F10
 }
 
 pub enum AppMsg {
@@ -88,6 +95,7 @@ pub enum AppMsg {
 
 pub struct AppState {
     pub ui: hemo_ui.state.UiState
+    pub menu: MenuState
 }
 
 // ---------------------------------------------------------------------------
@@ -121,7 +129,7 @@ pub fn viewport_for_window(w: f32, h: f32) -> (u16, u16) {
     let cols_raw = if usable_w > 0.0 && cell_w > 0.0 { (usable_w / cell_w).to_u32() } else { 1u32 }
     let cols = clamp_u32(cols_raw, 1u32, 16384u32)
 
-    let chrome_h = COL_HEADER_HEIGHT_PT + STATUS_HEIGHT_PT
+    let chrome_h = MENU_BAR_HEIGHT_PT + COL_HEADER_HEIGHT_PT + STATUS_HEIGHT_PT
     let usable_h = if h > chrome_h { h - chrome_h } else { 0.0 }
     let row_h = row_height_pt(DEFAULT_ROW_HEIGHT)
     let rows_raw = if usable_h > 0.0 && row_h > 0.0 { (usable_h / row_h).to_u32() } else { 1u32 }
@@ -134,7 +142,7 @@ pub fn AppState.new() -> AppState {
     let ui = hemo_ui.state.UiState.empty()
     let (cols, rows) = viewport_for_window(WINDOW_WIDTH, WINDOW_HEIGHT)
     ui.set_viewport_size(cols, rows)
-    AppState { ui: ui }
+    AppState { ui: ui, menu: MenuState.closed() }
 }
 
 priv fn quote_command_arg(raw: str) -> str {
@@ -174,7 +182,7 @@ pub fn AppState.open_initial(initial_path: Option<str>) -> AppState needs { effe
 
 /// Wrap an existing state without changing its viewport.
 pub fn AppState.from_ui(move ui: hemo_ui.state.UiState) -> AppState {
-    AppState { ui: move ui }
+    AppState { ui: move ui, menu: MenuState.closed() }
 }
 
 /// Focus identity of a text field rendered directly under the root column.
@@ -200,6 +208,7 @@ fn active_field_key(state: hemo_ui.state.UiState) -> Option<str> {
 
 fn mods_none() -> ui.Mods { ui.engine.mac_mods(0u32) }
 fn mods_shift() -> ui.Mods { ui.engine.mac_mods(2u32) }
+fn mods_alt() -> ui.Mods { ui.engine.mac_mods(4u32) }
 fn mods_primary() -> ui.Mods { ui.engine.mac_mods(1u32) }
 
 fn key_in(key: HostKey) -> ui.KeyIn {
@@ -219,6 +228,7 @@ fn key_in(key: HostKey) -> ui.KeyIn {
         .End => ui.KeyIn.End
         .PageUp => ui.KeyIn.PageUp
         .PageDown => ui.KeyIn.PageDown
+        .F10 => ui.KeyIn.F { n: 10u8 }
     }
 }
 
@@ -239,6 +249,7 @@ fn key_code(key: HostKey) -> hemo_ui.state.KeyCode {
         .End => .End
         .PageUp => .PageUp
         .PageDown => .PageDown
+        .F10 => .Esc
     }
 }
 
@@ -283,6 +294,12 @@ fn bind_navigation_and_normal(mut v: ui.View<AppMsg>) {
     bind_key(mut v, .Escape, none, false, false, false)
     bind_char(mut v, 'r', primary, true, false, false)
     bind_char(mut v, 'c', primary, true, false, false)
+    let alt = mods_alt()
+    let menu_keys: [u32; 5] = ['f', 'e', 'v', 's', 'h']
+    for ch in menu_keys {
+        bind_char(mut v, ch, alt, false, false, true)
+    }
+    bind_key(mut v, .F10, none, false, false, false)
 }
 
 fn bind_insert_keys(mut v: ui.View<AppMsg>) {
@@ -399,67 +416,102 @@ fn grid_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
     })
 }
 
-fn header_style_id(mut v: ui.View<AppMsg>, is_row: bool) -> ui.StyleId {
+fn header_box_style_id(mut v: ui.View<AppMsg>, active: bool, in_selection: bool) -> ui.StyleId {
+    let bg: ui.Color = if active {
+        color_header_active_bg()
+    } else if in_selection {
+        color_header_selected_bg()
+    } else {
+        color_header()
+    }
+    let border_w: f32 = if active { 1.0 } else { 0.5 }
+    let border_col: ui.Color = if active {
+        color_header_active_border()
+    } else {
+        color_border()
+    }
+    v.style(ui.Style {
+        bg: .Some(bg)
+        border_w: border_w
+        border: .Some(border_col)
+    })
+}
+
+fn header_text_style_id(mut v: ui.View<AppMsg>, is_row: bool, active: bool, in_selection: bool) -> ui.StyleId {
     let align: ui.TextAlign = if is_row { .Right } else { .Center }
     let font = ui.Font.aligned(HEADER_PT, ui.FACE_SEMIBOLD, align)
+    let fg: ui.Color = if active || in_selection { color_text() } else { color_muted() }
     v.style(ui.Style {
         font: font
-        color: .Some(color_muted())
-        bg: .Some(color_header())
-        border_w: 0.5
-        border: .Some(color_border())
+        color: .Some(fg)
         pad: ui.Insets.xy(4.0, 2.0)
+        text_align: .Some(align)
         text_trim: .Cap
     })
 }
 
-priv fn cell_style_id(
+priv fn cell_box_style_id(
     mut v: ui.View<AppMsg>,
-    bold: bool,
-    align: model.Alignment,
     fill: Option<str>,
-    is_error: bool,
     active: bool,
-    selected: bool
+    selected: bool,
+    crosshair: bool,
+    show_gridlines: bool,
+    visual: bool
 ) -> ui.StyleId {
-    let face: u8 = if bold { ui.FACE_BOLD } else { ui.FACE_REGULAR }
-    let talign = text_align_for(align)
-    let font = ui.Font.aligned(BODY_PT, face, talign)
-    let fg = if is_error { color_error() } else { color_text() }
     let fill_bg = parse_fill(fill)
-    let bg: Option<ui.Color> = if active {
+    let bg: ui.Color = if active {
         match fill_bg {
-            .Some(c) => .Some(c)
-            .None => .Some(color_accent().with_alpha(0.22))
+            .Some(c) => c
+            .None => color_active_cell_bg()
         }
     } else if selected {
         match fill_bg {
-            .Some(c) => .Some(c)
-            .None => .Some(color_selection_bg())
+            .Some(c) => c
+            .None => color_selection_bg()
         }
     } else {
-        fill_bg
+        match fill_bg {
+            .Some(c) => c
+            .None => if crosshair { color_crosshair() } else { color_bg() }
+        }
     }
     let border_w: f32 = if active {
         2.0
     } else if selected {
         1.5
+    } else if show_gridlines {
+        1.0
     } else {
-        0.5
+        0.0
     }
     let border_col: ui.Color = if active {
-        color_accent()
+        if visual { color_selection_edge() } else { color_accent() }
     } else if selected {
         color_selection_edge()
     } else {
-        color_border()
+        color_gridline()
     }
+    v.style(ui.Style {
+        bg: .Some(bg)
+        border_w: border_w
+        border: .Some(border_col)
+    })
+}
+
+priv fn cell_text_style_id(
+    mut v: ui.View<AppMsg>,
+    bold: bool,
+    align: model.Alignment,
+    is_error: bool
+) -> ui.StyleId {
+    let face: u8 = if bold { ui.FACE_BOLD } else { ui.FACE_REGULAR }
+    let talign = text_align_for(align)
+    let font = ui.Font.aligned(BODY_PT, face, talign)
+    let fg = if is_error { color_error() } else { color_text() }
     v.style(ui.Style {
         font: font
         color: .Some(fg)
-        bg: bg
-        border_w: border_w
-        border: .Some(border_col)
         pad: ui.Insets.xy(4.0, 2.0)
         text_align: .Some(talign)
         text_trim: .Cap
@@ -484,7 +536,15 @@ fn text_style_id(mut v: ui.View<AppMsg>, size_pt: f32, face: u8, color: ui.Color
     })
 }
 
-fn status_style_id(mut v: ui.View<AppMsg>, level: hemo_ui.state.StatusLevel) -> ui.StyleId {
+fn status_box_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(color_surface())
+        border_w: 1.0
+        border: .Some(color_border())
+    })
+}
+
+fn status_text_style_id(mut v: ui.View<AppMsg>, level: hemo_ui.state.StatusLevel) -> ui.StyleId {
     let fg = match level {
         .Error => color_error()
         .Warning => color_warning()
@@ -493,10 +553,8 @@ fn status_style_id(mut v: ui.View<AppMsg>, level: hemo_ui.state.StatusLevel) -> 
     v.style(ui.Style {
         font: ui.Font.aligned(HEADER_PT, ui.FACE_MEDIUM, .Left)
         color: .Some(fg)
-        bg: .Some(color_surface())
-        border_w: 1.0
-        border: .Some(color_border())
         pad: ui.Insets.xy(8.0, 4.0)
+        text_align: .Some(.Left)
         text_trim: .Cap
     })
 }
@@ -541,19 +599,35 @@ fn draw_grid_cells(frame: FrameView, mut v: ui.View<AppMsg>, grid_st: ui.StyleId
     for ch in frame.column_headers {
         cols.push(ui.GridTrack.Fixed { pt: col_width_pt(ch.width) })
     }
-    let hstyle_col = header_style_id(mut v, false)
-    let hstyle_row = header_style_id(mut v, true)
+    let hbox_normal = header_box_style_id(mut v, false, false)
+    let hbox_selected = header_box_style_id(mut v, false, true)
+    let hbox_active = header_box_style_id(mut v, true, false)
+    let htext_col_normal = header_text_style_id(mut v, false, false, false)
+    let htext_col_selected = header_text_style_id(mut v, false, false, true)
+    let htext_col_active = header_text_style_id(mut v, false, true, false)
+    let htext_row_normal = header_text_style_id(mut v, true, false, false)
+    let htext_row_selected = header_text_style_id(mut v, true, false, true)
+    let htext_row_active = header_text_style_id(mut v, true, true, false)
+    let visual_mode = frame.mode == .Visual
     v.grid("grid", ui.Box { w: .Fill, h: .Fill, style: grid_st, gap: 0.0 }, cols.view_of(), |mut v| {
     v.describe(0u8, grid_a11y_value(frame.a11y))
 
     // Column header row: corner + column labels.
-    v.text_box("hdr-corner", "", .Fill, .Fixed { pt: COL_HEADER_HEIGHT_PT }, hstyle_col)
-    v.decorative()
+    v.row("hdr-corner", ui.Box { w: .Fill, h: .Fixed { pt: COL_HEADER_HEIGHT_PT }, style: hbox_normal, align: .Center }, |mut v| {
+        v.decorative()
+        v.text_box("text", "", .Fill, .Fill, htext_col_normal)
+        v.decorative()
+    })
     let cix: u64 = 0
     while cix < frame.column_headers.len() {
         let ch = frame.column_headers[cix]
-        v.text_box(index_key("hdr-col-", cix), ch.label, .Fill, .Fixed { pt: COL_HEADER_HEIGHT_PT }, hstyle_col)
-        v.decorative()
+        let col_box = if ch.active { hbox_active } else if ch.in_selection { hbox_selected } else { hbox_normal }
+        let col_text = if ch.active { htext_col_active } else if ch.in_selection { htext_col_selected } else { htext_col_normal }
+        v.row(index_key("hdr-col-", cix), ui.Box { w: .Fill, h: .Fixed { pt: COL_HEADER_HEIGHT_PT }, style: col_box, align: .Center }, |mut v| {
+            v.decorative()
+            v.text_box("text", ch.label, .Fill, .Fill, col_text)
+            v.decorative()
+        })
         cix += 1
     }
 
@@ -563,8 +637,13 @@ fn draw_grid_cells(frame: FrameView, mut v: ui.View<AppMsg>, grid_st: ui.StyleId
     while rix < frame.row_headers.len() {
         let rh = frame.row_headers[rix]
         let row_h = row_height_pt(rh.height)
-        v.text_box(index_key("hdr-row-", rix), rh.label, .Fill, .Fixed { pt: row_h }, hstyle_row)
-        v.decorative()
+        let row_box = if rh.active { hbox_active } else if rh.in_selection { hbox_selected } else { hbox_normal }
+        let row_text = if rh.active { htext_row_active } else if rh.in_selection { htext_row_selected } else { htext_row_normal }
+        v.row(index_key("hdr-row-", rix), ui.Box { w: .Fill, h: .Fixed { pt: row_h }, style: row_box, align: .Center }, |mut v| {
+            v.decorative()
+            v.text_box("text", rh.label, .Fill, .Fill, row_text)
+            v.decorative()
+        })
 
         let cj: u64 = 0
         while cj < frame.column_headers.len() {
@@ -616,10 +695,16 @@ fn draw_grid_cells(frame: FrameView, mut v: ui.View<AppMsg>, grid_st: ui.StyleId
             if align == .Auto && is_number {
                 align = .Right
             }
-            let style_id = cell_style_id(mut v, bold, align, fill, is_error, is_active, is_selected)
+            let crosshair = !is_active && !is_selected
+                && (row_number == frame.active.row.to_u64() || col_number == frame.active.col.to_u64())
+            let box_st = cell_box_style_id(mut v, fill.clone(), is_active, is_selected, crosshair, frame.show_gridlines, visual_mode)
+            let text_st = cell_text_style_id(mut v, bold, align, is_error)
             let key = index_key("cell-", rix * 256u64 + cj)
-            v.text_box(key, display, .Fill, .Fixed { pt: row_h }, style_id)
-            v.decorative()
+            v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: row_h }, style: box_st, align: .Center }, |mut v| {
+                v.decorative()
+                v.text_box("text", display.clone(), .Fill, .Fill, text_st)
+                v.decorative()
+            })
             cj += 1
         }
         rix += 1
@@ -776,8 +861,13 @@ fn draw_external_prompt(frame: FrameView, mut v: ui.View<AppMsg>) {
 }
 
 fn draw_status_line(frame: FrameView, mut v: ui.View<AppMsg>) {
-    let st = status_style_id(mut v, frame.status_level)
-    v.text_box("status-line", frame.status_line, .Fill, .Fixed { pt: STATUS_HEIGHT_PT }, st)
+    let box_st = status_box_style_id(mut v)
+    let text_st = status_text_style_id(mut v, frame.status_level)
+    v.row("status-bar", ui.Box { w: .Fill, h: .Fixed { pt: STATUS_HEIGHT_PT }, style: box_st, align: .Center }, |mut v| {
+        v.decorative()
+        v.text_box("status-line", frame.status_line.clone(), .Fill, .Fill, text_st)
+        v.decorative()
+    })
 }
 
 pub fn draw(state: AppState, mut v: ui.View<AppMsg>) {
@@ -785,6 +875,7 @@ pub fn draw(state: AppState, mut v: ui.View<AppMsg>) {
     draw_shortcuts(frame, mut v)
     let root_st = root_style_id(mut v)
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st, gap: 0.0 }, |mut v| {
+        draw_menu_bar(state.menu, frame, mut v)
         let grid_st = grid_style_id(mut v)
         draw_grid_cells(frame, mut v, grid_st)
         draw_help_overlay(frame, mut v)
@@ -872,13 +963,48 @@ pub fn on(
     let before_field = active_field_key(state.ui)
     match move msg {
         .Key { key, ctrl, shift, alt } => {
-            let event = HostKeyEvent {
-                key: key_code(key)
-                ctrl: ctrl
-                shift: shift
-                alt: alt
+            let menu_handled = false
+            if !ctrl && !shift && !alt {
+                match key {
+                    .F10 => {
+                        if state.menu.open {
+                            menu_close(mut state.menu)
+                        } else {
+                            menu_open_section(mut state.menu, .File)
+                        }
+                        menu_handled = true
+                    }
+                    _ => {}
+                }
             }
-            let _outcome = dispatch_host_key(mut state.ui, event)
+            if !menu_handled {
+                if state.menu.open {
+                    handle_menu_key(mut state, key, ctrl, alt)
+                    menu_handled = true
+                } else if alt && !ctrl && !shift {
+                    match key {
+                        .Char(ch) => {
+                            match menu_section_for_char(ch) {
+                                .Some(sec) => {
+                                    menu_open_section(mut state.menu, sec)
+                                    menu_handled = true
+                                }
+                                .None => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !menu_handled {
+                let event = HostKeyEvent {
+                    key: key_code(key)
+                    ctrl: ctrl
+                    shift: shift
+                    alt: alt
+                }
+                let _outcome = dispatch_host_key(mut state.ui, event)
+            }
         }
         .EditorChanged { value } => apply_editor_change(mut state, move value)
         .CommandChanged { value } => apply_command_change(mut state, move value)

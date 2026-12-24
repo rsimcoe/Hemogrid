@@ -86,6 +86,8 @@ All modules share these pure, data-only types (no closures, no host effects):
 - **Semantic Commands (`src/commands/`)**
   - Registered in a central table with: `name`, `usage`, `help`, `arg_spec`, `kind`, and dispatch through shared session handlers.
   - `CommandResult` returns `{ mutations_applied: u64, diagnostics: List<Diagnostic>, payload: JsonValue, hints: UiHints }`.
+  - `UiHints` carries plain-data presentation effects: `navigate: Option<CellAddr>`, `active: CellAddr`, `quit: bool`, `force_quit: bool`, `file_path: Option<str>`, `file_revision: Option<FileRevision>`, `dirty: bool`, `gridlines: Option<bool>`, and `toggle_gridlines: bool` (defaults `.None` / `false` for commands that do not affect view preferences).
+  - View-preference command `gridlines [on|off]` is available to the UI/`:gridlines` (no argument toggles; `on`/`off` sets explicitly; any other argument fails with `E_INVALID_ARG`/`E_USAGE`). It emits `gridlines`/`toggle_gridlines` hints, performs no workbook mutation, and is rejected inside headless `hemo mutate` with `E_COMMAND_REJECTED` like other view/session commands.
   - Diagnostic codes: `E_UNKNOWN_COMMAND`, `E_COMMAND_SYNTAX`, `E_USAGE`, `E_INVALID_ARG`, `E_INVALID_FORMAT`, `E_RANGE_TOO_LARGE`, `E_NO_FILE`, `E_NO_CLIPBOARD`, `E_UNSAVED_CHANGES`; model/codec/formula/engine/effect codes propagate unchanged (including `E_CIRCULAR_REF`, `E_FORMULA_SYNTAX`, `E_PASTE_BOUNDS`, `E_REVISION_CONFLICT`).
   - Limit `MAX_RANGE_CELLS = 100000`: `format` and `paste` reject ranges or areas with more cells than this before engine work with `E_RANGE_TOO_LARGE`.
 

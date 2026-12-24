@@ -640,3 +640,56 @@ Each agent MUST append an entry here before ending its session.
   - `blood build cli.main -o /tmp/hemo_review` -> `ok: built cli.main -> /tmp/hemo_review` (exit 0)
 - **Assumptions or Contract Questions:**
   - All Phase 6 changes remain uncommitted for the user to commit or test directly. Live window rendering (`./hemo ui [file]`) is ready for manual user testing under WSLg (`DISPLAY=:0`).
+
+## [P7A] - Gridlines On/Off & Surface Rendering Foundation
+- **Date / Agent:** 2026-12-23 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P7A - `src/commands/`, `src/ui/state/`, `src/ui/native/`, `tests/`, `docs/CONTRACTS.md`
+- **Files Created / Modified:**
+  - `src/commands/commands.blood` (added `CommandKind.Gridlines`, registry spec `gridlines [on|off]`, completion candidates `on`/`off`, `cmd_gridlines` handler, `UiHints.gridlines: Option<bool>` + `UiHints.toggle_gridlines: bool`)
+  - `src/ui/state/state.blood` (`UiState.show_gridlines = true`, `ViewportSnapshot.show_gridlines`, `apply_command_result` hints + `gridlines: on/off` status, `:gridlines [on|off]` help entry)
+  - `src/ui/native/view.blood` (`FrameView.show_gridlines`)
+  - `src/ui/native/app.blood` (split surface box/text styles; grid header/cell/status containers now use `v.row` wrappers with `v.decorative()` on containers and inner text nodes; gridlines drive 1.0pt `0x34343c` borders on normal cells, 0.0pt when off while headers/active/selection borders stay)
+  - `tests/commands_test.blood` (registry/help/completion counts updated to 22; gridlines command/hints/completion/help tests)
+  - `tests/ui_state_test.blood` (gridlines default/toggle/on/off/bad-arg/help tests)
+  - `tests/ui_native_test.blood` (gridlines frame + `ui.Scene` draw test)
+  - `docs/CONTRACTS.md` (documented `gridlines` command and `UiHints` fields)
+  - `HANDOFF_LOG.md`
+- **Tests Run:**
+  - `blood.exe check` -> `ok: check`
+  - `blood.exe lint` -> `ok: 0 lint findings`
+  - `blood.exe test` -> `ok listed=0 picked=220 executed=220 passed=220 failed=0 skipped=0 refused=0`
+  - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe`
+- **Assumptions / Contract Questions:** None. `gridlines` remains excluded from the `hemo mutate` allowed-command list (`E_COMMAND_REJECTED`).
+
+## [P7B] - Minimal Active-Cell Outline & Active Row/Column Highlight
+- **Date / Agent:** 2026-12-23 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P7B - `src/ui/native/` (`view.blood`, `app.blood`)
+- **Files Created / Modified:**
+  - `src/ui/native/view.blood` (`ColumnHeader`/`RowHeader` gained `pub active: bool` and `pub in_selection: bool`; builders derive them from `snapshot.active` and the normalized Visual selection)
+  - `src/ui/native/app.blood` (active cell now uses muted `0x222229` fill with 2.0pt `color_accent()` outline in Normal/Insert and `color_selection_edge()` in Visual; faint `0x16161b` active-row/column crosshair for unselected/unfilled cells; explicit fills and Visual selection fills take precedence; active headers use `0x2d2d36` bg/bright text/`0x52525e` border; selected headers use `0x251d2b` bg/brighter text; normal headers unchanged)
+  - `tests/ui_native_test.blood` (header `active`/`in_selection` test across `h/j/k/l`, `gg`, `G`, Visual selection and exit, plus `ui.Scene` render check)
+  - `HANDOFF_LOG.md`
+- **Tests Run:**
+  - `blood.exe check` -> `ok: check`
+  - `blood.exe lint` -> `ok: 0 lint findings`
+  - `blood.exe test` -> `ok listed=0 picked=221 executed=100 passed=221 failed=0 skipped=0 refused=0 cached=121`
+  - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe`
+- **Assumptions / Contract Questions:** Active header styling takes precedence over Visual-selected styling when a header is both active and in the selection.
+
+## [P7C] - Keyboard-Driven Top Menu Bar (File, Edit, View, Settings, Help)
+- **Date / Agent:** 2026-12-23 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P7C - `src/ui/native/menubar.blood`, `src/ui/native/app.blood`, `tests/`, `README.md`
+- **Files Created / Modified:**
+  - `src/ui/native/menubar.blood` (new; `MENU_BAR_HEIGHT_PT = 26.0`, `MenuSection`/`MenuState` definitions and open/move helpers, File/Edit/View/Settings/Help item tables with `[x]`/`[ ]` gridlines checkbox, activation routing solely through `execute_command_line` or shared Command/Search/Help modes, keyboard navigation/wrapping, and top-bar/dropdown draw helpers using `color_surface()`/`color_border()`/`color_accent()`)
+  - `src/ui/native/app.blood` (added `HostKey.F10` + key mappings, `mods_alt()` via `mac_mods(4u32)`, Alt+f/e/v/s/h and F10 bindings in Normal/Visual, `AppState.menu`, `MENU_BAR_HEIGHT_PT` subtraction in `viewport_for_window`, `draw_menu_bar` call at top of `root`, and menu-aware key routing in `on`; exposed palette helpers for reuse within namespace)
+  - `tests/ui_native_test.blood` (added top menu bar `ui.Scene` test covering Alt+f/Alt+v, Down/Up/j/k wrapping, Right/Left/l/h sections, View -> Gridlines Enter toggle, Gridlines checkbox `[x]`/`[ ]`, Esc close, File -> Open prefills `"e "` + focuses `COMMAND_FIELD_KEY`, and F10 open/close; added `menubar.blood` to source-hygiene scan)
+  - `tests/e2e/parity_test.blood` (source file count assertions `22`/`23` -> `23`/`24` for `menubar.blood`)
+  - `README.md` (documented top menu bar Alt/F10 shortcuts, navigation, File -> Open prefill, View -> Gridlines checkbox, and `:gridlines` in command reference)
+  - `HANDOFF_LOG.md`
+- **Tests Run:**
+  - `blood.exe check` -> `ok: check`
+  - `blood.exe lint` -> `ok: 0 lint findings`
+  - `blood.exe test` -> `ok listed=0 picked=222 executed=100 passed=222 failed=0 skipped=0 refused=0 cached=122`
+  - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe`
+  - CLI smoke: `hemo.exe mutate <tmp> --cmd "gridlines off"` -> exit 1 with `E_COMMAND_REJECTED`
+- **Assumptions / Contract Questions:** Menus open from Normal/Visual only via Alt+letter or F10; menu items are decorative presentation nodes and do not add focus targets. Settings format/copy/clear commands target the current Visual selection when present, otherwise the active cell. `F10` toggles the menu bar open on File / closed.

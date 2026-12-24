@@ -27,12 +27,16 @@ pub struct ColumnHeader {
     pub col: model.Col
     pub label: str
     pub width: u16
+    pub active: bool
+    pub in_selection: bool
 }
 
 pub struct RowHeader {
     pub row: model.Row
     pub label: str
     pub height: u16
+    pub active: bool
+    pub in_selection: bool
 }
 
 pub struct CellView {
@@ -111,6 +115,7 @@ pub struct FrameView {
     pub status_line: str
     pub status_message: str
     pub status_level: hemo_ui.state.StatusLevel
+    pub show_gridlines: bool
     pub pending_g: bool
     pub overlay: hemo_ui.state.OverlayKind
     pub editor: Option<EditorOverlayView>
@@ -209,6 +214,26 @@ fn row_from_u64(v: u64) -> Option<model.Row> {
 // Header/overlay builders (all data comes from the snapshot)
 // ---------------------------------------------------------------------------
 
+fn col_in_selection(snapshot: hemo_ui.state.ViewportSnapshot, col: model.Col) -> bool {
+    match snapshot.selection {
+        .Some(r) => {
+            let c = col.to_u64()
+            c >= r.start.col.to_u64() && c <= r.end.col.to_u64()
+        }
+        .None => false
+    }
+}
+
+fn row_in_selection(snapshot: hemo_ui.state.ViewportSnapshot, row: model.Row) -> bool {
+    match snapshot.selection {
+        .Some(r) => {
+            let rw = row.to_u64()
+            rw >= r.start.row.to_u64() && rw <= r.end.row.to_u64()
+        }
+        .None => false
+    }
+}
+
 pub fn build_column_headers(state: hemo_ui.state.UiState, snapshot: hemo_ui.state.ViewportSnapshot) -> Vec<ColumnHeader> {
     let out: Vec<ColumnHeader> = []
     let origin = snapshot.viewport_origin.col.to_u64()
@@ -221,6 +246,8 @@ pub fn build_column_headers(state: hemo_ui.state.UiState, snapshot: hemo_ui.stat
                 col: col
                 label: model.format_col(col)
                 width: column_width(state, col)
+                active: col == snapshot.active.col
+                in_selection: col_in_selection(snapshot, col)
             })
             .None => {}
         }
@@ -241,6 +268,8 @@ pub fn build_row_headers(state: hemo_ui.state.UiState, snapshot: hemo_ui.state.V
                 row: row
                 label: model.format_row(row)
                 height: row_height(state, row)
+                active: row == snapshot.active.row
+                in_selection: row_in_selection(snapshot, row)
             })
             .None => {}
         }
@@ -444,6 +473,7 @@ pub fn frame_from_snapshot(snapshot: hemo_ui.state.ViewportSnapshot, state: hemo
         status_line: snapshot.status_line.clone()
         status_message: snapshot.status_message.clone()
         status_level: snapshot.status_level
+        show_gridlines: snapshot.show_gridlines
         pending_g: snapshot.pending_g
         overlay: snapshot.overlay
         editor: editor_overlay(snapshot)

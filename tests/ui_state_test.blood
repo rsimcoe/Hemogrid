@@ -1271,3 +1271,51 @@ test "ui: golden external prompt and sparse scrolled snapshot" {
         assert text == golden
     }
 }
+
+// ---------------------------------------------------------------------------
+// Gridlines view preference
+// ---------------------------------------------------------------------------
+
+test "ui: gridlines default on and :gridlines toggles or sets the snapshot preference" {
+    provide { effects.MockFs, std.sys.Host } {
+        let st = UiState.empty()
+        assert st.show_gridlines
+        assert render_snapshot(st).show_gridlines
+
+        let entries = key_help_entries()
+        let found_help = false
+        for e in entries {
+            if e.keys == ":gridlines [on|off]" && e.description.contains("gridlines") {
+                found_help = true
+            }
+        }
+        assert found_help
+
+        run_cmd(mut st, "gridlines off")
+        assert !st.show_gridlines
+        assert render_snapshot(st).show_gridlines == false
+        assert st.status_message == "gridlines: off"
+        assert st.status_level == .Info
+
+        run_cmd(mut st, "gridlines")
+        assert st.show_gridlines
+        assert render_snapshot(st).show_gridlines
+        assert st.status_message == "gridlines: on"
+
+        run_cmd(mut st, "gridlines")
+        assert !st.show_gridlines
+        assert st.status_message == "gridlines: off"
+
+        run_cmd(mut st, "gridlines on")
+        assert st.show_gridlines
+        assert st.status_message == "gridlines: on"
+
+        run_cmd(mut st, "gridlines off")
+        assert !st.show_gridlines
+        run_cmd(mut st, "gridlines bogus")
+        assert st.status_level == .Error
+        assert st.status_message.contains("E_INVALID_ARG")
+        assert !st.show_gridlines
+        assert !st.session.dirty
+    }
+}
