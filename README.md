@@ -33,6 +33,17 @@ Notes:
 - Native UI build: the same `blood build cli.main -o hemo` compiles the desktop window shell. Launch it with `./hemo ui` or `./hemo ui budget.hemo` (requires a display/WSLg). All other invocations are headless CLI commands.
 - **Windows-native note:** a Windows-native Blood 0.0.19 installation is not present on this machine, so Windows-native execution was not verified here. With a native Blood toolchain, the equivalent commands are `blood check`, `blood test`, `blood build cli.main -o hemo.exe`, `.\hemo.exe check ...`, and `.\hemo.exe ui [file]` from the repository root.
 
+## Automated native UI tests (WinApp CLI)
+
+The keyboard-only native window shell is tested end-to-end by `tests/winapp/`. Install the WinApp CLI, then run the suite from the repository root in an unlocked interactive Windows desktop session (the harness sends foreground keyboard input, so locked desktops and non-interactive sessions cannot receive it):
+
+```powershell
+winget install Microsoft.winappcli --source winget
+powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1
+```
+
+Options: `-Build` builds `hemo.exe` first via Blood (`blood build cli.main -o hemo.exe`), `-Filter <text>` runs only matching `NN_*.ps1` files (for example `-Filter 04_commands_menus_overlays`), and `-CaptureScreenshots` saves step screenshots under `tests/winapp/artifacts/<timestamp>/`. Each test uses an isolated temporary `.hemo` workbook, drives keyboard input only, verifies results through `hemo.exe check`/`read` and canonical file contents, and stops its session in `finally`; the runner reports and cleans up any orphan `hemo.exe` processes.
+
 ## `.hemo 1` workbook format
 
 A minimal valid budget workbook (canonical ordering is one declaration per line; load accepts any order):

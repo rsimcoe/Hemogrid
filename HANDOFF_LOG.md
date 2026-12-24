@@ -738,3 +738,65 @@ Each agent MUST append an entry here before ending its session.
   - `Assert-HemoCell` compares `-InputText` to input value text (text/formula literal, invariant number, lowercase bool), `-Value` to evaluated value, `-Display` to exact display string, and `-ErrorCode` (e.g. `#DIV/0!`, `#CIRC!`) to the error code.
   - `Resolve-BloodPath` checks PATH, repo-root `blood.exe`, `%USERPROFILE%\blood-win\blood.exe` (Blood location on this machine), and `BLOOD_EXE` for `-Build`.
   - Temp workspaces remain under `%TEMP%` for post-run debugging; artifacts are git-ignored.
+
+## [P8B] - WinApp CLI Automated Tests — Data Entry, Formulas & Keyboard Navigation
+- **Date / Agent:** 2026-12-23 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P8B - `tests/winapp/02_data_entry_and_nav.ps1`
+- **Files Created / Modified:**
+  - `tests/winapp/02_data_entry_and_nav.ps1` (new keyboard-only WinApp test with 5 cases, each using an isolated temp `.hemo` workbook and `Stop-HemoSession` in `finally`):
+    - `NormalLetterMotionsAndJumps`: `h/j/k/l`, `gg`, `G`, `Home`, `End` exact landing verified via typed markers
+    - `ArrowMotions`: `left/right/up/down` exact landing verified via typed markers
+    - `InsertCommitAndCancel`: Insert via `i`/`Enter`, `Esc` commit, `Ctrl+c` cancel/restore, `Enter`/`Shift+Enter`/`Tab`/`Shift+Tab` commit-and-move
+    - `DataEntryAndRecalculation`: text/numbers/bool/formulas, exact input/value/display/type assertions via `hemo check` + `hemo read`, then `B2` edit (`1200` -> `1500`) with dependent recalculation (`B4` `1550.5` -> `1850.5`, `B6` `3101` -> `3701`)
+    - `InvalidFormulaRejection`: valid `=10+5` in `C1`, invalid `=SUM(` rejected via both `Enter` and `Esc`, `C1` preserved, `hemo check` exit 0
+  - `HANDOFF_LOG.md`
+- **Tests Run:**
+  - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1 -Filter 02_data_entry_and_nav` -> `02_data_entry_and_nav.ps1` passed, 5/5 cases passed, 0 failed, 0 orphan `hemo.exe` processes.
+  - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1` -> `2 passed, 0 failed, 2 total` (`01_smoke.ps1`, `02_data_entry_and_nav.ps1`), 0 orphan `hemo.exe` processes.
+  - Runtime note: the agent shell runs hidden, so Windows denied foreground activation for the 2nd+ `hemo.exe` window; both verification runs above were launched through a visible PowerShell host (`Start-Process powershell.exe ... -Wait` with redirected output). `tests/winapp/02_data_entry_and_nav.ps1` contains no focus/pointer workarounds and imports the updated `HemogridWinApp.psm1` (commit `511e2d2`).
+- **Assumptions or Contract Questions:**
+  - `hemo` CLI helpers are used after `:w` to assert exact saved state; `Assert-HemoCellKind` additionally checks `input.kind`/`value.kind` from `hemo read` JSON so exact types (`text`, `number`, `bool`, `formula`) are enforced.
+  - No files under `src/` or `tests/winapp/HemogridWinApp.psm1` were modified.
+  - No contract questions; `hemo.exe` CLI and harness behavior matched the documented contracts.
+
+## [P8C] - WinApp CLI Automated Tests — Visual Selection, Copy/Paste, Clear & Undo/Redo
+- **Date / Agent:** 2026-12-24 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P8C - `tests/winapp/03_visual_clipboard_undo.ps1`
+- **Files Created / Modified:**
+  - `tests/winapp/03_visual_clipboard_undo.ps1` (new keyboard-only WinApp test with 5 cases, each using an isolated temp `.hemo` workbook and `Stop-HemoSession` in `finally`):
+    - `VisualCopyPasteTopLeft`: seed A1:B2 numbers, Visual `v` + `l` + `j`, `y`, move to D3, `p`; verifies 2x2 block pasted at D3:E4 (not paste-after) with exact values through `hemo check`/`hemo read`
+    - `FormulaReferenceTranslation`: seed formulas `C1: =A1+$B$1`, `C2: =A$1+$B2`, copy `C1:C2` with Visual `y`, paste at `D2`; verifies `D2: =B2+$B$1` (30) and `D3: =B$1+$B3` (40), formula kinds and original formula values
+    - `VisualClearContents`: Visual-select `A1:B1` and `d`; verifies A1/B1 absent while `C1`, `A2`, `B2`, `C2` remain at original addresses (no row/column shift)
+    - `VisualClearUndoRedo`: Visual-clear `A1:B2` (one multi-cell transaction), save, single `u` restores all four values, save, `Ctrl+r` reapplies the clear, save; exact state asserted after each `:w`
+    - `VisualFormatCommand`: Visual-select `B2:B3`, `:` then `format currency`; verifies `num_fmt == currency` on B2/B3 (B1 stays `general`), displays `$1200.00` / `$350.50`, and canonical `format B2 currency` / `format B3 currency` lines
+  - `HANDOFF_LOG.md`
+- **Tests Run:**
+  - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1 -Filter 03_visual_clipboard_undo` -> `03_visual_clipboard_undo.ps1` passed, 5/5 cases passed, 0 failed, 0 orphan `hemo.exe` processes.
+  - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1` -> `3 passed, 0 failed, 3 total` (`01_smoke.ps1`, `02_data_entry_and_nav.ps1`, `03_visual_clipboard_undo.ps1`), 0 orphan `hemo.exe` processes.
+  - Hygiene scan of `tests/winapp/03_visual_clipboard_undo.ps1` for denied naming/pointer terms: 0 matches.
+  - Runtime note: verification runs were launched through a visible PowerShell host because the hidden agent shell cannot retain foreground activation across consecutive `hemo.exe` UI launches; the test file contains no focus or pointer workarounds.
+- **Assumptions or Contract Questions:**
+  - Exact saved state is asserted with `Assert-HemoCell`, `Read-HemoRange`-based kind/style/count/absence helpers, `hemo check`, and canonical file line checks; no files under `src/` or `tests/winapp/HemogridWinApp.psm1` were modified.
+  - No contract questions; observed paste translation, Visual targeting, clearing, undo/redo and format behavior matched `docs/CONTRACTS.md` and `docs/PRODUCT_GUIDE.md`.
+
+## [P8D] - WinApp CLI Automated Tests: Command Bar, Top Menu Bar, Search, Help & External Changes
+- **Date / Agent:** 2026-12-24 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P8D - `tests/winapp/04_commands_menus_overlays.ps1`
+- **Files Created / Modified:**
+  - `tests/winapp/04_commands_menus_overlays.ps1` (new keyboard-only WinApp test with 6 cases, each using an isolated temp `.hemo` workbook and `Stop-HemoSession` in `finally`):
+    - `CommandBarAndCompletion`: `:set`, `:goto` (verified by typing at C5), `:width`, `:height`, `:format`, Tab completion `:for<Tab>` -> `format`, `Esc` cancel of partial `set B2 999`, `:w`, exact canonical file incl. formats/width/height, and `hemo read`/`check` assertions
+    - `KeyboardMenuBar`: `F10` and `Ctrl+v` menu open, `Left`/`Right`/`h`/`l` section navigation, `Down`/`Up`/`j`/`k` item navigation/wrapping, View -> Gridlines toggle via `Enter`, `Esc` closing `Ctrl+e` menu without losing Visual selection (`d` then clears A1:B1 and saved state shows only C1), and File -> Open `Enter` prefilling `value="e "` in the command bar then cancelled by `Esc`; optional screenshots under `-CaptureScreenshots`
+    - `SearchModeNavigation`: `/alpha` first-match jump to A2 proven via clear/save/read, undo restore, `n` jump to B5, Insert replacement to `"found"`, exact canonical state with A2 still `"alpha"`
+    - `HelpOverlay`: `?` overlay, filter `grid` (asserts matching `gridlines` entry and filtered-out unrelated entry), `Backspace`, optional screenshots, `Esc` close, subsequent Normal-mode edit + `:w` with canonical A1 assertion
+    - `ExternalChangeSaveConflict`: unsaved UI edit + external `hemo.exe mutate`, `:w` refuses conflict leaving external canonical file untouched, `:w!` force-saves UI buffer with exact canonical assertions
+    - `ExternalChangeReload`: unsaved UI edit + external `hemo.exe mutate` to A1/C3, `:e!` reload discards UI edit, edit B1 + `:w` persists with externally written A1/C3, exact canonical state
+  - `README.md` (added concise "Automated native UI tests (WinApp CLI)" section with install command, runner invocation, `-Build`, `-Filter`, `-CaptureScreenshots`, isolated temp workbooks, canonical/CLI verification, orphan cleanup and unlocked interactive desktop requirement)
+  - `HANDOFF_LOG.md`
+- **Tests Run:**
+  - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1 -Filter 04_commands_menus_overlays` -> `04_commands_menus_overlays.ps1` passed, 6/6 cases passed, 0 failed, 0 orphan `hemo.exe` processes.
+  - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1` -> `4 passed, 0 failed, 4 total` (`01_smoke.ps1`, `02_data_entry_and_nav.ps1`, `03_visual_clipboard_undo.ps1`, `04_commands_menus_overlays.ps1`), 0 orphan `hemo.exe` processes.
+  - Hygiene scan of `tests/winapp/04_commands_menus_overlays.ps1` for denied naming/pointer/click terms: 0 matches.
+  - Runtime note: verification runs were launched through a visible PowerShell host because the hidden agent shell cannot retain foreground activation across consecutive `hemo.exe` UI launches; the test file contains no focus or pointer workarounds.
+- **Assumptions or Contract Questions:**
+  - View -> Gridlines is an unpersisted view preference and menu/dropdown labels are not exposed by `winapp ui inspect`, so the menu case verifies menu execution through menu close + Normal-mode behavior, exact unchanged workbook before edits, and the subsequent Visual clear; optional screenshots capture the open menu when `-CaptureScreenshots` is enabled.
+  - No files under `src/` or `tests/winapp/HemogridWinApp.psm1` were modified; no contract questions, all observed behavior matched `docs/CONTRACTS.md` and `docs/PRODUCT_GUIDE.md`.
