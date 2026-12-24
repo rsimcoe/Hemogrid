@@ -693,3 +693,48 @@ Each agent MUST append an entry here before ending its session.
   - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe`
   - CLI smoke: `hemo.exe mutate <tmp> --cmd "gridlines off"` -> exit 1 with `E_COMMAND_REJECTED`
 - **Assumptions / Contract Questions:** Menus open from Normal/Visual only via Alt+letter or F10; menu items are decorative presentation nodes and do not add focus targets. Settings format/copy/clear commands target the current Visual selection when present, otherwise the active cell. `F10` toggles the menu bar open on File / closed.
+
+
+## [P7-Review] - Windows Menu Shortcut Patch & Menu Esc Fix (`src/ui/native/`)
+- **Date / Agent:** 2026-12-23 / Review Agent
+- **Task ID & Module:** P7-Review - `src/ui/native/app.blood`, `src/ui/native/menubar.blood`, `README.md`
+- **Files Created / Modified:**
+  - `src/ui/native/app.blood` (bound `Ctrl+f/e/v/s/h` via `mods_primary()` alongside `Alt+f/e/v/s/h` and `F10` because Blood 0.0.19 Win32 `shell_win.c:1313` only emits letter chords for `UI_MOD_CMD`/`UI_MOD_CTRL`, not `UI_MOD_OPT`)
+  - `src/ui/native/menubar.blood` (added `Ctrl+f/e/v/s/h` section switching when menu is open; removed `menu_close_to_normal` so `Esc`/`Ctrl+c` closes the menu without cancelling Visual selection; added right-aligned `F10 / Ctrl+F,E,V,S,H` hint to the top bar)
+  - `README.md` (documented `F10` and `Ctrl+f/e/v/s/h` menu shortcuts)
+  - `HANDOFF_LOG.md`
+- **Tests Run (Windows native, Blood 0.0.19):**
+  - `blood.exe check` -> `ok: check`
+  - `blood.exe lint` -> `ok: 0 lint findings`
+  - `blood.exe test tests/ui_native_test.blood` -> `21 passed, 0 failed, 0 skipped`
+  - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe`
+- **Assumptions or Contract Questions:**
+  - None. `Alt+f/e/v/s/h` bindings remain in place for hosts that deliver `UI_MOD_OPT` letter chords.
+
+## [P8A] - WinApp CLI Setup, Preflight Spike & PowerShell UI Test Harness
+- **Date / Agent:** 2026-12-23 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P8A - `tests/winapp/`, `.gitignore` (`tests/winapp/artifacts/`), `HANDOFF_LOG.md`
+- **Files Created / Modified:**
+  - `tests/winapp/HemogridWinApp.psm1` (new reusable PowerShell 5.1 harness module: `Assert-WinAppReady`, `New-HemoTestWorkspace`, `Start-HemoSession`, `Stop-HemoSession`, `Send-HemoKeys`, `Send-HemoText`, `Save-HemoScreenshot`, `Get-HemoUiTree`, `Invoke-HemoCli`, `Read-HemoRange`, `Assert-HemoCell`, `Assert-HemoTrue`; keyboard-only, no pointer wrappers)
+  - `tests/winapp/run_winapp_tests.ps1` (new sequential runner: discovers `[0-9][0-9]_*.ps1`, `-Filter`, `-CaptureScreenshots`, `-Build`, per-test pass/fail + duration, failure screenshots, orphan-process check)
+  - `tests/winapp/01_smoke.ps1` (new smoke test: temp `.hemo`, launch UI, inspect tree contains `Hemogrid`, type `Hello Hemogrid` in A1, save/quit, verify clean exit + `hemo check` + `Assert-HemoCell`)
+  - `.gitignore` (added `tests/winapp/artifacts/`)
+  - `HANDOFF_LOG.md`
+- **Preflight / Verified WinApp Findings (for P8B-P8D):**
+  - Installed `Microsoft.WinAppCli` 0.9.0 via `winget install Microsoft.winappcli --source winget`; `winapp --version` -> `0.9.0`; `winapp ui --help` works.
+  - **Targeting flags:** use `-w <hwnd>` for every `winapp ui` call. `hemo.exe ui <file>` creates two top-level windows on the same PID: `HWND` `"Hemogrid"` (`BloodUiWindowClass`) and a `ConsoleWindowClass` window. `-a hemo` and `-a <pid>` auto-select the largest window with a warning; `-a Hemogrid` targets the Hemogrid window for `send-keys`/`screenshot`/`status`, but `inspect -a Hemogrid` still includes both process windows. `-w <hwnd>` restricts `inspect` to the Hemogrid tree. Harness gets HWND from `Process.MainWindowHandle` after polling until `MainWindowTitle -eq "Hemogrid"`.
+  - **`winapp ui inspect -w <hwnd>` output:** `Window "Hemogrid"` (`BloodUiWindowClass`) -> `TitleBar "Hemogrid"` (System menu, Minimize/Maximize/Close) -> `Group` -> `DataGrid` (9 elements at default depth 4). The tree is shallow and does NOT expose cell values, mode, editor or status text; verify workbook state through the saved `.hemo` file + `hemo read`/`hemo check`, and use inspect only for window/root presence. `winapp ui search` against the tree likewise has no cell content.
+  - **Verified `--via` transport:** `--via send-input` (module default) reliably delivered `--verbatim` literal text (spaces/punctuation), named keys `enter`, `tab`, `escape`, `backspace`, arrows (`left`/`right`/`up`/`down`), `f10`, and chords `ctrl+r`, `ctrl+f`, `ctrl+c`, `shift+enter`, `shift+tab`. It requires the target window ready and foreground: the harness waits for HWND + successful `inspect`, calls `WScript.Shell.AppActivate(pid)`, then sends; a key sent before focus was ready could be dropped.
+  - **`--via post-message` (NOT used):** delivered unmodified characters, `:`, `escape`, `enter`; Shift was not honored (`shift+tab` behaved as `tab` moving right; `shift+enter` behaved as `enter` moving down).
+  - Agent-shell PATH here omitted `%LOCALAPPDATA%\Microsoft\WindowsApps`; the module resolves `winapp.exe` there and prepends its folder to PATH when `Get-Command winapp` misses it.
+- **Tests Run:**
+  - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1 -Build` -> `1 passed, 0 failed`, exit `0`, 0 orphan `hemo.exe` processes.
+  - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1 -Filter smoke -CaptureScreenshots` -> `1 passed, 0 failed`, screenshots written to ignored `tests/winapp/artifacts/<run>/`, 0 orphans.
+  - `blood.exe check` -> `ok: check`
+  - `blood.exe lint` -> `ok: 0 lint findings`
+  - `blood.exe test` -> `ok listed=0 picked=222 executed=222 passed=222 failed=0 skipped=0 refused=0`
+- **Assumptions or Contract Questions:**
+  - `send-input` is foreground/OS-wide input, so UI tests must run sequentially (the runner does) and each test activates its own launched window.
+  - `Assert-HemoCell` compares `-InputText` to input value text (text/formula literal, invariant number, lowercase bool), `-Value` to evaluated value, `-Display` to exact display string, and `-ErrorCode` (e.g. `#DIV/0!`, `#CIRC!`) to the error code.
+  - `Resolve-BloodPath` checks PATH, repo-root `blood.exe`, `%USERPROFILE%\blood-win\blood.exe` (Blood location on this machine), and `BLOOD_EXE` for `-Build`.
+  - Temp workspaces remain under `%TEMP%` for post-run debugging; artifacts are git-ignored.
