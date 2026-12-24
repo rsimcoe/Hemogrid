@@ -288,8 +288,13 @@ function Start-HemoSession {
     $env:WINAPP_CLI_TELEMETRY_OPTOUT = '1'
 
     $fullPath = [System.IO.Path]::GetFullPath($FilePath)
-    $argLine = 'ui "' + $fullPath + '"'
-    $process = Start-Process -FilePath $script:HemoExe -ArgumentList $argLine -WorkingDirectory $script:RepoRoot -PassThru
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $script:HemoExe
+    $startInfo.Arguments = 'ui ' + (ConvertTo-CommandLineArgument $fullPath)
+    $startInfo.WorkingDirectory = $script:RepoRoot
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $process = [System.Diagnostics.Process]::Start($startInfo)
 
     try {
         $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
