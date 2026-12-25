@@ -54,7 +54,13 @@ fn a11y_selection_text(snapshot: hemo_ui.state.ViewportSnapshot) -> Option<str> 
 
 pub fn accessibility(snapshot: hemo_ui.state.ViewportSnapshot) -> AccessibilityDescriptor {
     let active = snapshot.active
-    let addr_text = model.format_cell_addr(active)
+    let raw_addr = model.format_cell_addr(active)
+    let addr_text: str = ""
+    if snapshot.active_sheet_name.len() > 0 {
+        std.text.push(mut addr_text, snapshot.active_sheet_name)
+        std.text.push(mut addr_text, "!")
+    }
+    std.text.push(mut addr_text, raw_addr)
     let row_number = active.row.to_u64() + 1
     let col_number = active.col.to_u64() + 1
     let col_letters = model.format_col(active.col)

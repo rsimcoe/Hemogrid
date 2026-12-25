@@ -11,15 +11,51 @@ pub const PERCENT_DECIMALS: u8 = 2
 pub struct UndoEntry {
     pub before: Vec<model.PrimitiveMutation>
     pub after: Vec<model.PrimitiveMutation>
+    // Active-sheet snapshots for sheet lifecycle transactions; None for
+    // ordinary cell edits so undo never changes the selected sheet.
+    pub before_active: Option<model.SheetId>
+    pub after_active: Option<model.SheetId>
 }
 
 pub struct Engine {
     pub workbook: model.Workbook
-    pub values: Map<model.CellAddr, model.Value>
-    pub asts: Map<model.CellAddr, model.Expr>
+    pub values: Map<model.CellKey, model.Value>
+    pub asts: Map<model.CellKey, model.Expr>
     pub graph: deps.DepGraph
     pub undo_stack: Vec<UndoEntry>
     pub redo_stack: Vec<UndoEntry>
+}
+
+// Read-only ValueLookup implementation for the evaluator. It resolves the
+// active cell's sheet plus cross-sheet references by case-insensitive sheet
+// name against a snapshot of the workbook's sheet names.
+pub struct EngineLookup {
+    pub sheet: model.SheetId
+    pub sheet_names: Vec<str>
+    pub values: Map<model.CellKey, model.Value>
+}
+
+impl eval.ValueLookup for EngineLookup {
+    fn get_value(lookup: Self, addr: model.CellAddr) -> model.Value {
+        let key = model.CellKey { sheet: lookup.sheet, addr: addr }
+        match lookup.values.lookup(key) {
+            .Some(v) => v
+            .None => model.Value.Empty
+        }
+    }
+
+    fn get_sheet_value(lookup: Self, sheet: str, addr: model.CellAddr) -> model.Value {
+        match find_sheet_in_names(lookup.sheet_names, sheet) {
+            .Some(idx) => {
+                let key = model.CellKey { sheet: sheet_id_of(idx), addr: addr }
+                match lookup.values.lookup(key) {
+                    .Some(v) => v
+                    .None => model.Value.Empty
+                }
+            }
+            .None => model.Value.Error(model.ErrorCode.Ref)
+        }
+    }
 }
 
 pub struct TransactionResult {
@@ -122,6 +158,119 @@ priv fn addr_of(col: u32, row: u32) -> model.CellAddr {
     model.CellAddr { col: col_of(col), row: row_of(row) }
 }
 
+priv fn sheet_id_of(index: u64) -> model.SheetId {
+    match model.SheetId.check(index.to_u32()) {
+        .Some(v) => v
+        .None => {
+            let z: model.SheetId = 0
+            z
+        }
+    }
+}
+
+priv fn find_sheet_in_names(names: Vec<str>, query: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < names.len() {
+        if model.sheet_names_equal_ci(names[i], query) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn fresh_sheet_name(e: Engine) -> str {
+    let n: u64 = 2
+    while true {
+        let candidate: str = "Sheet"
+        std.text.push_u64(mut candidate, n)
+        match e.workbook.find_sheet_index(candidate) {
+            .Some(_) => {}
+            .None => return candidate
+        }
+        n += 1
+    }
+    "Sheet1"
+}
+
+priv fn parse_sheet_index(query: str) -> Option<u64> {
+    if query.len() == 0 {
+        return .None
+    }
+    let value: u64 = 0
+    let i: u64 = 0
+    while i < query.len() {
+        let b = query.byte(i)
+        if b < 48 || b > 57 {
+            return .None
+        }
+        if value > 1000000000 {
+            return .None
+        }
+        let d: u64 = (b - 48).to_u64()
+        value = value * 10 + d
+        i += 1
+    }
+    if value < 1 {
+        return .None
+    }
+    .Some(value)
+}
+
+priv fn sheets_inserted(sheets: Vec<model.Sheet>, index: u64, sheet: model.Sheet) -> Vec<model.Sheet> {
+    let at = if index > sheets.len() { sheets.len() } else { index }
+    let out: Vec<model.Sheet> = []
+    let i: u64 = 0
+    while i < sheets.len() {
+        if i == at {
+            out.push(sheet.clone())
+        }
+        out.push(sheets[i].clone())
+        i += 1
+    }
+    if at >= sheets.len() {
+        out.push(sheet.clone())
+    }
+    out
+}
+
+priv fn sheet_removed(sheets: Vec<model.Sheet>, index: u64) -> Vec<model.Sheet> {
+    let out: Vec<model.Sheet> = []
+    let i: u64 = 0
+    while i < sheets.len() {
+        if i != index {
+            out.push(sheets[i].clone())
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn rejected(code: str, message: str) -> TransactionResult {
+    let diags: Vec<model.Diagnostic> = [model.Diagnostic.new(code, message)]
+    TransactionResult { committed: false, mutations_applied: 0, diagnostics: diags }
+}
+
+priv fn is_sheet_mutation(m: model.PrimitiveMutation) -> bool {
+    match m {
+        .AddSheet { .. } => true
+        .RemoveSheet { .. } => true
+        .RenameSheet { .. } => true
+        _ => false
+    }
+}
+
+priv fn sorted_unique_keys(mut xs: Vec<model.CellKey>) -> Vec<model.CellKey> {
+    xs.sort_by { a, b => cmp_cell_key(a, b) }
+    let out: Vec<model.CellKey> = []
+    for k in xs {
+        if out.len() == 0 || out[out.len() - 1] != k {
+            out.push(k)
+        }
+    }
+    out
+}
+
 priv fn active_index(e: Engine) -> u64 {
     let a = e.workbook.active_sheet.to_u64()
     if a < e.workbook.sheets.len() {
@@ -176,17 +325,6 @@ priv fn cmp_cell_key(a: model.CellKey, b: model.CellKey) -> std.Ordering {
 
 priv fn cmp_clip_cell(a: ClipCell, b: ClipCell) -> std.Ordering {
     cmp_addr(model.CellAddr { col: a.offset_col, row: a.offset_row }, model.CellAddr { col: b.offset_col, row: b.offset_row })
-}
-
-priv fn sorted_unique_addrs(mut xs: Vec<model.CellAddr>) -> Vec<model.CellAddr> {
-    xs.sort_by { a, b => cmp_addr(a, b) }
-    let out: Vec<model.CellAddr> = []
-    for a in xs {
-        if out.len() == 0 || out[out.len() - 1] != a {
-            out.push(a)
-        }
-    }
-    out
 }
 
 priv fn with_cell(d: model.Diagnostic, addr: model.CellAddr) -> model.Diagnostic {
@@ -267,9 +405,27 @@ pub fn cell_input(e: Engine, addr: model.CellAddr) -> model.CellInput {
 }
 
 pub fn cell_value(e: Engine, addr: model.CellAddr) -> model.Value {
-    match e.values.get_cloned(addr) {
+    let key = active_key(e, addr)
+    match e.values.get_cloned(key) {
         .Some(v) => v
         .None => input_value(cell_input(e, addr))
+    }
+}
+
+priv fn value_at_key(e: Engine, key: model.CellKey) -> model.Value {
+    match e.values.get_cloned(key) {
+        .Some(v) => v
+        .None => {
+            let si = key.sheet.to_u64()
+            if si < e.workbook.sheets.len() {
+                match e.workbook.sheets[si].inputs.get_cloned(key.addr) {
+                    .Some(inp) => input_value(inp)
+                    .None => model.Value.Empty
+                }
+            } else {
+                model.Value.Empty
+            }
+        }
     }
 }
 
@@ -375,34 +531,88 @@ pub fn format_value(value: model.Value, style: model.Style) -> str {
 // Evaluation helpers
 // ---------------------------------------------------------------------------
 
-priv fn eval_formula(e: Engine, addr: model.CellAddr, ast: model.Expr) -> model.Value {
-    let refs = formula.extract_refs(ast)
-    let direct = refs.0
-    let ranges = refs.1
-    let needed: Set<model.CellAddr> = Set.new()
-    for a in direct {
-        needed.insert(a)
+priv fn register_ast_dependencies(mut e: Engine, key: model.CellKey, ast: model.Expr) {
+    let refs = formula.extract_all_refs(ast)
+    let direct_keys: Vec<model.CellKey> = []
+    for a in refs.0 {
+        direct_keys.push(model.CellKey { sheet: key.sheet, addr: a })
     }
-    if ranges.len() > 0 {
-        let idx = active_index(e)
-        for r in ranges {
-            for a in e.workbook.sheets[idx].inputs.keys_view() {
+    for t in refs.2 {
+        match e.workbook.find_sheet_index(t.sheet) {
+            .Some(idx) => direct_keys.push(model.CellKey { sheet: sheet_id_of(idx), addr: t.addr }),
+            .None => {}
+        }
+    }
+    let range_subs: Vec<(model.SheetId, model.Range)> = []
+    for r in refs.1 {
+        range_subs.push((key.sheet, r))
+    }
+    for t in refs.3 {
+        match e.workbook.find_sheet_index(t.sheet) {
+            .Some(idx) => range_subs.push((sheet_id_of(idx), t.range)),
+            .None => {}
+        }
+    }
+    e.graph.set_sheet_dependencies(key, direct_keys, range_subs)
+}
+
+priv fn eval_formula(e: Engine, key: model.CellKey, ast: model.Expr) -> model.Value {
+    let refs = formula.extract_all_refs(ast)
+    let needed: Set<model.CellKey> = Set.new()
+    for a in refs.0 {
+        needed.insert(model.CellKey { sheet: key.sheet, addr: a })
+    }
+    let local_idx = key.sheet.to_u64()
+    if refs.1.len() > 0 && local_idx < e.workbook.sheets.len() {
+        for r in refs.1 {
+            for a in e.workbook.sheets[local_idx].inputs.keys_view() {
                 if model.Range.contains(r, a) {
-                    needed.insert(a)
+                    needed.insert(model.CellKey { sheet: key.sheet, addr: a })
                 }
             }
-            for a in e.values.keys_view() {
-                if model.Range.contains(r, a) {
-                    needed.insert(a)
+            for k in e.values.keys_view() {
+                if k.sheet == key.sheet && model.Range.contains(r, k.addr) {
+                    needed.insert(k)
                 }
             }
         }
     }
-    let cells: Map<model.CellAddr, model.Value> = Map.new()
-    for a in needed.items() {
-        cells.insert(a, cell_value(e, a))
+    for t in refs.2 {
+        match e.workbook.find_sheet_index(t.sheet) {
+            .Some(idx) => {
+                needed.insert(model.CellKey { sheet: sheet_id_of(idx), addr: t.addr })
+            }
+            .None => {}
+        }
     }
-    let ctx = eval.EvalContext.new(eval.MapLookup { cells: cells })
+    if refs.3.len() > 0 {
+        for t in refs.3 {
+            match e.workbook.find_sheet_index(t.sheet) {
+                .Some(idx) => {
+                    let sid = sheet_id_of(idx)
+                    if idx < e.workbook.sheets.len() {
+                        for a in e.workbook.sheets[idx].inputs.keys_view() {
+                            if model.Range.contains(t.range, a) {
+                                needed.insert(model.CellKey { sheet: sid, addr: a })
+                            }
+                        }
+                    }
+                    for k in e.values.keys_view() {
+                        if k.sheet == sid && model.Range.contains(t.range, k.addr) {
+                            needed.insert(k)
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    let cells: Map<model.CellKey, model.Value> = Map.new()
+    for k in needed.items() {
+        cells.insert(k, value_at_key(e, k))
+    }
+    let lookup = EngineLookup { sheet: key.sheet, sheet_names: e.workbook.sheet_names(), values: cells }
+    let ctx = eval.EvalContext.new(lookup)
     eval.eval_expr(ast, ctx)
 }
 
@@ -411,33 +621,29 @@ priv fn cycle_diagnostics(mut e: Engine, eval_order: Vec<model.CellKey>, circula
     let circ_keys = circular.items()
     circ_keys.sort_by { a, b => cmp_cell_key(a, b) }
     for key in circ_keys {
-        e.values.insert(key.addr, model.Value.Error(model.ErrorCode.Circ))
+        e.values.insert(key, model.Value.Error(model.ErrorCode.Circ))
         diags.push(cell_diag("E_CIRCULAR_REF", "Circular dependency detected", key.addr))
     }
     for key in eval_order {
-        match e.asts.get_cloned(key.addr) {
+        match e.asts.get_cloned(key) {
             .Some(ast) => {
-                let v = eval_formula(e, key.addr, ast)
-                e.values.insert(key.addr, v)
+                let v = eval_formula(e, key, ast)
+                e.values.insert(key, v)
             }
             .None => {
-                e.values.remove(key.addr)
+                e.values.remove(key)
             }
         }
     }
     diags
 }
 
-priv fn recalc_changed(mut e: Engine, move changed: Vec<model.CellAddr>) -> Vec<model.Diagnostic> {
+priv fn recalc_changed(mut e: Engine, move changed: Vec<model.CellKey>) -> Vec<model.Diagnostic> {
     if changed.len() == 0 {
         let empty: Vec<model.Diagnostic> = []
         return empty
     }
-    let addrs = sorted_unique_addrs(mut changed)
-    let keys: Vec<model.CellKey> = []
-    for a in addrs {
-        keys.push(active_key(e, a))
-    }
+    let keys = sorted_unique_keys(mut changed)
     let plan = e.graph.recalc_plan(keys)
     cycle_diagnostics(mut e, plan.0, plan.1)
 }
@@ -447,39 +653,42 @@ pub fn Engine.recalc_all(mut e: Engine) -> Vec<model.Diagnostic> {
     e.asts.clear()
     e.values.clear()
     let diags: Vec<model.Diagnostic> = []
-    let idx = active_index(e)
-    let input_addrs: Vec<model.CellAddr> = []
-    for a in e.workbook.sheets[idx].inputs.keys_view() {
-        input_addrs.push(a)
-    }
-    input_addrs.sort_by { a, b => cmp_addr(a, b) }
-    let formula_addrs: Vec<model.CellAddr> = []
-    for addr in input_addrs {
-        match e.workbook.sheets[idx].inputs.get_cloned(addr) {
-            .Some(input) => match input {
-                .Formula(src) => match formula.parse_formula(src) {
-                    .Ok(ast) => {
-                        let refs = formula.extract_refs(ast)
-                        e.asts.insert(addr, ast)
-                        e.graph.set_dependencies(active_key(e, addr), refs.0, refs.1)
-                        formula_addrs.push(addr)
+    let formula_keys: Vec<model.CellKey> = []
+    let sheet_count = e.workbook.sheets.len()
+    let si: u64 = 0
+    while si < sheet_count {
+        let sid = sheet_id_of(si)
+        let input_addrs: Vec<model.CellAddr> = []
+        for a in e.workbook.sheets[si].inputs.keys_view() {
+            input_addrs.push(a)
+        }
+        input_addrs.sort_by { a, b => cmp_addr(a, b) }
+        for addr in input_addrs {
+            match e.workbook.sheets[si].inputs.get_cloned(addr) {
+                .Some(input) => match input {
+                    .Formula(src) => {
+                        let key = model.CellKey { sheet: sid, addr: addr }
+                        match formula.parse_formula(src) {
+                            .Ok(ast) => {
+                                register_ast_dependencies(mut e, key, ast)
+                                e.asts.insert(key, ast)
+                                formula_keys.push(key)
+                            }
+                            .Err(d) => {
+                                diags.push(with_cell(d, addr))
+                                e.values.insert(key, model.Value.Error(model.ErrorCode.Value))
+                            }
+                        }
                     }
-                    .Err(d) => {
-                        diags.push(with_cell(d, addr))
-                        e.values.insert(addr, model.Value.Error(model.ErrorCode.Value))
-                    }
+                    _ => {}
                 }
-                _ => {}
+                .None => {}
             }
-            .None => {}
         }
+        si += 1
     }
-    if formula_addrs.len() > 0 {
-        let keys: Vec<model.CellKey> = []
-        for a in formula_addrs {
-            keys.push(active_key(e, a))
-        }
-        let plan = e.graph.recalc_plan(keys)
+    if formula_keys.len() > 0 {
+        let plan = e.graph.recalc_plan(formula_keys)
         let cycle_diags = cycle_diagnostics(mut e, plan.0, plan.1)
         for d in cycle_diags {
             diags.push(d.clone())
@@ -520,6 +729,24 @@ priv fn capture_before(e: Engine, m: model.PrimitiveMutation) -> model.Primitive
             let old = e.workbook.sheets[idx].row_heights.lookup(row)
             model.PrimitiveMutation.SetRowHeight { sheet: sheet, row: row, height: old }
         }
+        .AddSheet { index, sheet: _ } => model.PrimitiveMutation.RemoveSheet { index: index },
+        .RemoveSheet { index } => {
+            let removed = if index < e.workbook.sheets.len() {
+                e.workbook.sheets[index].clone()
+            } else {
+                model.Sheet.new("")
+            }
+            model.PrimitiveMutation.AddSheet { index: index, sheet: removed }
+        }
+        .RenameSheet { sheet, name: _ } => {
+            let idx = sheet_index(e, sheet)
+            let old = if idx < e.workbook.sheets.len() {
+                e.workbook.sheets[idx].name.clone()
+            } else {
+                ""
+            }
+            model.PrimitiveMutation.RenameSheet { sheet: sheet, name: old }
+        }
     }
 }
 
@@ -540,7 +767,7 @@ priv fn validate_mutation(m: model.PrimitiveMutation, mut diags: Vec<model.Diagn
     }
 }
 
-priv fn apply_one(mut e: Engine, m: model.PrimitiveMutation) -> Option<model.CellAddr> {
+priv fn apply_one(mut e: Engine, m: model.PrimitiveMutation) -> Option<model.CellKey> {
     match m {
         .SetCellInput { sheet, addr, input } => {
             let idx = sheet_index(e, sheet)
@@ -548,40 +775,39 @@ priv fn apply_one(mut e: Engine, m: model.PrimitiveMutation) -> Option<model.Cel
             match input {
                 .Empty => {
                     e.workbook.sheets[idx].inputs.remove(addr)
-                    e.asts.remove(addr)
-                    e.values.remove(addr)
-                    let direct: Vec<model.CellAddr> = []
-                    let ranges: Vec<model.Range> = []
-                    e.graph.set_dependencies(key, direct, ranges)
+                    e.asts.remove(key)
+                    e.values.remove(key)
+                    let direct: Vec<model.CellKey> = []
+                    let ranges: Vec<(model.SheetId, model.Range)> = []
+                    e.graph.set_sheet_dependencies(key, direct, ranges)
                 }
                 .Formula(src) => {
                     e.workbook.sheets[idx].inputs.insert(addr, model.CellInput.Formula(src.clone()))
-                    e.values.remove(addr)
+                    e.values.remove(key)
                     match formula.parse_formula(src) {
                         .Ok(ast) => {
-                            let refs = formula.extract_refs(ast)
-                            e.asts.insert(addr, ast)
-                            e.graph.set_dependencies(key, refs.0, refs.1)
+                            register_ast_dependencies(mut e, key, ast)
+                            e.asts.insert(key, ast)
                         }
                         .Err(_) => {
-                            e.asts.remove(addr)
-                            e.values.insert(addr, model.Value.Error(model.ErrorCode.Value))
-                            let direct: Vec<model.CellAddr> = []
-                            let ranges: Vec<model.Range> = []
-                            e.graph.set_dependencies(key, direct, ranges)
+                            e.asts.remove(key)
+                            e.values.insert(key, model.Value.Error(model.ErrorCode.Value))
+                            let direct: Vec<model.CellKey> = []
+                            let ranges: Vec<(model.SheetId, model.Range)> = []
+                            e.graph.set_sheet_dependencies(key, direct, ranges)
                         }
                     }
                 }
                 _ => {
                     e.workbook.sheets[idx].inputs.insert(addr, input.clone())
-                    e.asts.remove(addr)
-                    e.values.remove(addr)
-                    let direct: Vec<model.CellAddr> = []
-                    let ranges: Vec<model.Range> = []
-                    e.graph.set_dependencies(key, direct, ranges)
+                    e.asts.remove(key)
+                    e.values.remove(key)
+                    let direct: Vec<model.CellKey> = []
+                    let ranges: Vec<(model.SheetId, model.Range)> = []
+                    e.graph.set_sheet_dependencies(key, direct, ranges)
                 }
             }
-            .Some(addr)
+            .Some(key)
         }
         .SetCellStyle { sheet, addr, style } => {
             let idx = sheet_index(e, sheet)
@@ -608,6 +834,25 @@ priv fn apply_one(mut e: Engine, m: model.PrimitiveMutation) -> Option<model.Cel
             }
             .None
         }
+        .AddSheet { index, sheet } => {
+            let next = sheets_inserted(e.workbook.sheets, index, sheet)
+            e.workbook.sheets = next
+            .None
+        }
+        .RemoveSheet { index } => {
+            if index < e.workbook.sheets.len() {
+                let next = sheet_removed(e.workbook.sheets, index)
+                e.workbook.sheets = next
+            }
+            .None
+        }
+        .RenameSheet { sheet, name } => {
+            let idx = sheet_index(e, sheet)
+            if idx < e.workbook.sheets.len() {
+                e.workbook.sheets[idx].name = name.clone()
+            }
+            .None
+        }
     }
 }
 
@@ -624,14 +869,18 @@ pub fn Engine.commit(mut e: Engine, move mutations: Vec<model.PrimitiveMutation>
     }
     let before: Vec<model.PrimitiveMutation> = []
     let after: Vec<model.PrimitiveMutation> = []
-    let changed: Vec<model.CellAddr> = []
+    let changed: Vec<model.CellKey> = []
+    let structural = false
     let j: u64 = 0
     while j < mutations.len() {
         let requested = mutations[j].clone()
         let prev = capture_before(e, requested)
         if prev != requested {
+            if is_sheet_mutation(requested) {
+                structural = true
+            }
             match apply_one(mut e, requested) {
-                .Some(addr) => changed.push(addr)
+                .Some(key) => changed.push(key)
                 .None => {}
             }
             before.push(prev)
@@ -643,8 +892,19 @@ pub fn Engine.commit(mut e: Engine, move mutations: Vec<model.PrimitiveMutation>
         let empty_diags: Vec<model.Diagnostic> = []
         return TransactionResult { committed: true, mutations_applied: 0, diagnostics: empty_diags }
     }
-    let recalc_diags = recalc_changed(mut e, changed)
-    let entry = UndoEntry { before: before.clone(), after: after.clone() }
+    let recalc_diags: Vec<model.Diagnostic> = if structural {
+        let ds = recalc_all(mut e)
+        ds
+    } else {
+        let ds = recalc_changed(mut e, changed)
+        ds
+    }
+    let entry = UndoEntry {
+        before: before.clone()
+        after: after.clone()
+        before_active: .None
+        after_active: .None
+    }
     e.undo_stack.push(entry)
     e.redo_stack.clear()
     TransactionResult { committed: true, mutations_applied: after.len(), diagnostics: recalc_diags }
@@ -794,6 +1054,150 @@ pub fn Engine.set_row_height(mut e: Engine, row: model.Row, height: Option<u16>)
 }
 
 // ---------------------------------------------------------------------------
+// Sheet lifecycle operations (pure, atomic, undoable)
+// ---------------------------------------------------------------------------
+
+pub fn Engine.add_sheet(mut e: Engine, name: Option<str>) -> TransactionResult {
+    let chosen: str = match name {
+        .Some(requested) => {
+            if !model.is_valid_sheet_name(requested) {
+                return rejected("E_INVALID_SHEET_NAME", "Invalid sheet name")
+            }
+            match e.workbook.find_sheet_index(requested) {
+                .Some(_) => return rejected("E_DUPLICATE_SHEET", "Duplicate sheet name"),
+                .None => requested.clone()
+            }
+        }
+        .None => fresh_sheet_name(e)
+    }
+    let index = e.workbook.sheets.len()
+    let sheet = model.Sheet.new(chosen)
+    let before_active = e.workbook.active_sheet
+    e.workbook.sheets.push(sheet.clone())
+    let new_id = sheet_id_of(index)
+    e.workbook.active_sheet = new_id
+    let diags = recalc_all(mut e)
+    let entry = UndoEntry {
+        before: [model.PrimitiveMutation.RemoveSheet { index: index }]
+        after: [model.PrimitiveMutation.AddSheet { index: index, sheet: sheet }]
+        before_active: .Some(before_active)
+        after_active: .Some(new_id)
+    }
+    e.undo_stack.push(entry)
+    e.redo_stack.clear()
+    TransactionResult { committed: true, mutations_applied: 1, diagnostics: diags }
+}
+
+pub fn Engine.delete_sheet(mut e: Engine, target: model.SheetId) -> TransactionResult {
+    if e.workbook.sheets.len() <= 1 {
+        return rejected("E_LAST_SHEET", "Cannot delete the last remaining sheet")
+    }
+    let idx = target.to_u64()
+    if idx >= e.workbook.sheets.len() {
+        return rejected("E_SHEET_NOT_FOUND", "Sheet not found")
+    }
+    let removed = e.workbook.sheets[idx].clone()
+    let old_active = e.workbook.active_sheet
+    let next = sheet_removed(e.workbook.sheets, idx)
+    e.workbook.sheets = next
+    let new_len = e.workbook.sheets.len()
+    let active_u = old_active.to_u64()
+    let new_active_i: u64 = if active_u > idx {
+        active_u - 1
+    } else if active_u == idx {
+        if idx >= new_len { new_len - 1 } else { idx }
+    } else {
+        active_u
+    }
+    let new_active = sheet_id_of(new_active_i)
+    e.workbook.active_sheet = new_active
+    let diags = recalc_all(mut e)
+    let entry = UndoEntry {
+        before: [model.PrimitiveMutation.AddSheet { index: idx, sheet: removed }]
+        after: [model.PrimitiveMutation.RemoveSheet { index: idx }]
+        before_active: .Some(old_active)
+        after_active: .Some(new_active)
+    }
+    e.undo_stack.push(entry)
+    e.redo_stack.clear()
+    TransactionResult { committed: true, mutations_applied: 1, diagnostics: diags }
+}
+
+pub fn Engine.rename_sheet(mut e: Engine, target: model.SheetId, new_name: str) -> TransactionResult {
+    let idx = target.to_u64()
+    if idx >= e.workbook.sheets.len() {
+        return rejected("E_SHEET_NOT_FOUND", "Sheet not found")
+    }
+    if !model.is_valid_sheet_name(new_name) {
+        return rejected("E_INVALID_SHEET_NAME", "Invalid sheet name")
+    }
+    let i: u64 = 0
+    while i < e.workbook.sheets.len() {
+        if i != idx && model.sheet_names_equal_ci(e.workbook.sheets[i].name, new_name) {
+            return rejected("E_DUPLICATE_SHEET", "Duplicate sheet name")
+        }
+        i += 1
+    }
+    let old_name = e.workbook.sheets[idx].name.clone()
+    if old_name == new_name {
+        let empty: Vec<model.Diagnostic> = []
+        return TransactionResult { committed: true, mutations_applied: 0, diagnostics: empty }
+    }
+    e.workbook.sheets[idx].name = new_name.clone()
+    let diags = recalc_all(mut e)
+    let entry = UndoEntry {
+        before: [model.PrimitiveMutation.RenameSheet { sheet: target, name: old_name }]
+        after: [model.PrimitiveMutation.RenameSheet { sheet: target, name: new_name.clone() }]
+        before_active: .None
+        after_active: .None
+    }
+    e.undo_stack.push(entry)
+    e.redo_stack.clear()
+    TransactionResult { committed: true, mutations_applied: 1, diagnostics: diags }
+}
+
+pub fn Engine.select_sheet(mut e: Engine, target: model.SheetId) -> Result<model.SheetId, model.Diagnostic> {
+    if target.to_u64() >= e.workbook.sheets.len() {
+        return .Err(model.Diagnostic.new("E_SHEET_NOT_FOUND", "Sheet not found"))
+    }
+    e.workbook.active_sheet = target
+    .Ok(target)
+}
+
+pub fn Engine.sheet_names(e: Engine) -> Vec<str> {
+    e.workbook.sheet_names()
+}
+
+pub fn Engine.active_sheet_id(e: Engine) -> model.SheetId {
+    e.workbook.active_sheet
+}
+
+pub fn Engine.active_sheet_name(e: Engine) -> str {
+    if e.workbook.sheets.len() == 0 {
+        return ""
+    }
+    let idx = active_index(e)
+    e.workbook.sheets[idx].name.clone()
+}
+
+pub fn Engine.find_sheet(e: Engine, query: str) -> Option<model.SheetId> {
+    match e.workbook.find_sheet_index(query) {
+        .Some(idx) => return .Some(sheet_id_of(idx)),
+        .None => {}
+    }
+    match parse_sheet_index(query) {
+        .Some(n) => {
+            if n <= e.workbook.sheets.len() {
+                .Some(sheet_id_of(n - 1))
+            } else {
+                .None
+            }
+        }
+        .None => .None
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Undo / redo
 // ---------------------------------------------------------------------------
 
@@ -809,17 +1213,35 @@ pub fn Engine.undo(mut e: Engine) -> bool {
     if e.undo_stack.len() == 0 {
         return false
     }
-    let entry = e.undo_stack.pop() ?? UndoEntry { before: [], after: [] }
-    let changed: Vec<model.CellAddr> = []
+    let empty_entry = UndoEntry { before: [], after: [], before_active: .None, after_active: .None }
+    let entry = e.undo_stack.pop() ?? empty_entry
+    let changed: Vec<model.CellKey> = []
+    let structural = false
     let i = entry.before.len()
     while i > 0 {
         i -= 1
-        match apply_one(mut e, entry.before[i].clone()) {
-            .Some(addr) => changed.push(addr)
+        let m = entry.before[i].clone()
+        if is_sheet_mutation(m) {
+            structural = true
+        }
+        match apply_one(mut e, m) {
+            .Some(key) => changed.push(key)
             .None => {}
         }
     }
-    let _ = recalc_changed(mut e, changed)
+    match entry.before_active {
+        .Some(sid) => {
+            if sid.to_u64() < e.workbook.sheets.len() {
+                e.workbook.active_sheet = sid
+            }
+        }
+        .None => {}
+    }
+    if structural {
+        let _ = recalc_all(mut e)
+    } else {
+        let _ = recalc_changed(mut e, changed)
+    }
     e.redo_stack.push(entry)
     true
 }
@@ -828,17 +1250,35 @@ pub fn Engine.redo(mut e: Engine) -> bool {
     if e.redo_stack.len() == 0 {
         return false
     }
-    let entry = e.redo_stack.pop() ?? UndoEntry { before: [], after: [] }
-    let changed: Vec<model.CellAddr> = []
+    let empty_entry = UndoEntry { before: [], after: [], before_active: .None, after_active: .None }
+    let entry = e.redo_stack.pop() ?? empty_entry
+    let changed: Vec<model.CellKey> = []
+    let structural = false
     let i: u64 = 0
     while i < entry.after.len() {
-        match apply_one(mut e, entry.after[i].clone()) {
-            .Some(addr) => changed.push(addr)
+        let m = entry.after[i].clone()
+        if is_sheet_mutation(m) {
+            structural = true
+        }
+        match apply_one(mut e, m) {
+            .Some(key) => changed.push(key)
             .None => {}
         }
         i += 1
     }
-    let _ = recalc_changed(mut e, changed)
+    match entry.after_active {
+        .Some(sid) => {
+            if sid.to_u64() < e.workbook.sheets.len() {
+                e.workbook.active_sheet = sid
+            }
+        }
+        .None => {}
+    }
+    if structural {
+        let _ = recalc_all(mut e)
+    } else {
+        let _ = recalc_changed(mut e, changed)
+    }
     e.undo_stack.push(entry)
     true
 }
@@ -964,7 +1404,9 @@ pub fn Engine.inspect(e: Engine, addr: model.CellAddr) -> InspectResult {
     let dep_keys = e.graph.dependents(key)
     let dependents: Vec<model.CellAddr> = []
     for d in dep_keys {
-        dependents.push(d.addr)
+        if d.sheet == key.sheet {
+            dependents.push(d.addr)
+        }
     }
     InspectResult {
         addr: addr
@@ -995,9 +1437,9 @@ priv fn preceded_cells(e: Engine, addr: model.CellAddr) -> Vec<model.CellAddr> {
                     found.insert(a)
                 }
             }
-            for a in e.values.keys_view() {
-                if model.Range.contains(r, a) {
-                    found.insert(a)
+            for k in e.values.keys_view() {
+                if k.sheet == e.workbook.active_sheet && model.Range.contains(r, k.addr) {
+                    found.insert(k.addr)
                 }
             }
         }
@@ -1189,4 +1631,36 @@ pub fn inspect(e: Engine, addr: model.CellAddr) -> InspectResult {
 
 pub fn explain(e: Engine, addr: model.CellAddr) -> ExplainResult {
     e.explain(addr)
+}
+
+pub fn add_sheet(mut e: Engine, name: Option<str>) -> TransactionResult {
+    e.add_sheet(name)
+}
+
+pub fn delete_sheet(mut e: Engine, target: model.SheetId) -> TransactionResult {
+    e.delete_sheet(target)
+}
+
+pub fn rename_sheet(mut e: Engine, target: model.SheetId, new_name: str) -> TransactionResult {
+    e.rename_sheet(target, new_name)
+}
+
+pub fn select_sheet(mut e: Engine, target: model.SheetId) -> Result<model.SheetId, model.Diagnostic> {
+    e.select_sheet(target)
+}
+
+pub fn sheet_names(e: Engine) -> Vec<str> {
+    e.sheet_names()
+}
+
+pub fn active_sheet_id(e: Engine) -> model.SheetId {
+    e.active_sheet_id()
+}
+
+pub fn active_sheet_name(e: Engine) -> str {
+    e.active_sheet_name()
+}
+
+pub fn find_sheet(e: Engine, query: str) -> Option<model.SheetId> {
+    e.find_sheet(query)
 }

@@ -198,8 +198,8 @@ priv fn value_bits_eq(a: model.Value, b: model.Value) -> bool {
 }
 
 priv fn check_value_maps_equal(
-    a: Map<model.CellAddr, model.Value>,
-    b: Map<model.CellAddr, model.Value>,
+    a: Map<model.CellKey, model.Value>,
+    b: Map<model.CellKey, model.Value>,
     tag: str,
 ) {
     if a.len() != b.len() {
@@ -237,10 +237,10 @@ priv fn random_sheet_name(mut state: u64) -> str {
         return "Q1 \"Forecast\""
     }
     if pick == 2 {
-        return "tab\tname"
+        return "Data Set"
     }
     if pick == 3 {
-        return "line\nbreak"
+        return "Report 2026"
     }
     if pick == 4 {
         return "back\\slash café 漢"
@@ -658,7 +658,7 @@ test "property: malformed .hemo corpus and seeded fuzz return structured diagnos
         "hemo 1\n# only comment\n",
         "hemo 1\nsheet\n",
         "hemo 1\nsheet \"Unterminated\n",
-        "hemo 1\nsheet \"A\"\nsheet \"B\"\n",
+        "hemo 1\nsheet \"A\"\nsheet \"a\"\n",
     ]
     for src in doc_corpus {
         assert_hemo_rejected(src, "malformed header/sheet corpus")

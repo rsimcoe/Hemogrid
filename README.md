@@ -33,6 +33,24 @@ Notes:
 - Native UI build: the same `blood build cli.main -o hemo` compiles the desktop window shell. Launch it with `./hemo ui` or `./hemo ui budget.hemo` (requires a display/WSLg). All other invocations are headless CLI commands.
 - **Windows-native note:** a Windows-native Blood 0.0.19 installation is not present on this machine, so Windows-native execution was not verified here. With a native Blood toolchain, the equivalent commands are `blood check`, `blood test`, `blood build cli.main -o hemo.exe`, `.\hemo.exe check ...`, and `.\hemo.exe ui [file]` from the repository root.
 
+## Windows Desktop Launch & File Association
+
+Build both `hemo.exe` and `Hemogrid.exe` (the native GUI launcher with the embedded Hemogrid icon) in one step:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1
+```
+
+Double-click `Hemogrid.exe` to open Hemogrid. It is a GUI-subsystem executable, so no PowerShell window appears; it starts `hemo.exe ui` hidden and forwards an optional `.hemo` file path, so double-clicking `budget.hemo` (once associated) opens that workbook.
+
+To create per-user Start Menu and Desktop shortcuts and register `.hemo` as a double-click file association (no Administrator or UAC elevation; writes only `%APPDATA%`, `%USERPROFILE%\Desktop` and `HKCU:\Software\Classes`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/install-desktop.ps1
+```
+
+Options: `-NoDesktop` skips the Desktop shortcut, `-NoFileAssoc` skips the `.hemo` association, and `-Uninstall` removes the Shortcuts and the `HKCU` `.hemo` / `Hemogrid.Workbook` registry keys. Windows File Explorer is refreshed immediately via `SHChangeNotify`.
+
 ## Automated native UI tests (WinApp CLI)
 
 The keyboard-only native window shell is tested end-to-end by `tests/winapp/`. Install the WinApp CLI, then run the suite from the repository root in an unlocked interactive Windows desktop session (the harness sends foreground keyboard input, so locked desktops and non-interactive sessions cannot receive it):
@@ -74,7 +92,8 @@ height 1 30
 
 - Header: first non-empty line must be `hemo 1`; other versions fail with `E_UNSUPPORTED_VERSION`.
 - Declarations: `sheet "<name>"`, `<A1>: text|number|bool|formula "<value>"`, `format <A1|Range> <token>`, `width <Col> <u16>`, `height <Row> <u16>`. Blank lines are ignored; `#` comments are ignored on load and not preserved.
-- Strings use `\\`, `\"`, `\n`, `\r`, `\t` escaping. Computed values are never written; canonical save omits blank cells, sorts cells/formats by `(row, col)`, widths by column and heights by row, and writes LF endings.
+- Multiple sheets: each `sheet "<name>"` line opens a sheet section; the following cell/format/width/height declarations belong to that sheet until the next `sheet` line. Sheet names are unique (ASCII case-insensitive) and matched case-insensitively. Cross-sheet formulas use `Sheet2!A1` or quoted names such as `'Q1 Budget'!A1:B5` (including inside functions like `=SUM(Sheet1!A1:A2)`).
+- Strings use `\\`, `\"`, `\n`, `\r`, `\t` escaping. Computed values are never written; canonical save omits blank cells, sorts cells/formats by `(row, col)`, widths by column and heights by row, writes sheets in index order separated by a single blank line, and uses LF endings.
 - Limits: grid is `A1:XFD1048576`; `MAX_RANGE_CELLS = 100000` caps `format` and `paste` ranges/areas (`E_RANGE_TOO_LARGE`). Formula AST depth is 64.
 
 ## Headless `hemo` CLI
@@ -83,16 +102,18 @@ All machine-readable JSON goes to stdout; failures also emit a diagnostics JSON 
 
 ```text
 hemo check <file>
-hemo read <file> [--range A1:D20]
-hemo inspect <file> <A1>
-hemo explain <file> <A1>
+hemo read <file> [--range A1:D20] [--sheet <name|index>]
+hemo inspect <file> <A1> [--sheet <name|index>]
+hemo explain <file> <A1> [--sheet <name|index>]
 hemo mutate <file> --cmd "set B2 1200" [--cmd "..."] [--force]
 hemo format <file>
 hemo import <csv> <file>
-hemo export <file> <csv>
+hemo export <file> <csv> [--sheet <name|index>]
 ```
 
-- `mutate` accepts only `set`, `clear`, `copy`, `paste`, `undo`, `redo`, `format`, `width`, `height`, `goto`; other commands fail with `E_COMMAND_REJECTED`. It writes once atomically after all commands succeed and checks the file revision first (use `--force` to overwrite an external change).
+- `--sheet <name|index>` selects the target sheet by case-insensitive name or 1-based index for `read` (summary or `--range`), `inspect`, `explain` and `export`; an unknown sheet fails with `E_SHEET_NOT_FOUND` (exit 1).
+- `check` and `read` summaries report the active `sheet`, `sheets` count and `sheet_names` list; `check` totals cells/formulas and diagnostics across all sheets.
+- `mutate` accepts only `set`, `clear`, `copy`, `paste`, `undo`, `redo`, `format`, `width`, `height`, `goto` and the sheet commands `sheet`, `sheet-new`, `sheet-rename`, `sheet-delete`, `sheet-next`, `sheet-prev`; other commands fail with `E_COMMAND_REJECTED`. It writes once atomically after all commands succeed and checks the file revision first (use `--force` to overwrite an external change).
 - `format` rewrites canonically with a revision check and refuses workbooks with recalculation diagnostics.
 
 Exit codes:
@@ -116,30 +137,39 @@ Stderr diagnostic envelope (failure only):
 {"schema_version":1,"ok":false,"diagnostics":[{"code":"E_CIRCULAR_REF","message":"Circular dependency detected","cell":"B3"}]}
 ```
 
-`data` shapes per subcommand: `check` reports `file/valid/sheet/sheets/cells/formulas/diagnostics`; `read` reports a summary (`dimensions`, `cells`, `diagnostics`) or `--range` cells with `addr/input/value/display/style/error`; `inspect`/`explain` return the semantic command payloads; `mutate` returns `file/commands/mutations_applied/forced/revision/results`; `format` and `import`/`export` return the target path, counts/bytes and new `revision` (`content_hash`, `size`, `mtime_ns`).
+`data` shapes per subcommand: `check` reports `file/valid/sheet/sheets/sheet_names/cells/formulas/diagnostics`; `read` reports a summary (`sheet`, `active_sheet`, `sheets`, `sheet_names`, `dimensions`, `cells`, `diagnostics`) or `--range` cells with `addr/input/value/display/style/error`; `inspect`/`explain` return the semantic command payloads; `mutate` returns `file/commands/mutations_applied/forced/revision/results`; `format` and `import`/`export` return the target path, counts/bytes and new `revision` (`content_hash`, `size`, `mtime_ns`).
 
 ## Keyboard reference
 
 Hemogrid has five modes: **Normal** (initial), **Insert**, **Visual**, **Command** and **Search**. No workflow uses a pointer. `?` opens a searchable key-reference overlay; `:` opens the command line with Tab completion.
 
-- **Normal:** `h j k l` / arrows move; `gg` goes to A1; `G` goes to the last populated row; `Home`/`End` go to column A / last populated column; `PageUp`/`PageDown` scroll a viewport page. `i` or `Enter` enters Insert on the active cell. `v` enters Visual. `y` copies, `d` clears contents (never rows/columns), `p` pastes with the top-left at the active cell. `u` undoes, `Ctrl+r` redoes. `Ctrl+c` clears status.
+- **Normal:** `h j k l` / arrows move; `gg` goes to A1; `G` goes to the last populated row; `Home`/`End` go to column A / last populated column; `PageUp`/`PageDown` scroll a viewport page. `gt` switches to the next sheet and `gT` to the previous sheet (each sheet remembers its active cell and viewport). `i` or `Enter` enters Insert on the active cell. `v` enters Visual. `y` copies, `d` clears contents (never rows/columns), `p` pastes with the top-left at the active cell. `u` undoes, `Ctrl+r` redoes. `Ctrl+c` clears status.
 - **Insert:** ordinary typing edits the cell using Blood's text field control. `Esc` commits the edit and returns to Normal; `Ctrl+c` cancels the edit. `Enter`/`Shift+Enter` commit and move down/up; `Tab`/`Shift+Tab` commit and move right/left. An invalid formula is rejected atomically with an error status.
 - **Visual:** motions extend a rectangular selection. `y` copies, `d` clears, `:` runs a command with the selection as target (e.g. `:format currency`, `:clear`), `v` or `Esc` leaves Visual.
-- **Command:** `:` opens the command line. `Tab` completes command names and format arguments; `Enter` executes; `Esc`/`Ctrl+c` cancels. Commands: `w [path]`, `w! [path]`, `e [path]`, `e! [path]`, `q`, `q!`, `import <csv>`, `export <csv>`, `goto <A1>`, `set <A1> <value|formula>`, `clear [range]`, `copy [range]`, `paste [A1]`, `undo`, `redo`, `format <range> <token>`, `width <Col> <u16>`, `height <Row> <u16>`, `inspect <A1>`, `explain <A1>`, `help [command]`, `gridlines [on|off]`. `:w` refuses to overwrite an external change; `:w!` forces. `:gridlines` toggles cell gridlines; `:gridlines on`/`:gridlines off` sets them explicitly (a view preference, not a persisted workbook edit).
+- **Command:** `:` opens the command line. `Tab` completes command names, format arguments and sheet names (`:sheet ` / `:sheet-delete `); `Enter` executes; `Esc`/`Ctrl+c` cancels. Commands: `w [path]`, `w! [path]`, `e [path]`, `e! [path]`, `q`, `q!`, `import <csv>`, `export <csv>`, `goto <A1>`, `set <A1> <value|formula>`, `clear [range]`, `copy [range]`, `paste [A1]`, `undo`, `redo`, `format <range> <token>`, `width <Col> <u16>`, `height <Row> <u16>`, `inspect <A1>`, `explain <A1>`, `help [command]`, `gridlines [on|off]`, `sheet [name|index]`, `sheet-new [name]`, `sheet-rename <name>`, `sheet-delete [name|index]`, `sheet-next`, `sheet-prev`. `:w` refuses to overwrite an external change; `:w!` forces. `:gridlines` toggles cell gridlines; `:gridlines on`/`:gridlines off` sets them explicitly (a view preference, not a persisted workbook edit). `:sheet` lists sheets or switches to the named/indexed sheet; the `:sheet-*` commands create, rename, delete and cycle sheets.
 - **Search:** `/` searches displayed values and formula sources; `Enter` jumps to the first match; `n`/`N` cycle matches; `Esc`/`Ctrl+c` cancels.
 - **Help overlay:** `?` opens the key reference; typing filters it; `Backspace` edits the filter; `Esc`/`Ctrl+c` closes it.
 - **External changes:** a file changed on disk prompts for an explicit reload (`:e!`) or forced overwrite (`:w!`); the prompt appears in the status/overlay area and on focus/tick polling.
-- **Top menu bar:** `F10` or `Ctrl+f`, `Ctrl+e`, `Ctrl+v`, `Ctrl+s`, `Ctrl+h` (and `Alt+f/e/v/s/h` where the host delivers Alt chords) open the File, Edit, View, Settings and Help menus from Normal or Visual mode. While open, `Left`/`Right` or `h`/`l` switch sections, `Up`/`Down` or `k`/`j` move the highlight with wrapping, `Enter` runs the item or prefills the command line, and `Esc` or `Ctrl+c` closes the menu without discarding your selection. View → Gridlines toggles `[x]`/`[ ]`; File → Open prefills `:e `.
+- **Top menu bar:** `F10` or `Ctrl+f`, `Ctrl+e`, `Ctrl+v`, `Ctrl+s`, `Ctrl+h` (and `Alt+f/e/v/s/h` where the host delivers Alt chords) open the File, Edit, View, Settings and Help menus from Normal or Visual mode. While open, `Left`/`Right` or `h`/`l` switch sections, `Up`/`Down` or `k`/`j` move the highlight with wrapping, `Enter` runs the item or prefills the command line, and `Esc` or `Ctrl+c` closes the menu without discarding your selection. View → Gridlines toggles `[x]`/`[ ]`; File → Open prefills `:e `. View also offers New Sheet, Next Sheet (`gt`), Prev Sheet (`gT`), Rename Sheet... (prefills `:sheet-rename `) and Delete Sheet at the end of its item list.
+
+### Formula Bar and Formula Point Mode
+
+- **Formula Bar:** always visible directly beneath the top menu bar and above the grid. In Normal/Visual/Command/Search it shows the active cell address (or Visual selection range such as `A1:C3`) in the name box and the active cell's raw input/formula in the `fx` area; its border is accented while editing. In Insert mode it hosts the live cell editor field in place with no vertical layout jump.
+- **Formula Point Mode:** while editing a formula (buffer starts with `=`), pressing `Left`/`Right`/`Up`/`Down`/`PageUp`/`PageDown` after `=`, `(`, `,`, `:`, or an operator (`+`, `-`, `*`, `/`, `&`, `<`, `>`, `^`) picks a cell reference at the grid cursor and scrolls the viewport to follow it.
+  - `Shift+Arrows` (and `Shift+PageUp`/`Shift+PageDown`) extends the pick to a cell range such as `A1:A5`.
+  - `F4` cycles absolute `$` markers while picking: `A1` -> `$A$1` -> `A$1` -> `$A1` -> `A1` (and the same sequence for range endpoints, e.g. `A1:A3` -> `$A$1:$A$3`).
+  - `F2` toggles Point mode manually: it starts picking at the active cell after `=`, `(`, `,` or an operator, or leaves Point mode while keeping the inserted reference for ordinary text-cursor editing.
+  - Typing any operator or delimiter (`)`, `,`, `+`, etc.) accepts the current reference and resumes ordinary formula entry; `Ctrl+c` cancels the whole edit.
+  - Picked cells/ranges are highlighted with a cyan border and tint, the formula bar border and `fx` badge turn cyan, and the status line includes `ref=<range>`. Plain text edits and string literals never trigger Point mode.
 
 ## Native UI and current limitations
 
-The native window shell is a thin Blood view over the windowless state machine (`hemo_ui.state`) and presentation model (`hemo_ui.native`). Draw reads only `FrameView`/`ViewportSnapshot`; keys route through `dispatch_host_key` into the state machine; Insert/Command/Search/Help text entry uses Blood field controls bound to state-owned buffers. A keyboard-only top menu bar (`src/ui/native/menubar.blood`) dispatches every entry through existing semantic commands or the shared Command/Search/Help modes. Accessibility exposes one logical grid node with the active address, value, input/formula, mode and selection in its value string.
+The native window shell is a thin Blood view over the windowless state machine (`hemo_ui.state`) and presentation model (`hemo_ui.native`). Draw reads only `FrameView`/`ViewportSnapshot`; keys route through `dispatch_host_key` into the state machine; Insert/Command/Search/Help text entry uses Blood field controls bound to state-owned buffers. A keyboard-only top menu bar (`src/ui/native/menubar.blood`) dispatches every entry through existing semantic commands or the shared Command/Search/Help modes. A dedicated top Formula Bar directly beneath the menu bar shows the active cell address (or Visual selection range) and raw input/formula in every mode and hosts the live cell editor field in Insert mode. A compact keyboard-only sheet tab bar above the status line shows each sheet (active tab highlighted with an accent border) plus the `gt / gT | :sheet-new` hint; the status line shows the active sheet name as `[MODE] Sheet!Cell`, and the grid accessibility value uses `Sheet!Cell` addresses. Accessibility exposes one logical grid node with the active address, value, input/formula, mode and selection in its value string.
 
 Build/launch entry note (Blood 0.0.19): the compiler grants program-root capabilities (default effect layers and `provide { ui.WindowHost }`) only to the manifest entry. The manifest therefore uses `entry: "cli.main"`; `src/cli/main.blood` serves the CLI and launches the native shell (`src/ui/native/app.blood`, `hemo_ui.native.run_native`) via `hemo ui [file]`.
 
 Current MVP limitations:
 
-- Single active sheet; multi-sheet structures exist but multiple sheets and cross-sheet references are deferred.
 - No row/column insertion/deletion with reference rewriting, cut/autofill, merged cells, tables, named ranges, dynamic arrays or array formulas.
 - No charts, pivots, images, comments, conditional formatting, fonts/borders/rich text beyond number format, bold, fill and alignment.
 - No XLSX interchange, macros, scripting, iterative calculation or volatile functions (`RAND`, `NOW`, `INDIRECT`, `OFFSET`). CSV interchange carries values only.

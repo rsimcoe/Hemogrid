@@ -43,6 +43,24 @@ priv fn translated(source: str, d_col: i32, d_row: i32) -> str {
     }
 }
 
+priv fn cell_ref(col: u32, row: u32, abs_col: bool, abs_row: bool) -> model.CellRef {
+    let zero_col: model.Col = 0
+    let zero_row: model.Row = 0
+    let c: model.Col = match model.Col.check(col) {
+        .Some(v) => v
+        .None => zero_col
+    }
+    let r: model.Row = match model.Row.check(row) {
+        .Some(v) => v
+        .None => zero_row
+    }
+    model.CellRef { col: c, row: r, abs_col: abs_col, abs_row: abs_row }
+}
+
+priv fn cell_addr(col: u32, row: u32) -> model.CellAddr {
+    model.CellAddr { col: cell_ref(col, row, false, false).col, row: cell_ref(col, row, false, false).row }
+}
+
 priv fn translate_error_code(source: str, d_col: i32, d_row: i32) -> str {
     match translate_formula(source, d_col, d_row) {
         .Ok(_) => ""
@@ -571,5 +589,146 @@ test "function identifiers containing digits lex as identifiers" {
     assert ok_expr("=SUM(A1:B2)") == model.Expr.FuncCall {
         name: "SUM"
         args: [range_expr(0, 0, 1, 1)]
+    }
+}
+
+test "cross-sheet references parse into sheet AST nodes" {
+    assert ok_expr("=Sheet2!A1") == model.Expr.SheetCellRef {
+        sheet: "Sheet2"
+        cell: cell_ref(0, 0, false, false)
+    }
+    assert ok_expr("=Q1_2026!c3") == model.Expr.SheetCellRef {
+        sheet: "Q1_2026"
+        cell: cell_ref(2, 2, false, false)
+    }
+    assert ok_expr("=Sheet2!$$B$$2") == model.Expr.SheetCellRef {
+        sheet: "Sheet2"
+        cell: cell_ref(1, 1, true, true)
+    }
+    assert ok_expr("='Q1 Budget'!$$B$$2:C5") == model.Expr.SheetRangeRef {
+        sheet: "Q1 Budget"
+        start: cell_ref(1, 1, true, true)
+        end: cell_ref(2, 4, false, false)
+    }
+    assert ok_expr("='Bob''s'!A1+1") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Add
+        left: model.Expr.SheetCellRef { sheet: "Bob's", cell: cell_ref(0, 0, false, false) }
+        right: model.Expr.Number(1.0)
+    }
+    assert ok_expr("=SUM(Sheet2!A1:A10)") == model.Expr.FuncCall {
+        name: "SUM"
+        args: [model.Expr.SheetRangeRef {
+            sheet: "Sheet2"
+            start: cell_ref(0, 0, false, false)
+            end: cell_ref(0, 9, false, false)
+        }]
+    }
+    assert ok_expr("=VLOOKUP(A1, 'Data Sheet'!A1:B10, 2, FALSE)") == model.Expr.FuncCall {
+        name: "VLOOKUP"
+        args: [
+            model.Expr.CellRef(cell_ref(0, 0, false, false))
+            model.Expr.SheetRangeRef {
+                sheet: "Data Sheet"
+                start: cell_ref(0, 0, false, false)
+                end: cell_ref(1, 9, false, false)
+            }
+            model.Expr.Number(2.0)
+            model.Expr.Bool(false)
+        ]
+    }
+    // Local references remain unchanged.
+    assert ok_expr("=A1:B2") == model.Expr.RangeRef(cell_ref(0, 0, false, false), cell_ref(1, 1, false, false))
+}
+
+test "cross-sheet #REF! literals and malformed sheet prefixes" {
+    assert ok_expr("=Sheet2!#REF!") == model.Expr.Error(model.ErrorCode.Ref)
+    assert ok_expr("=Sheet2!#REF!:B2") == model.Expr.Error(model.ErrorCode.Ref)
+    assert ok_expr("='Data Sheet'!#REF!") == model.Expr.Error(model.ErrorCode.Ref)
+    assert ok_expr("=Sheet2!A1:#REF!") == model.Expr.Error(model.ErrorCode.Ref)
+    assert ok_expr("=SUM(Sheet2!#REF!)") == model.Expr.FuncCall {
+        name: "SUM"
+        args: [model.Expr.Error(model.ErrorCode.Ref)]
+    }
+    assert ok_expr("=SUM(Sheet2!#REF!:#REF!)") == model.Expr.FuncCall {
+        name: "SUM"
+        args: [model.Expr.Error(model.ErrorCode.Ref)]
+    }
+
+    let bad: Vec<str> = [
+        "='Q1 Budget!A1"
+        "='Q1 Budget' A1"
+        "='Q1 Budget'A1"
+        "=''!A1"
+        "=Sheet2!"
+        "=Sheet2!+1"
+        "=Sheet2!#DIV/0!"
+        "=Sheet2!A1:B2:C3"
+    ]
+    let i: u64 = 0
+    while i < bad.len() {
+        assert parse_error_code(bad[i]) == "E_FORMULA_SYNTAX"
+        assert parse_error_has_span(bad[i])
+        i += 1
+    }
+}
+
+test "extract_all_refs separates local and cross-sheet targets" {
+    let ast = ok_expr("=A1+B1:B2+Sheet2!C3+SUM('Q1 Budget'!D4:E5)+Sheet3!F6:G7")
+    let (addrs, ranges, sheet_cells, sheet_ranges) = extract_all_refs(ast)
+    assert addrs.len() == 1
+    assert addrs[0] == cell_addr(0, 0)
+    assert ranges.len() == 1
+    assert ranges[0] == model.Range.normalize(cell_addr(1, 0), cell_addr(1, 1))
+    assert sheet_cells.len() == 1
+    assert sheet_cells[0] == SheetCellTarget { sheet: "Sheet2", addr: cell_addr(2, 2) }
+    assert sheet_ranges.len() == 2
+    assert sheet_ranges[0] == SheetRangeTarget {
+        sheet: "Q1 Budget"
+        range: model.Range.normalize(cell_addr(3, 3), cell_addr(4, 4))
+    }
+    assert sheet_ranges[1] == SheetRangeTarget {
+        sheet: "Sheet3"
+        range: model.Range.normalize(cell_addr(5, 5), cell_addr(6, 6))
+    }
+
+    // extract_refs stays local-only for existing callers.
+    let (local_addrs, local_ranges) = extract_refs(ast)
+    assert local_addrs.len() == 1
+    assert local_ranges.len() == 1
+
+    let abs_ast = ok_expr("='Q1 Budget'!$$A$$1:$$C3")
+    let (_, _, _, abs_ranges) = extract_all_refs(abs_ast)
+    assert abs_ranges.len() == 1
+    assert abs_ranges[0] == SheetRangeTarget {
+        sheet: "Q1 Budget"
+        range: model.Range.normalize(cell_addr(0, 0), cell_addr(2, 2))
+    }
+}
+
+test "translate_formula preserves sheet prefixes and shifts cross-sheet refs" {
+    let cases: Vec<(str, i32, i32, str)> = [
+        ("=Sheet2!A1", 1, 2, "=Sheet2!B3")
+        ("='Q1 Budget'!$$B$$2:C5", 1, 1, "='Q1 Budget'!$$B$$2:D6")
+        ("=SUM(Sheet2!A1:A10)", 0, 5, "=SUM(Sheet2!A6:A15)")
+        ("='Bob''s'!A1+1", 1, 0, "='Bob''s'!B1+1")
+        ("=VLOOKUP(A1, 'Data Sheet'!A1:B10, 2, FALSE)", 1, 1, "=VLOOKUP(B2, 'Data Sheet'!B2:C11, 2, FALSE)")
+        ("=Sheet2!A1", -1, 0, "=Sheet2!#REF!")
+        ("=Sheet2!A1:B2", -1, 0, "=Sheet2!#REF!:A2")
+        ("=Sheet2!XFD1", 1, 0, "=Sheet2!#REF!")
+        ("='Q1 Budget'!A1:B2", 0, 1048576, "='Q1 Budget'!#REF!:#REF!")
+    ]
+    let i: u64 = 0
+    while i < cases.len() {
+        let item = cases[i]
+        assert translated(item.0, item.1, item.2) == item.3
+        i += 1
+    }
+
+    // Translated out-of-bounds cross-sheet formulas re-parse cleanly.
+    assert ok_expr(translated("=Sheet2!A1", -1, 0)) == model.Expr.Error(model.ErrorCode.Ref)
+    assert ok_expr(translated("=Sheet2!A1:B2", -1, 0)) == model.Expr.Error(model.ErrorCode.Ref)
+    assert ok_expr(translated("=SUM(Sheet2!A1:A2)", -1, 0)) == model.Expr.FuncCall {
+        name: "SUM"
+        args: [model.Expr.Error(model.ErrorCode.Ref)]
     }
 }

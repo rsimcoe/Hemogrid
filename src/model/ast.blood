@@ -32,6 +32,8 @@ pub enum Expr {
     Error(ErrorCode)
     CellRef(CellRef)
     RangeRef(CellRef, CellRef)
+    SheetCellRef { sheet: str, cell: CellRef }
+    SheetRangeRef { sheet: str, start: CellRef, end: CellRef }
     UnaryOp { op: UnaryOp, expr: Expr }
     BinaryOp { op: BinaryOp, left: Expr, right: Expr }
     FuncCall { name: str, args: Vec<Expr> }

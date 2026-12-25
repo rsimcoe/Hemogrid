@@ -401,7 +401,7 @@ test "native: accessibility descriptor exposes active cell, mode, input, value a
         assert desc.label == "Hemogrid grid"
         assert desc.focused
         assert desc.focus_targets == 1
-        assert desc.active_addr == "B2"
+        assert desc.active_addr == "Sheet1!B2"
         assert desc.active_value == "20"
         assert desc.active_input == "=B1*2"
         assert desc.active_formula == .Some("=B1*2")
@@ -418,15 +418,15 @@ test "native: accessibility descriptor exposes active cell, mode, input, value a
 
         assert accessibility_property(desc, "role") == .Some("grid")
         assert accessibility_property(desc, "mode") == .Some("NORMAL")
-        assert accessibility_property(desc, "active_address") == .Some("B2")
+        assert accessibility_property(desc, "active_address") == .Some("Sheet1!B2")
         assert accessibility_property(desc, "active_value") == .Some("20")
         assert accessibility_property(desc, "active_input") == .Some("=B1*2")
         assert accessibility_property(desc, "active_formula") == .Some("=B1*2")
         assert accessibility_property(desc, "active_position") == .Some("row 2, column B")
         assert accessibility_property(desc, "focus_targets") == .Some("1")
 
-        // Frame carries the same descriptor and tracks mode changes.
-        assert frame_view(st).a11y.active_addr == "B2"
+        // Frame carries the same descriptor (sheet-qualified) and tracks mode changes.
+        assert frame_view(st).a11y.active_addr == "Sheet1!B2"
         let _enter = press_host(mut st, host_key_special(.Enter))
         let desc_insert = accessibility_descriptor(hemo_ui.state.render_snapshot(st))
         assert desc_insert.mode == "INSERT"
@@ -437,7 +437,7 @@ test "native: accessibility descriptor exposes active cell, mode, input, value a
         let _h = press_host(mut st, host_key_char("h"))
         let desc_visual = accessibility(hemo_ui.state.render_snapshot(st))
         assert desc_visual.mode == "VISUAL"
-        assert desc_visual.active_addr == "A2"
+        assert desc_visual.active_addr == "Sheet1!A2"
         assert desc_visual.selection == .Some("A2:B2")
         assert accessibility_property(desc_visual, "selection") == .Some("A2:B2")
     }
@@ -601,6 +601,10 @@ priv fn key_input(key: ui.KeyIn) -> ui.Input {
     ui.Input.Key { key: key, mods: ui.Mods {} }
 }
 
+priv fn key_input_shift(key: ui.KeyIn) -> ui.Input {
+    ui.Input.Key { key: key, mods: ui.Mods { shift: true } }
+}
+
 priv fn alt_input(ch: u32) -> ui.Input {
     ui.Input.Key { key: .Char { ch: ch }, mods: ui.Mods { opt: true } }
 }
@@ -643,7 +647,7 @@ test "native app: grid draws from frame view, exposes semantic grid descriptor a
         assert spoken.contains("role: grid")
         assert spoken.contains("label: Hemogrid grid")
         assert spoken.contains("mode: NORMAL")
-        assert spoken.contains("active_address: A1")
+        assert spoken.contains("active_address: Sheet1!A1")
         assert spoken.contains("active_value: Name")
         assert spoken.contains("active_input: Name")
         assert spoken.contains("active_position: row 1, column A")
@@ -655,7 +659,7 @@ test "native app: grid draws from frame view, exposes semantic grid descriptor a
         assert text.contains("#DIV/0!")
         assert text.contains("Alpha")
         assert text.contains("20")
-        assert text.contains("NORMAL A1")
+        assert text.contains("[NORMAL] Sheet1!A1")
 
         // Column/row headers and cell texts are present; widths/heights feed layout.
         assert text.contains("A")
@@ -1207,7 +1211,7 @@ test "native: active and in-selection column/row headers track motions, gg/G and
         let w = app_open(state, mut sh)
         let text_vis = decl_text(w)
         assert text_vis.contains("Name")
-        assert text_vis.contains("VISUAL B2 sel=A1:B2")
+        assert text_vis.contains("[VISUAL] Sheet1!B2 sel=A1:B2")
 
         // Esc leaves Visual: selection flags clear while active B2 stays highlighted.
         let _esc = press_host(mut state.ui, host_key_special(.Esc))
@@ -1230,7 +1234,7 @@ test "native: active and in-selection column/row headers track motions, gg/G and
         w.invalidate()
         app_step(mut w, state, mut sh)
         let text_norm = decl_text(w)
-        assert text_norm.contains("NORMAL B2")
+        assert text_norm.contains("[NORMAL] Sheet1!B2")
     }
 }
 
@@ -1455,7 +1459,7 @@ test "native app: gridlines preference flows through frame view and scene draw" 
         let w = app_open(state, mut sh)
         let text_on = decl_text(w)
         assert text_on.contains("Name")
-        assert text_on.contains("NORMAL A1")
+        assert text_on.contains("[NORMAL] Sheet1!A1")
 
         let out = run_line(mut state.ui, "gridlines off")
         assert out == .Redraw
@@ -1476,6 +1480,151 @@ test "native app: gridlines preference flows through frame view and scene draw" 
         w.invalidate()
         app_step(mut w, state, mut sh)
         assert decl_text(w).contains("gridlines: on")
+    }
+}
+
+test "native: formula bar shows active address, raw input and visual selection range" {
+    provide { effects.MockFs } {
+        let st = seed_basic()
+        goto_cell(mut st, "B2")
+        let snap = hemo_ui.state.render_snapshot(st)
+        let bar = formula_bar(snap)
+        assert bar.addr == "B2"
+        assert bar.text == "=B1*2"
+        assert !bar.editing
+        assert bar.field.is_none()
+        let frame = frame_view(st)
+        assert frame.formula_bar.addr == "B2"
+        assert frame.formula_bar.text == "=B1*2"
+        assert !frame.formula_bar.editing
+        assert frame.formula_bar.field.is_none()
+        assert frame.editor.is_none()
+
+        goto_cell(mut st, "B1")
+        let bar_num = formula_bar(hemo_ui.state.render_snapshot(st))
+        assert bar_num.addr == "B1"
+        assert bar_num.text == "10"
+
+        goto_cell(mut st, "A1")
+        let bar_text = formula_bar(hemo_ui.state.render_snapshot(st))
+        assert bar_text.addr == "A1"
+        assert bar_text.text == "Name"
+
+        goto_cell(mut st, "A3")
+        let bar_empty = formula_bar(hemo_ui.state.render_snapshot(st))
+        assert bar_empty.addr == "A3"
+        assert bar_empty.text == ""
+
+        goto_cell(mut st, "A1")
+        let _v = press_host(mut st, host_key_char("v"))
+        let _l = press_host(mut st, host_key_char("l"))
+        let _j = press_host(mut st, host_key_char("j"))
+        let snap_v = hemo_ui.state.render_snapshot(st)
+        let bar_v = formula_bar(snap_v)
+        assert bar_v.addr == "A1:B2"
+        assert bar_v.text == "=B1*2"
+        assert !bar_v.editing
+        assert bar_v.field.is_none()
+    }
+}
+
+test "native: formula bar hosts live editor field in Insert mode and tracks typing" {
+    provide { effects.MockFs } {
+        let st = seed_basic()
+        goto_cell(mut st, "A3")
+        let _enter = press_host(mut st, host_key_special(.Enter))
+        assert st.mode == .Insert
+        let snap0 = hemo_ui.state.render_snapshot(st)
+        let bar0 = formula_bar(snap0)
+        assert bar0.addr == "A3"
+        assert bar0.editing
+        assert bar0.field.is_some()
+        assert bar0.text == snap0.editor_buffer
+        assert bar0.text == ""
+
+        let _eq = press_host(mut st, host_key_char("="))
+        let snap1 = hemo_ui.state.render_snapshot(st)
+        let bar1 = formula_bar(snap1)
+        assert bar1.editing
+        assert bar1.text == "="
+        assert bar1.text == snap1.editor_buffer
+
+        let _b = press_host(mut st, host_key_char("B"))
+        let snap2 = hemo_ui.state.render_snapshot(st)
+        let bar2 = formula_bar(snap2)
+        assert bar2.text == "=B"
+        assert bar2.text == snap2.editor_buffer
+        match bar2.field {
+            .Some(f) => {
+                assert f.key == EDITOR_FIELD_KEY
+                assert f.value == "=B"
+                assert f.cursor == 2u64
+                assert f.active
+            }
+            .None => assert false
+        }
+        let frame_i = frame_view(st)
+        assert frame_i.formula_bar.editing
+        assert frame_i.formula_bar.text == "=B"
+        assert frame_i.editor.is_some()
+    }
+}
+
+test "native: viewport_for_window reserves vertical space for the formula bar" {
+    assert FORMULA_BAR_HEIGHT_PT == 32.0
+    assert FORMULA_NAME_BOX_WIDTH_PT == 88.0
+    assert FORMULA_FX_WIDTH_PT == 32.0
+    let (cols, rows) = viewport_for_window(WINDOW_WIDTH, WINDOW_HEIGHT)
+    assert cols >= 1u16
+    assert rows == 32u16
+    let (cols_old, rows_old) = viewport_for_window(WINDOW_WIDTH, WINDOW_HEIGHT + FORMULA_BAR_HEIGHT_PT)
+    assert cols_old == cols
+    assert rows_old == 34u16
+    assert rows < rows_old
+}
+
+test "native app: formula bar owns focused editor field and commits typed formula" {
+    provide { effects.MockFs } {
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(4u16, 4u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+
+        let seq_jj = [key_input(.Char { ch: 'j' }), key_input(.Char { ch: 'j' })]
+        for ev in seq_jj {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.active == ta("A3")
+
+        let seq_i = [key_input(.Char { ch: 'i' })]
+        for ev in seq_i {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Insert
+        let fb_id = ui.key("root").child(FORMULA_BAR_KEY).child(EDITOR_FIELD_KEY)
+        assert w.focused() == fb_id
+        assert w.focused() == field_id(EDITOR_FIELD_KEY)
+
+        let seq_type = text_inputs("=B1*3")
+        for ev in seq_type {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.editor_buffer == "=B1*3"
+        assert frame_view(state.ui).formula_bar.text == "=B1*3"
+        assert frame_view(state.ui).formula_bar.editing
+
+        let seq_enter = [key_input(.Enter)]
+        for ev in seq_enter {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Normal
+        assert engine.cell_input(state.ui.session.engine, ta("A3")) == model.CellInput.Formula("=B1*3")
+        assert engine.cell_display(state.ui.session.engine, ta("A3")) == "30"
+        assert w.focused() == ui.Id.none()
     }
 }
 
@@ -1506,5 +1655,308 @@ test "native: source has no host-effect calls or non-keyboard input handlers" {
                 assert !text.contains(word)
             }
         }
+    }
+}
+
+test "native: frame and sheet tab bar expose sheets, active name and sheet-qualified accessibility" {
+    provide { effects.MockFs } {
+        let st = seed_basic()
+        let _out = run_line(mut st, "sheet-new Summary")
+        let f = frame_view(st)
+        assert f.active_sheet_name == "Summary"
+        assert f.sheets.len() == 2
+        assert f.sheets[0].name == "Sheet1" && !f.sheets[0].active
+        assert f.sheets[1].name == "Summary" && f.sheets[1].active
+        assert f.a11y.active_addr == "Summary!A1"
+        assert accessibility_property(f.a11y, "active_address") == .Some("Summary!A1")
+
+        let state = AppState.from_ui(st)
+        state.ui.set_viewport_size(4u16, 4u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+        let text = decl_text(w)
+        assert text.contains("Sheet1")
+        assert text.contains("Summary")
+        assert text.contains("gt / gT")
+        assert text.contains(":sheet-new")
+        assert text.contains("[NORMAL] Summary!A1")
+
+        assert SHEET_BAR_HEIGHT_PT == 24.0
+        let (vc, vr) = viewport_for_window(WINDOW_WIDTH, WINDOW_HEIGHT)
+        assert vc >= 1u16
+        assert vr == 32u16
+
+        // Keyboard gt/gT switch sheets through the shared command layer.
+        let _g1 = press_host(mut state.ui, host_key_char("g"))
+        let _t1 = press_host(mut state.ui, host_key_char("T"))
+        assert frame_view(state.ui).active_sheet_name == "Sheet1"
+        let _g2 = press_host(mut state.ui, host_key_char("g"))
+        let _t2 = press_host(mut state.ui, host_key_char("t"))
+        assert frame_view(state.ui).active_sheet_name == "Summary"
+    }
+}
+
+test "native app: view menu sheet actions create, switch, rename-prefill and delete sheets" {
+    provide { effects.MockFs } {
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(4u16, 4u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+
+        let seq_alt_v = [alt_input('v')]
+        for ev in seq_alt_v {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.open
+        assert state.menu.section == .View
+        let vt = decl_text(w)
+        assert vt.contains("New Sheet")
+        assert vt.contains("Next Sheet (gt)")
+        assert vt.contains("Prev Sheet (gT)")
+        assert vt.contains("Rename Sheet...")
+        assert vt.contains("Delete Sheet")
+
+        // New Sheet (index 5): creates Sheet2 and switches to it.
+        let downs5: Vec<ui.Input> = []
+        let i: u64 = 0
+        while i < 5 {
+            downs5.push(key_input(.Down))
+            i += 1
+        }
+        for ev in downs5 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.index == 5
+        let seq_enter = [key_input(.Enter)]
+        for ev in seq_enter {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert !state.menu.open
+        assert frame_view(state.ui).sheets.len() == 2
+        assert frame_view(state.ui).active_sheet_name == "Sheet2"
+
+        // Prev Sheet (index 7): switches back to Sheet1.
+        let seq_open2 = [alt_input('v')]
+        for ev in seq_open2 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let downs7: Vec<ui.Input> = []
+        let j: u64 = 0
+        while j < 7 {
+            downs7.push(key_input(.Down))
+            j += 1
+        }
+        for ev in downs7 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let seq_enter2 = [key_input(.Enter)]
+        for ev in seq_enter2 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert frame_view(state.ui).active_sheet_name == "Sheet1"
+
+        // Rename Sheet... (index 8): prefills the command bar.
+        let seq_open3 = [alt_input('v')]
+        for ev in seq_open3 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let downs8: Vec<ui.Input> = []
+        let k: u64 = 0
+        while k < 8 {
+            downs8.push(key_input(.Down))
+            k += 1
+        }
+        for ev in downs8 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let seq_enter3 = [key_input(.Enter)]
+        for ev in seq_enter3 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert !state.menu.open
+        assert state.ui.mode == .Command
+        assert state.ui.command_buffer == "sheet-rename "
+        let seq_esc = [key_input(.Escape)]
+        for ev in seq_esc {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Normal
+
+        // Delete Sheet (index 9): deletes active Sheet1, leaving Sheet2.
+        let seq_open4 = [alt_input('v')]
+        for ev in seq_open4 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let downs9: Vec<ui.Input> = []
+        let m: u64 = 0
+        while m < 9 {
+            downs9.push(key_input(.Down))
+            m += 1
+        }
+        for ev in downs9 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let seq_enter4 = [key_input(.Enter)]
+        for ev in seq_enter4 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert frame_view(state.ui).sheets.len() == 1
+        assert frame_view(state.ui).active_sheet_name == "Sheet2"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Formula point mode (P11B)
+// ---------------------------------------------------------------------------
+
+test "native: formula point fields update across pick, range, accept and commit" {
+    provide { effects.MockFs } {
+        let e = engine.Engine.empty()
+        put(mut e, "A1", model.CellInput.Number(10.0))
+        put(mut e, "B1", model.CellInput.Number(5.0))
+        put(mut e, "B2", model.CellInput.Number(7.0))
+        let st = hemo_ui.state.UiState.with_engine(move e)
+        goto_cell(mut st, "C1")
+        let _enter = press_host(mut st, host_key_special(.Enter))
+        let f0 = frame_view(st)
+        assert !f0.formula_pointing
+        assert !f0.formula_can_point
+        assert f0.formula_ref_range.is_none()
+        assert !f0.formula_bar.pointing
+
+        type_text(mut st, "=SUM(")
+        let f1 = frame_view(st)
+        assert !f1.formula_pointing
+        assert f1.formula_can_point
+        assert f1.formula_ref_range.is_none()
+        assert !f1.formula_bar.pointing
+        assert f1.formula_bar.text == "=SUM("
+
+        let _l = press_host(mut st, host_key_special(.Left))
+        let f2 = frame_view(st)
+        assert f2.formula_pointing
+        assert f2.formula_can_point
+        assert f2.formula_ref_range == .Some(trange("B1", "B1"))
+        assert f2.formula_bar.pointing
+        assert f2.formula_bar.text == "=SUM(B1"
+
+        let _sd = press_host(mut st, host_key_shift(.Down))
+        let f3 = frame_view(st)
+        assert f3.formula_pointing
+        assert f3.formula_can_point
+        assert f3.formula_ref_range == .Some(trange("B1", "B2"))
+        assert f3.formula_bar.pointing
+        assert f3.formula_bar.text == "=SUM(B1:B2"
+
+        type_text(mut st, ")")
+        let f4 = frame_view(st)
+        assert !f4.formula_pointing
+        assert !f4.formula_can_point
+        assert f4.formula_ref_range.is_none()
+        assert !f4.formula_bar.pointing
+        assert f4.formula_bar.text == "=SUM(B1:B2)"
+        assert st.editor_buffer == "=SUM(B1:B2)"
+
+        let _commit = press_host(mut st, host_key_special(.Enter))
+        assert st.mode == .Normal
+        let f5 = frame_view(st)
+        assert !f5.formula_pointing
+        assert !f5.formula_can_point
+        assert f5.formula_ref_range.is_none()
+        assert engine.cell_input(st.session.engine, ta("C1")) == model.CellInput.Formula("=SUM(B1:B2)")
+        assert engine.cell_display(st.session.engine, ta("C1")) == "12"
+    }
+}
+
+test "native app: scene step loop picks range, cycles F4 and commits formula" {
+    provide { effects.MockFs } {
+        let e = engine.Engine.empty()
+        put(mut e, "B1", model.CellInput.Number(10.0))
+        put(mut e, "B2", model.CellInput.Number(20.0))
+        let state = AppState.from_ui(hemo_ui.state.UiState.with_engine(move e))
+        state.ui.set_viewport_size(4u16, 4u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+
+        let seq_move = text_inputs("ll")
+        for ev in seq_move {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.active == ta("C1")
+
+        let seq_enter = [key_input(.Enter)]
+        for ev in seq_enter {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Insert
+        assert w.focused() == field_id(EDITOR_FIELD_KEY)
+
+        let seq_prefix = text_inputs("=SUM(")
+        for ev in seq_prefix {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.editor_buffer == "=SUM("
+        assert frame_view(state.ui).formula_can_point
+
+        let seq_left = [key_input(.Left)]
+        for ev in seq_left {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.editor_buffer == "=SUM(B1"
+        assert frame_view(state.ui).formula_pointing
+        assert frame_view(state.ui).formula_ref_range == .Some(trange("B1", "B1"))
+
+        let seq_shift_down = [key_input_shift(.Down)]
+        for ev in seq_shift_down {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.editor_buffer == "=SUM(B1:B2"
+        assert frame_view(state.ui).formula_ref_range == .Some(trange("B1", "B2"))
+
+        let seq_f4 = [key_input(.F { n: 4u8 })]
+        for ev in seq_f4 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.editor_buffer == "=SUM($$B$$1:$$B$$2"
+        assert frame_view(state.ui).formula_pointing
+
+        let seq_close = text_inputs(")")
+        for ev in seq_close {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.editor_buffer == "=SUM($$B$$1:$$B$$2)"
+        assert state.ui.formula_point.is_none()
+        assert !frame_view(state.ui).formula_pointing
+        assert !frame_view(state.ui).formula_can_point
+
+        let seq_commit = [key_input(.Enter)]
+        for ev in seq_commit {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Normal
+        assert engine.cell_input(state.ui.session.engine, ta("C1")) == model.CellInput.Formula("=SUM($$B$$1:$$B$$2)")
+        assert engine.cell_display(state.ui.session.engine, ta("C1")) == "30"
+        assert w.focused() == ui.Id.none()
     }
 }

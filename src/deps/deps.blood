@@ -34,12 +34,30 @@ pub fn DepGraph.clear(mut g: DepGraph) {
     g.range_subs.clear()
 }
 
-/// Replace every direct edge and range subscription owned by `cell`.
+/// Replace every direct edge and range subscription owned by `cell` on its own sheet.
 pub fn DepGraph.set_dependencies(
     mut g: DepGraph,
     cell: model.CellKey,
     direct_refs: Vec<model.CellAddr>,
     range_refs: Vec<model.Range>,
+) {
+    let direct_keys: Vec<model.CellKey> = []
+    for addr in direct_refs {
+        direct_keys.push(model.CellKey { sheet: cell.sheet, addr: addr })
+    }
+    let subs: Vec<(model.SheetId, model.Range)> = []
+    for raw in range_refs {
+        subs.push((cell.sheet, raw))
+    }
+    g.set_sheet_dependencies(cell, direct_keys, subs)
+}
+
+/// Replace every direct edge and cross-sheet range subscription owned by `cell`.
+pub fn DepGraph.set_sheet_dependencies(
+    mut g: DepGraph,
+    cell: model.CellKey,
+    direct_keys: Vec<model.CellKey>,
+    range_subs: Vec<(model.SheetId, model.Range)>,
 ) {
     // 1. Remove old direct edges for this cell.
     let old_precedents: Vec<model.CellKey> = match g.precedents.get_cloned(cell) {
@@ -71,10 +89,10 @@ pub fn DepGraph.set_dependencies(
     }
     g.range_subs = kept_subs
 
-    // 3. Register new direct refs on the subscriber's sheet.
+    // 3. Register new direct CellKey edges across arbitrary sheets.
     let direct_set: Set<model.CellKey> = Set.new()
-    for addr in direct_refs {
-        direct_set.insert(model.CellKey { sheet: cell.sheet, addr: addr })
+    for key in direct_keys {
+        direct_set.insert(key)
     }
     if direct_set.len() > 0 {
         let direct_list = direct_set.items()
@@ -89,23 +107,36 @@ pub fn DepGraph.set_dependencies(
         g.precedents.insert(cell, direct_set)
     }
 
-    // 4. Register new range subscriptions without expanding them.
-    let seen_ranges: Set<model.Range> = Set.new()
-    for raw in range_refs {
-        let range = model.Range.normalize(raw.start, raw.end)
-        if seen_ranges.insert(range) {
-            g.range_subs.push(RangeSub { sheet: cell.sheet, range: range, subscriber: cell })
+    // 4. Register new cross-sheet range subscriptions without expanding them.
+    let seen_pairs: Vec<(model.SheetId, model.Range)> = []
+    for entry in range_subs {
+        let sheet = entry.0
+        let range = model.Range.normalize(entry.1.start, entry.1.end)
+        if !sheet_range_seen(seen_pairs, sheet, range) {
+            seen_pairs.push((sheet, range))
+            g.range_subs.push(RangeSub { sheet: sheet, range: range, subscriber: cell })
         }
     }
 }
 
-/// Direct precedents and subscribed ranges for one cell.
+priv fn sheet_range_seen(seen: Vec<(model.SheetId, model.Range)>, sheet: model.SheetId, range: model.Range) -> bool {
+    for item in seen {
+        if item.0 == sheet && item.1 == range {
+            return true
+        }
+    }
+    false
+}
+
+/// Direct precedents and subscribed ranges for one cell on its own sheet.
 pub fn DepGraph.precedents(g: DepGraph, cell: model.CellKey) -> (Vec<model.CellAddr>, Vec<model.Range>) {
     let addrs: Vec<model.CellAddr> = []
     match g.precedents.get_view(cell) {
         .Some(set) => {
             for key in set.items_view() {
-                addrs.push(key.addr)
+                if key.sheet == cell.sheet {
+                    addrs.push(key.addr)
+                }
             }
         }
         .None => {}
@@ -113,12 +144,44 @@ pub fn DepGraph.precedents(g: DepGraph, cell: model.CellKey) -> (Vec<model.CellA
     addrs.sort_by { a, b => cmp_addr(a, b) }
     let ranges: Vec<model.Range> = []
     for sub in g.range_subs {
-        if sub.subscriber == cell {
+        if sub.subscriber == cell && sub.sheet == cell.sheet {
             ranges.push(sub.range)
         }
     }
     ranges.sort_by { a, b => cmp_range(a, b) }
     (addrs, ranges)
+}
+
+/// Cross-sheet precedents (direct keys and `(sheet, range)` subscriptions) for one cell.
+pub fn DepGraph.precedent_keys(
+    g: DepGraph,
+    cell: model.CellKey,
+) -> (Vec<model.CellKey>, Vec<(model.SheetId, model.Range)>) {
+    let keys: Vec<model.CellKey> = []
+    match g.precedents.get_cloned(cell) {
+        .Some(set) => {
+            for key in set.items() {
+                keys.push(key)
+            }
+        }
+        .None => {}
+    }
+    keys.sort_by { a, b => cmp_cell_key(a, b) }
+    let ranges: Vec<(model.SheetId, model.Range)> = []
+    for sub in g.range_subs {
+        if sub.subscriber == cell {
+            ranges.push((sub.sheet, sub.range))
+        }
+    }
+    ranges.sort_by { a, b => cmp_sheet_range(a, b) }
+    (keys, ranges)
+}
+
+priv fn cmp_sheet_range(a: (model.SheetId, model.Range), b: (model.SheetId, model.Range)) -> Ordering {
+    if a.0 != b.0 {
+        return if a.0 < b.0 { .Less } else { .Greater }
+    }
+    cmp_range(a.1, b.1)
 }
 
 /// Cells that directly or via a range subscription depend on `cell`.

@@ -1097,7 +1097,7 @@ test "e2e parity: external disk change causes UI :w and CLI mutate conflicts; fo
 test "e2e audit: every registered command has help, completion, lookup and test coverage" {
     provide { effects.MockFs, effects.MockClock, effects.MockStdio, std.sys.Host } {
         let specs = commands.registry()
-        assert specs.len() >= 21
+        assert specs.len() == 28
 
         let all_names = commands.complete("")
         let all_names_colon = commands.complete(":")
@@ -1352,5 +1352,233 @@ test "e2e audit: no legacy product naming, pointer handlers or host effects in p
         assert cap_bad.2.len() > 0
         assert !ci_contains(cap_bad.1, legacy)
         assert !ci_contains(cap_bad.2, legacy)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 9: multi-sheet commands, cross-sheet formulas and reload parity
+// ---------------------------------------------------------------------------
+
+test "e2e parity: multi-sheet create, rename, cross-sheet formula, delete+undo and reload" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        e2e_reset()
+        let base = "hemo 1\nsheet \"Sheet1\"\n"
+        effects.MockFs.seed("ui_multi.hemo", base)
+        effects.MockFs.seed("cli_multi.hemo", base)
+
+        // --- UI state machine path ----------------------------------------
+        let st = ui_empty()
+        ui_cmd(mut st, "e ui_multi.hemo")
+        assert st.status_level == .Info
+        assert !st.session.dirty
+
+        ui_cmd(mut st, "sheet-rename Budget")
+        assert st.status_level == .Info
+        assert engine.active_sheet_name(st.session.engine) == "Budget"
+        ui_type_into(mut st, "A1", "10")
+        ui_type_into(mut st, "A2", "20")
+        ui_type_into(mut st, "A3", "30")
+        assert engine.cell_display(st.session.engine, e2e_addr("A3")) == "30"
+
+        ui_cmd(mut st, "sheet-new Summary")
+        assert engine.active_sheet_name(st.session.engine) == "Summary"
+        ui_cmd(mut st, "set A1 \"=SUM(Budget!A1:A3)\"")
+        ui_cmd(mut st, "set A2 \"=Budget!A1*2\"")
+        ui_cmd(mut st, "format A1 currency")
+        assert engine.cell_display(st.session.engine, e2e_addr("A1")) == "$$60.00"
+        assert engine.cell_display(st.session.engine, e2e_addr("A2")) == "20"
+
+        // Rename the active sheet and rename it back; the formula keeps resolving.
+        ui_cmd(mut st, "sheet-rename Totals")
+        assert engine.active_sheet_name(st.session.engine) == "Totals"
+        assert engine.cell_display(st.session.engine, e2e_addr("A1")) == "$$60.00"
+        ui_cmd(mut st, "sheet-rename Summary")
+        assert engine.active_sheet_name(st.session.engine) == "Summary"
+
+        // Switch by name, index, next and prev.
+        ui_cmd(mut st, "sheet Budget")
+        assert engine.active_sheet_name(st.session.engine) == "Budget"
+        assert engine.cell_display(st.session.engine, e2e_addr("A1")) == "10"
+        ui_cmd(mut st, "sheet 2")
+        assert engine.active_sheet_name(st.session.engine) == "Summary"
+        ui_cmd(mut st, "sheet-next")
+        assert engine.active_sheet_name(st.session.engine) == "Budget"
+        ui_cmd(mut st, "sheet-prev")
+        assert engine.active_sheet_name(st.session.engine) == "Summary"
+
+        // Delete a referenced sheet -> #REF!, then undo restores values and result.
+        ui_cmd(mut st, "sheet-delete Budget")
+        assert engine.sheet_names(st.session.engine).len() == 1
+        assert engine.cell_display(st.session.engine, e2e_addr("A1")) == "#REF!"
+        ui_cmd(mut st, "undo")
+        assert engine.sheet_names(st.session.engine).len() == 2
+        assert engine.active_sheet_name(st.session.engine) == "Summary"
+        assert engine.cell_display(st.session.engine, e2e_addr("A1")) == "$$60.00"
+
+        ui_cmd(mut st, "w")
+        assert st.status_level == .Info
+        assert !st.session.dirty
+
+        // --- CLI path (same semantic commands in one mutate transaction) ---
+        let cmds: Vec<str> = [
+            "sheet-rename Budget",
+            "set A1 10",
+            "set A2 20",
+            "set A3 30",
+            "sheet-new Summary",
+            "set A1 \"=SUM(Budget!A1:A3)\"",
+            "set A2 \"=Budget!A1*2\"",
+            "format A1 currency",
+            "sheet-rename Totals",
+            "sheet-rename Summary",
+            "sheet-next",
+            "sheet-prev",
+            "sheet-delete Budget",
+            "undo",
+        ]
+        let cap = cli_capture(mutate_args("cli_multi.hemo", cmds, false))
+        assert cap.0 == 0
+        assert cap.2 == ""
+        let env = parse_json(cap.1)
+        assert jget_bool(env, "ok")
+
+        // Canonical bytes are identical between UI and CLI.
+        let ui_bytes = effects.read_text("ui_multi.hemo")?
+        let cli_bytes = effects.read_text("cli_multi.hemo")?
+        assert ui_bytes == cli_bytes
+        assert ui_bytes.starts_with("hemo 1\nsheet \"Budget\"\n\n")
+        assert ui_bytes.contains("sheet \"Summary\"")
+        assert ui_bytes.contains("A1: number 10")
+        assert ui_bytes.contains("A1: formula \"=SUM(Budget!A1:A3)\"")
+        assert ui_bytes.contains("format A1 currency")
+
+        // CLI queries with --sheet on the saved multi-sheet workbook.
+        let cap_read = cli_capture(["read", "cli_multi.hemo", "--sheet", "Summary"])
+        assert cap_read.0 == 0 && cap_read.2 == ""
+        let env_read = parse_json(cap_read.1)
+        assert jget_bool(env_read, "ok")
+        let d_read = jget(env_read, "data")
+        assert jget_str(d_read, "sheet") == "Summary"
+        assert jget_u64(d_read, "sheets") == 2
+        assert jget_u64(d_read, "cells") == 2
+        let d_names = jget(d_read, "sheet_names")
+        assert jlen(d_names) == 2
+        assert jat_str(d_names, 0) == "Budget"
+        assert jat_str(d_names, 1) == "Summary"
+
+        let cap_inspect = cli_capture(["inspect", "cli_multi.hemo", "A1", "--sheet", "Summary"])
+        assert cap_inspect.0 == 0 && cap_inspect.2 == ""
+        let env_i = parse_json(cap_inspect.1)
+        assert jget_bool(env_i, "ok")
+        let d_i = jget(env_i, "data")
+        assert jget_str(d_i, "display") == "$$60.00"
+        assert jget_str(jget(d_i, "input"), "value") == "=SUM(Budget!A1:A3)"
+        assert jget_str(jget(d_i, "value"), "kind") == "number"
+
+        let cap_check = cli_capture(["check", "cli_multi.hemo"])
+        assert cap_check.0 == 0 && cap_check.2 == ""
+        let env_c = parse_json(cap_check.1)
+        assert jget_bool(env_c, "ok")
+        let d_c = jget(env_c, "data")
+        assert jget_u64(d_c, "sheets") == 2
+        assert jget_u64(d_c, "cells") == 5
+        assert jget_u64(d_c, "formulas") == 2
+        assert jlen(jget(d_c, "sheet_names")) == 2
+
+        let cap_export = cli_capture(["export", "cli_multi.hemo", "cli_budget.csv", "--sheet", "Budget"])
+        assert cap_export.0 == 0 && cap_export.2 == ""
+        assert jget_bool(parse_json(cap_export.1), "ok")
+        assert effects.read_text("cli_budget.csv")? == "10\r\n20\r\n30\r\n"
+
+        // UI reload restores the multi-sheet workbook; active sheet resets to index 0.
+        ui_cmd(mut st, "e! ui_multi.hemo")
+        assert st.status_level == .Info
+        assert st.status_message == "ok"
+        assert !st.session.dirty
+        assert engine.sheet_names(st.session.engine).len() == 2
+        assert engine.active_sheet_name(st.session.engine) == "Budget"
+        assert engine.cell_display(st.session.engine, e2e_addr("A1")) == "10"
+        ui_cmd(mut st, "sheet Summary")
+        assert engine.cell_display(st.session.engine, e2e_addr("A1")) == "$$60.00"
+        assert engine.cell_display(st.session.engine, e2e_addr("A2")) == "20"
+    }
+}
+
+test "e2e parity: multi-sheet CLI errors, completion and exit codes" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        e2e_reset()
+        let doc = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n\nsheet \"Summary\"\n\nA1: formula \"=SUM(Budget!A1:A1)\"\n"
+        effects.MockFs.seed("multi.hemo", doc)
+        effects.MockFs.seed("single.hemo", "hemo 1\nsheet \"Only\"\n\nA1: number 1\n")
+
+        // Malformed --sheet usage is exit 2 with E_CLI_USAGE.
+        let bad_usage: Vec<Vec<str>> = []
+        let u1: Vec<str> = ["read", "multi.hemo", "--sheet"]
+        bad_usage.push(u1)
+        let u2: Vec<str> = ["read", "multi.hemo", "--sheet", ""]
+        bad_usage.push(u2)
+        let u3: Vec<str> = ["inspect", "multi.hemo", "A1", "--sheet"]
+        bad_usage.push(u3)
+        let u4: Vec<str> = ["explain", "multi.hemo", "A1", "--sheet", ""]
+        bad_usage.push(u4)
+        let u5: Vec<str> = ["export", "multi.hemo", "out.csv", "--sheet"]
+        bad_usage.push(u5)
+        for argv in bad_usage {
+            let cap = cli_capture(argv)
+            assert cap.0 == 2
+            let env = parse_json(cap.1)
+            assert !jget_bool(env, "ok")
+            assert jget_str(jget(env, "data"), "error") == cli.E_CLI_USAGE
+            assert diag_has_code(parse_json(cap.2), cli.E_CLI_USAGE)
+        }
+
+        // Unknown sheet -> exit 1 with E_SHEET_NOT_FOUND on every supporting subcommand.
+        let unknown_read = cli_capture(["read", "multi.hemo", "--sheet", "Missing"])
+        assert unknown_read.0 == 1
+        assert diag_has_code(parse_json(unknown_read.2), "E_SHEET_NOT_FOUND")
+
+        let unknown_inspect = cli_capture(["inspect", "multi.hemo", "A1", "--sheet", "Missing"])
+        assert unknown_inspect.0 == 1
+        assert diag_has_code(parse_json(unknown_inspect.2), "E_SHEET_NOT_FOUND")
+
+        let unknown_explain = cli_capture(["explain", "multi.hemo", "A1", "--sheet", "Missing"])
+        assert unknown_explain.0 == 1
+        assert diag_has_code(parse_json(unknown_explain.2), "E_SHEET_NOT_FOUND")
+
+        let unknown_export = cli_capture(["export", "multi.hemo", "never.csv", "--sheet", "Missing"])
+        assert unknown_export.0 == 1
+        assert diag_has_code(parse_json(unknown_export.2), "E_SHEET_NOT_FOUND")
+        assert !effects.MockFs.has_file("never.csv")
+
+        // Sheet errors inside mutate exit 1 and leave the document untouched.
+        let before = effects.read_text("multi.hemo")?
+        let m_unknown = cli_capture(mutate_args("multi.hemo", ["sheet Missing"], false))
+        assert m_unknown.0 == 1
+        assert diag_has_code(parse_json(m_unknown.2), "E_SHEET_NOT_FOUND")
+        assert effects.read_text("multi.hemo")? == before
+
+        let single = effects.read_text("single.hemo")?
+        let m_last = cli_capture(mutate_args("single.hemo", ["sheet-delete"], false))
+        assert m_last.0 == 1
+        assert diag_has_code(parse_json(m_last.2), "E_LAST_SHEET")
+        assert effects.read_text("single.hemo")? == single
+
+        // Session-aware completion suggests workbook sheet names for sheet commands.
+        let session = match commands.open_session("multi.hemo") {
+            .Ok(s) => s
+            .Err(_) => {
+                assert false
+                commands.CommandSession.empty()
+            }
+        }
+        let for_sheet = commands.complete_with_session("sheet ", session)
+        assert for_sheet.len() == 2
+        assert vec_has(for_sheet, "Budget")
+        assert vec_has(for_sheet, "Summary")
+        let for_delete = commands.complete_with_session("sheet-delete B", session)
+        assert for_delete.len() == 1 && for_delete[0] == "Budget"
+        let for_prefix = commands.complete_with_session(":sheet-n", session)
+        assert vec_has(for_prefix, "sheet-new")
+        assert vec_has(for_prefix, "sheet-next")
     }
 }

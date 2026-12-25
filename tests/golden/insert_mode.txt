@@ -15,7 +15,7 @@ help: open=false filter="" entries=0
 quit: false force_quit: false
 overlay: none
 external_prompt: none
-status_line: INSERT B2 edit="=B1*2+1"
+status_line: [INSERT] Sheet1!B2 edit="=B1*2+1"
 status_level: info
 visible_cells: 7
   A1 | input=text "Name" | display="Name" | style=num=general,bold=false,fill=-,align=auto | error=-

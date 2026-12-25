@@ -123,8 +123,8 @@ priv fn check_value(v: model.Value, want: model.Value, tag: str) {
 }
 
 priv fn check_value_maps_equal(
-    a: Map<model.CellAddr, model.Value>,
-    b: Map<model.CellAddr, model.Value>,
+    a: Map<model.CellKey, model.Value>,
+    b: Map<model.CellKey, model.Value>,
     tag: str,
 ) {
     if a.len() != b.len() {

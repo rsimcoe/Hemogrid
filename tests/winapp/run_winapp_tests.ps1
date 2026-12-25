@@ -48,9 +48,13 @@ if (-not (Test-Path -LiteralPath $psExe)) {
     $psExe = 'powershell.exe'
 }
 
-$beforePids = @()
-foreach ($proc in @(Get-Process -Name hemo -ErrorAction SilentlyContinue)) {
-    $beforePids += $proc.Id
+$beforePids = @{}
+foreach ($procName in @('hemo', 'Hemogrid')) {
+    $ids = @()
+    foreach ($proc in @(Get-Process -Name $procName -ErrorAction SilentlyContinue)) {
+        $ids += $proc.Id
+    }
+    $beforePids[$procName] = $ids
 }
 
 $passed = 0
@@ -99,21 +103,23 @@ $clock.Stop()
 $totalSeconds = [Math]::Round($clock.Elapsed.TotalSeconds, 2)
 Write-Host ("Summary: " + $passed + " passed, " + $failed + " failed, " + $allTests.Count + " total (" + $totalSeconds + "s)")
 
-$orphans = @()
-foreach ($proc in @(Get-Process -Name hemo -ErrorAction SilentlyContinue)) {
-    if ($beforePids -notcontains $proc.Id) {
-        $orphans += $proc
-    }
-}
 $orphanFailure = $false
-if ($orphans.Count -gt 0) {
-    $orphanFailure = $true
-    Write-Host ("ERROR: " + $orphans.Count + " orphan hemo.exe process(es) left behind.") -ForegroundColor Red
-    foreach ($proc in $orphans) {
-        try {
-            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-        } catch {
-            # Best-effort cleanup.
+foreach ($procName in @('hemo', 'Hemogrid')) {
+    $orphans = @()
+    foreach ($proc in @(Get-Process -Name $procName -ErrorAction SilentlyContinue)) {
+        if ($beforePids[$procName] -notcontains $proc.Id) {
+            $orphans += $proc
+        }
+    }
+    if ($orphans.Count -gt 0) {
+        $orphanFailure = $true
+        Write-Host ("ERROR: " + $orphans.Count + " orphan " + $procName + ".exe process(es) left behind.") -ForegroundColor Red
+        foreach ($proc in $orphans) {
+            try {
+                Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            } catch {
+                # Best-effort cleanup.
+            }
         }
     }
 }

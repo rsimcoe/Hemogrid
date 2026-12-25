@@ -18,6 +18,10 @@ priv fn t_range(c1: u64, r1: u64, c2: u64, r2: u64) -> model.Range {
     model.Range.normalize(t_addr(c1, r1), t_addr(c2, r2))
 }
 
+priv fn t_sr(sheet: model.SheetId, c1: u64, r1: u64, c2: u64, r2: u64) -> (model.SheetId, model.Range) {
+    (sheet, t_range(c1, r1, c2, r2))
+}
+
 test "direct chain propagates in topological order" {
     let g = DepGraph.new()
     assert g.is_empty()
@@ -271,6 +275,123 @@ test "2000-cell deep chain recalculates iteratively without stack overflow" {
         j += 1
     }
     assert ordered
+}
+
+test "cross-sheet direct dependencies propagate and order across sheets" {
+    let g = DepGraph.new()
+    let s0a1 = t_key(0, 0, 0)
+    let s1a1 = t_key(1, 0, 0)
+    let s0b1 = t_key(0, 1, 0)
+    let s2c3 = t_key(2, 2, 2)
+    // Sheet1!A1 <- Sheet0!A1; Sheet0!B1 <- Sheet1!A1; Sheet2!C3 <- Sheet0!B1.
+    g.set_sheet_dependencies(s1a1, [s0a1], [])
+    g.set_sheet_dependencies(s0b1, [s1a1], [])
+    g.set_sheet_dependencies(s2c3, [s0b1], [])
+    assert g.direct_edge_count() == 3
+    let deps = g.dependents(s0a1)
+    assert deps.len() == 1 && deps[0] == s1a1
+    let deps_s1 = g.dependents(s1a1)
+    assert deps_s1.len() == 1 && deps_s1[0] == s0b1
+
+    let (eval_order, circular) = g.recalc_plan([s0a1])
+    assert circular.len() == 0
+    assert eval_order.len() == 4
+    assert eval_order[0] == s0a1
+    assert eval_order[1] == s1a1
+    assert eval_order[2] == s0b1
+    assert eval_order[3] == s2c3
+
+    let (keys, ranges) = g.precedent_keys(s2c3)
+    assert keys.len() == 1 && keys[0] == s0b1
+    assert ranges.len() == 0
+    let (paddrs, pranges) = g.precedents(s2c3)
+    assert paddrs.len() == 0 && pranges.len() == 0
+
+    // Replacing references removes the old cross-sheet edge.
+    g.set_sheet_dependencies(s2c3, [s0a1], [])
+    assert g.dependents(s0b1).len() == 0
+    let deps_a = g.dependents(s0a1)
+    assert deps_a.len() == 2
+    let (keys2, _) = g.precedent_keys(s2c3)
+    assert keys2.len() == 1 && keys2[0] == s0a1
+}
+
+test "cross-sheet range subscriptions trigger on the source sheet only" {
+    let g = DepGraph.new()
+    let sub = t_key(1, 0, 0)
+    let r = t_range(0, 0, 0, 4)
+    let subs: Vec<(model.SheetId, model.Range)> = [t_sr(0, 0, 0, 0, 4)]
+    g.set_sheet_dependencies(sub, [], subs)
+    assert g.direct_edge_count() == 0
+    assert g.range_subscription_count() == 1
+    let (keys, ranges) = g.precedent_keys(sub)
+    assert keys.len() == 0
+    assert ranges.len() == 1
+    assert ranges[0].0 == 0
+    assert ranges[0].1 == r
+    let (pa, pr) = g.precedents(sub)
+    assert pa.len() == 0 && pr.len() == 0
+
+    let src_mid = t_key(0, 0, 2)
+    let deps = g.dependents(src_mid)
+    assert deps.len() == 1 && deps[0] == sub
+    let own = t_key(1, 0, 2)
+    assert g.dependents(own).len() == 0
+
+    let (order, circ) = g.recalc_plan([src_mid])
+    assert circ.len() == 0 && order.len() == 2
+    assert order[0] == src_mid && order[1] == sub
+    let (order2, circ2) = g.recalc_plan([own])
+    assert circ2.len() == 0 && order2.len() == 1 && order2[0] == own
+
+    // Precedent keys are deterministic and deduplicate repeated entries.
+    let sub2 = t_key(2, 0, 0)
+    let mixed: Vec<(model.SheetId, model.Range)> = [
+        t_sr(1, 0, 0, 0, 9)
+        t_sr(0, 1, 0, 1, 3)
+        t_sr(0, 1, 3, 1, 0)
+        t_sr(1, 0, 9, 0, 0)
+    ]
+    g.set_sheet_dependencies(sub2, [t_key(1, 0, 3), t_key(0, 2, 2)], mixed)
+    let (k2, r2) = g.precedent_keys(sub2)
+    assert k2.len() == 2
+    assert k2[0] == t_key(0, 2, 2)
+    assert k2[1] == t_key(1, 0, 3)
+    assert r2.len() == 2
+    assert r2[0].0 == 0 && r2[0].1 == t_range(1, 0, 1, 3)
+    assert r2[1].0 == 1 && r2[1].1 == t_range(0, 0, 0, 9)
+}
+
+test "cross-sheet cycles are detected and downstream cells stay ordered" {
+    let g = DepGraph.new()
+    let s0a1 = t_key(0, 0, 0)
+    let s1a1 = t_key(1, 0, 0)
+    let s0b1 = t_key(0, 1, 0)
+    let s2a1 = t_key(2, 0, 0)
+    g.set_sheet_dependencies(s0a1, [s1a1], [])
+    g.set_sheet_dependencies(s1a1, [s0a1], [])
+    g.set_sheet_dependencies(s0b1, [s1a1], [])
+    let (order, circ) = g.recalc_plan([s0a1])
+    assert circ.len() == 2
+    assert circ.contains(s0a1)
+    assert circ.contains(s1a1)
+    assert !circ.contains(s0b1)
+    assert order.len() == 1 && order[0] == s0b1
+
+    let (order2, circ2) = g.recalc_plan([s2a1])
+    assert circ2.len() == 0 && order2.len() == 1 && order2[0] == s2a1
+
+    // Cycle closed through a cross-sheet range subscription:
+    // Sheet0!A1 = Sheet1!B1 and Sheet1!B1 = SUM(Sheet0!A1:A2).
+    let g2 = DepGraph.new()
+    let s1b1 = t_key(1, 1, 0)
+    let cyc_subs: Vec<(model.SheetId, model.Range)> = [t_sr(0, 0, 0, 0, 1)]
+    g2.set_sheet_dependencies(s0a1, [s1b1], [])
+    g2.set_sheet_dependencies(s1b1, [], cyc_subs)
+    let (order3, circ3) = g2.recalc_plan([s0a1])
+    assert circ3.len() == 2
+    assert circ3.contains(s0a1) && circ3.contains(s1b1)
+    assert order3.len() == 0
 }
 
 priv fn t_pos(xs: Vec<model.CellKey>, key: model.CellKey) -> u64 {

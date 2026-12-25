@@ -15,6 +15,6 @@ help: open=false filter="" entries=0
 quit: false force_quit: false
 overlay: command
 external_prompt: none
-status_line: COMMAND A1 :format
+status_line: [COMMAND] Sheet1!A1 :format
 status_level: info
 visible_cells: 0

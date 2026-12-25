@@ -65,6 +65,14 @@ pub struct EditorOverlayView {
     pub field: TextFieldBinding
 }
 
+pub struct FormulaBarView {
+    pub addr: str
+    pub text: str
+    pub editing: bool
+    pub pointing: bool
+    pub field: Option<TextFieldBinding>
+}
+
 pub struct CommandBarView {
     pub field: TextFieldBinding
     pub target: Option<model.Range>
@@ -109,6 +117,8 @@ pub struct FrameView {
     pub viewport_origin: model.CellAddr
     pub viewport_cols: u16
     pub viewport_rows: u16
+    pub sheets: Vec<hemo_ui.state.SheetTabSnapshot>
+    pub active_sheet_name: str
     pub column_headers: Vec<ColumnHeader>
     pub row_headers: Vec<RowHeader>
     pub cells: Vec<CellView>
@@ -118,6 +128,10 @@ pub struct FrameView {
     pub show_gridlines: bool
     pub pending_g: bool
     pub overlay: hemo_ui.state.OverlayKind
+    pub formula_bar: FormulaBarView
+    pub formula_pointing: bool
+    pub formula_can_point: bool
+    pub formula_ref_range: Option<model.Range>
     pub editor: Option<EditorOverlayView>
     pub command: Option<CommandBarView>
     pub search: Option<SearchBarView>
@@ -363,6 +377,33 @@ pub fn editor_overlay(snapshot: hemo_ui.state.ViewportSnapshot) -> Option<Editor
     }
 }
 
+pub fn formula_bar(snapshot: hemo_ui.state.ViewportSnapshot) -> FormulaBarView {
+    let addr: str = if snapshot.mode == .Visual {
+        match snapshot.selection {
+            .Some(r) => commands.format_range(r)
+            .None => model.format_cell_addr(snapshot.active)
+        }
+    } else {
+        model.format_cell_addr(snapshot.active)
+    }
+    let editing = snapshot.mode == .Insert
+    let text: str = if editing {
+        snapshot.editor_buffer.clone()
+    } else {
+        match hemo_ui.state.visible_cell(snapshot, snapshot.active) {
+            .Some(cell) => hemo_ui.state.input_to_edit_text(cell.input)
+            .None => ""
+        }
+    }
+    FormulaBarView {
+        addr: addr
+        text: text
+        editing: editing
+        pointing: snapshot.formula_ref_range.is_some()
+        field: editor_field(snapshot)
+    }
+}
+
 pub fn command_bar(snapshot: hemo_ui.state.ViewportSnapshot) -> Option<CommandBarView> {
     match command_field(snapshot) {
         .Some(field) => {
@@ -458,6 +499,10 @@ pub fn external_prompt_view(prompt: Option<hemo_ui.state.ExternalPrompt>) -> Opt
 /// snapshot; the state is read only for column widths and row heights.
 pub fn frame_from_snapshot(snapshot: hemo_ui.state.ViewportSnapshot, state: hemo_ui.state.UiState) -> FrameView {
     let a11y = accessibility(snapshot)
+    let sheets_view: Vec<hemo_ui.state.SheetTabSnapshot> = []
+    for s in snapshot.sheets {
+        sheets_view.push(s.clone())
+    }
     FrameView {
         mode: snapshot.mode
         mode_name: mode_name(snapshot.mode)
@@ -467,6 +512,8 @@ pub fn frame_from_snapshot(snapshot: hemo_ui.state.ViewportSnapshot, state: hemo
         viewport_origin: snapshot.viewport_origin
         viewport_cols: snapshot.viewport_cols
         viewport_rows: snapshot.viewport_rows
+        sheets: sheets_view
+        active_sheet_name: snapshot.active_sheet_name.clone()
         column_headers: build_column_headers(state, snapshot)
         row_headers: build_row_headers(state, snapshot)
         cells: build_cell_views(snapshot)
@@ -476,6 +523,10 @@ pub fn frame_from_snapshot(snapshot: hemo_ui.state.ViewportSnapshot, state: hemo
         show_gridlines: snapshot.show_gridlines
         pending_g: snapshot.pending_g
         overlay: snapshot.overlay
+        formula_bar: formula_bar(snapshot)
+        formula_pointing: snapshot.formula_ref_range.is_some()
+        formula_can_point: snapshot.formula_can_point
+        formula_ref_range: snapshot.formula_ref_range
         editor: editor_overlay(snapshot)
         command: command_bar(snapshot)
         search: search_bar(snapshot)

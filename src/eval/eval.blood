@@ -7,10 +7,11 @@ namespace eval
 // Read-only cell value lookup interface. src/eval/ never depends on src/engine/.
 pub trait ValueLookup {
     fn get_value(lookup: Self, addr: model.CellAddr) -> model.Value
+    fn get_sheet_value(lookup: Self, sheet: str, addr: model.CellAddr) -> model.Value
 }
 
 // Simple map-backed lookup used by tests and small callers.
-// Missing addresses read as blank (Value.Empty).
+// Missing addresses read as blank (Value.Empty); cross-sheet lookups are unsupported (#REF!).
 pub struct MapLookup {
     pub cells: Map<model.CellAddr, model.Value>
 }
@@ -22,14 +23,56 @@ impl ValueLookup for MapLookup {
             .None => model.Value.Empty
         }
     }
+
+    fn get_sheet_value(lookup: Self, _sheet: str, _addr: model.CellAddr) -> model.Value {
+        model.Value.Error(model.ErrorCode.Ref)
+    }
 }
 
-// Evaluated function argument: scalar value or a rectangular range that
-// aggregation/lookup functions walk directly through ctx.lookup.
+// Multi-sheet map-backed lookup for tests and small callers.
+// Sheet names match ASCII case-insensitively; unknown sheets read as #REF!.
+pub struct MultiSheetMapLookup {
+    pub sheets: Map<str, Map<model.CellAddr, model.Value>>
+    pub active_sheet: str
+}
+
+impl ValueLookup for MultiSheetMapLookup {
+    fn get_value(lookup: Self, addr: model.CellAddr) -> model.Value {
+        match lookup.sheets.get_cloned(lookup.active_sheet) {
+            .Some(cells) => match cells.lookup(addr) {
+                .Some(v) => v
+                .None => model.Value.Empty
+            }
+            .None => model.Value.Error(model.ErrorCode.Ref)
+        }
+    }
+
+    fn get_sheet_value(lookup: Self, sheet: str, addr: model.CellAddr) -> model.Value {
+        for name in lookup.sheets.keys_view() {
+            if model.sheet_names_equal_ci(name, sheet) {
+                match lookup.sheets.get_cloned(name) {
+                    .Some(cells) => {
+                        return match cells.lookup(addr) {
+                            .Some(v) => v
+                            .None => model.Value.Empty
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+        model.Value.Error(model.ErrorCode.Ref)
+    }
+}
+
+// Evaluated function argument: scalar value, a local rectangular range, or a
+// cross-sheet rectangular range that aggregation/lookup functions walk directly
+// through ctx.lookup without flattening the range.
 @derive(Eq)
 pub enum EvalArg {
     Scalar(model.Value)
     Range(model.Range)
+    SheetRange(str, model.Range)
 }
 
 // Evaluation context carries the value lookup.
@@ -215,6 +258,11 @@ priv fn eval_arg<L: ValueLookup>(arg: model.Expr, ctx: EvalContext<L>, depth: u6
             let addr_b = model.CellAddr { col: b.col, row: b.row }
             EvalArg.Range(model.Range.normalize(addr_a, addr_b))
         }
+        model.Expr.SheetRangeRef { sheet, start, end } => {
+            let addr_a = model.CellAddr { col: start.col, row: start.row }
+            let addr_b = model.CellAddr { col: end.col, row: end.row }
+            EvalArg.SheetRange(sheet.clone(), model.Range.normalize(addr_a, addr_b))
+        }
         _ => EvalArg.Scalar(eval_expr_depth(arg, ctx, depth))
     }
 }
@@ -295,6 +343,11 @@ priv fn eval_expr_depth<L: ValueLookup>(
             ctx.lookup.get_value(addr)
         }
         model.Expr.RangeRef(_, _) => value_error_value()
+        model.Expr.SheetCellRef { sheet, cell } => {
+            let addr = model.CellAddr { col: cell.col, row: cell.row }
+            ctx.lookup.get_sheet_value(sheet, addr)
+        }
+        model.Expr.SheetRangeRef { .. } => value_error_value()
         model.Expr.UnaryOp { op, expr: inner } => {
             let v = eval_expr_depth(inner, ctx, depth + 1)
             apply_unary(op, v)

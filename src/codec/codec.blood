@@ -238,13 +238,35 @@ priv enum FormatOp {
     Fill(str)
 }
 
-priv struct ParserState {
-    saw_sheet: bool
-    sheet_name: Option<str>
+priv struct SheetDraft {
+    name: str
     inputs: Map<model.CellAddr, model.CellInput>
     styles: Map<model.CellAddr, model.Style>
     col_widths: Map<model.Col, u16>
     row_heights: Map<model.Row, u16>
+}
+
+priv struct ParserState {
+    saw_sheet: bool
+    sheets: Vec<SheetDraft>
+}
+
+priv fn empty_draft() -> SheetDraft {
+    SheetDraft {
+        name: ""
+        inputs: Map.new()
+        styles: Map.new()
+        col_widths: Map.new()
+        row_heights: Map.new()
+    }
+}
+
+priv fn current_sheet(mut st: ParserState) -> u64 {
+    if st.sheets.len() == 0 {
+        0
+    } else {
+        st.sheets.len() - 1
+    }
 }
 
 pub fn parse_hemo(text: str) -> Result<model.Workbook, Vec<model.Diagnostic>> {
@@ -275,11 +297,7 @@ pub fn parse_hemo(text: str) -> Result<model.Workbook, Vec<model.Diagnostic>> {
 
     let st = ParserState {
         saw_sheet: false
-        sheet_name: .None
-        inputs: Map.new()
-        styles: Map.new()
-        col_widths: Map.new()
-        row_heights: Map.new()
+        sheets: []
     }
     let errors: Vec<model.Diagnostic> = []
     let j: u64 = first_idx + 1
@@ -300,43 +318,49 @@ pub fn parse_hemo(text: str) -> Result<model.Workbook, Vec<model.Diagnostic>> {
         return .Err(errors)
     }
 
-    let name: str = match st.sheet_name {
-        .Some(n) => n
-        .None => "Sheet1"
-    }
     let wb = model.Workbook.new()
-    let sheet_styles: Map<model.CellAddr, model.StyleId> = Map.new()
-    let style_addrs: Vec<model.CellAddr> = []
-    for key in st.styles.keys_view() {
-        style_addrs.push(key)
-    }
-    sort_addrs(mut style_addrs)
-    let si: u64 = 0
-    while si < style_addrs.len() {
-        let addr: model.CellAddr = style_addrs[si]
-        match st.styles.get_view(addr) {
-            .Some(style) => {
-                if style != model.Style.default() {
-                    let sid = wb.intern_style(style)
-                    sheet_styles.insert(addr, sid)
-                } else {
-                    let zero: model.StyleId = 0
-                    sheet_styles.insert(addr, zero)
-                }
-            }
-            .None => ()
-        }
-        si += 1
-    }
-    let sheet = model.Sheet {
-        name: name
-        inputs: st.inputs
-        styles: sheet_styles
-        col_widths: st.col_widths
-        row_heights: st.row_heights
-    }
     wb.sheets.clear()
-    wb.sheets.push(sheet)
+    // Pop the parsed drafts into a temporary stack so they are consumed in
+    // original sheet order (last pushed is the first declared sheet).
+    let pending: Vec<SheetDraft> = []
+    while st.sheets.len() > 0 {
+        let d = st.sheets.pop() ?? empty_draft()
+        pending.push(d)
+    }
+    while pending.len() > 0 {
+        let draft: SheetDraft = pending.pop() ?? empty_draft()
+        let sheet_styles: Map<model.CellAddr, model.StyleId> = Map.new()
+        let style_addrs: Vec<model.CellAddr> = []
+        for key in draft.styles.keys_view() {
+            style_addrs.push(key)
+        }
+        sort_addrs(mut style_addrs)
+        let si: u64 = 0
+        while si < style_addrs.len() {
+            let addr: model.CellAddr = style_addrs[si]
+            match draft.styles.get_view(addr) {
+                .Some(style) => {
+                    if style != model.Style.default() {
+                        let sid = wb.intern_style(style)
+                        sheet_styles.insert(addr, sid)
+                    } else {
+                        let zero: model.StyleId = 0
+                        sheet_styles.insert(addr, zero)
+                    }
+                }
+                .None => ()
+            }
+            si += 1
+        }
+        let sheet = model.Sheet {
+            name: draft.name
+            inputs: draft.inputs
+            styles: sheet_styles
+            col_widths: draft.col_widths
+            row_heights: draft.row_heights
+        }
+        wb.sheets.push(sheet)
+    }
     .Ok(wb)
 }
 
@@ -361,32 +385,70 @@ priv fn parse_declaration(line: str, line_no: u64, mut st: ParserState) -> Optio
         return parse_sheet_decl(rest, line_no, mut st)
     }
     if kw == "format" {
+        if !st.saw_sheet {
+            return .Some(diag("E_SYNTAX", "Declaration before first sheet declaration", line_no))
+        }
+        if st.sheets.len() == 0 {
+            return .None
+        }
         return parse_format_decl(rest, line_no, mut st)
     }
     if kw == "width" {
+        if !st.saw_sheet {
+            return .Some(diag("E_SYNTAX", "Declaration before first sheet declaration", line_no))
+        }
+        if st.sheets.len() == 0 {
+            return .None
+        }
         return parse_width_decl(rest, line_no, mut st)
     }
     if kw == "height" {
+        if !st.saw_sheet {
+            return .Some(diag("E_SYNTAX", "Declaration before first sheet declaration", line_no))
+        }
+        if st.sheets.len() == 0 {
+            return .None
+        }
         return parse_height_decl(rest, line_no, mut st)
     }
     match index_of_byte(line, ':') {
-        .Some(colon) => parse_cell_decl(line, colon, line_no, mut st)
+        .Some(colon) => {
+            if !st.saw_sheet {
+                return .Some(diag("E_SYNTAX", "Declaration before first sheet declaration", line_no))
+            }
+            if st.sheets.len() == 0 {
+                return .None
+            }
+            parse_cell_decl(line, colon, line_no, mut st)
+        }
         .None => .Some(diag("E_UNKNOWN_DECL", "Unknown declaration", line_no))
     }
 }
 
 priv fn parse_sheet_decl(rest: str, line_no: u64, mut st: ParserState) -> Option<model.Diagnostic> {
-    if st.saw_sheet {
-        return .Some(diag("E_SYNTAX", "Only one sheet declaration is supported", line_no))
-    }
     st.saw_sheet = true
-    match parse_quoted(rest) {
-        .Ok(name) => {
-            st.sheet_name = .Some(name)
-            .None
-        }
-        .Err(msg) => .Some(diag("E_SYNTAX", msg, line_no))
+    let name: str = match parse_quoted(rest) {
+        .Ok(n) => n
+        .Err(msg) => return .Some(diag("E_SYNTAX", msg, line_no))
     }
+    if !model.is_valid_sheet_name(name) {
+        return .Some(diag("E_INVALID_SHEET_NAME", "Invalid sheet name", line_no))
+    }
+    let i: u64 = 0
+    while i < st.sheets.len() {
+        if model.sheet_names_equal_ci(st.sheets[i].name, name) {
+            return .Some(diag("E_DUPLICATE_SHEET", "Duplicate sheet name", line_no))
+        }
+        i += 1
+    }
+    st.sheets.push(SheetDraft {
+        name: name
+        inputs: Map.new()
+        styles: Map.new()
+        col_widths: Map.new()
+        row_heights: Map.new()
+    })
+    .None
 }
 
 priv fn parse_cell_decl(line: str, colon: u64, line_no: u64, mut st: ParserState) -> Option<model.Diagnostic> {
@@ -395,13 +457,14 @@ priv fn parse_cell_decl(line: str, colon: u64, line_no: u64, mut st: ParserState
         .Ok(a) => a
         .Err(d) => return .Some(wrap_model_diag(d, line_no, .None))
     }
+    let idx: u64 = st.sheets.len() - 1
     let right: str = line[colon + 1..line.len()]
     let rest = right.trim()
     let (kind, payload) = split_first_token(rest)
     if kind == "text" {
         match parse_quoted(payload) {
             .Ok(value) => {
-                st.inputs.insert(addr, model.CellInput.Text(value))
+                st.sheets[idx].inputs.insert(addr, model.CellInput.Text(value))
                 .None
             }
             .Err(msg) => .Some(wrap_model_diag(model.Diagnostic.new("E_SYNTAX", msg), line_no, .Some(addr)))
@@ -412,7 +475,7 @@ priv fn parse_cell_decl(line: str, colon: u64, line_no: u64, mut st: ParserState
                 if value.len() == 0 || value.byte(0) != '=' {
                     return .Some(wrap_model_diag(model.Diagnostic.new("E_SYNTAX", "Formula must begin with '='"), line_no, .Some(addr)))
                 }
-                st.inputs.insert(addr, model.CellInput.Formula(value))
+                st.sheets[idx].inputs.insert(addr, model.CellInput.Formula(value))
                 .None
             }
             .Err(msg) => .Some(wrap_model_diag(model.Diagnostic.new("E_SYNTAX", msg), line_no, .Some(addr)))
@@ -423,7 +486,7 @@ priv fn parse_cell_decl(line: str, colon: u64, line_no: u64, mut st: ParserState
         }
         match parse_number_literal(payload) {
             .Some(n) => {
-                st.inputs.insert(addr, model.CellInput.Number(n))
+                st.sheets[idx].inputs.insert(addr, model.CellInput.Number(n))
                 .None
             }
             .None => .Some(wrap_model_diag(model.Diagnostic.new("E_SYNTAX", "Invalid number literal"), line_no, .Some(addr)))
@@ -433,10 +496,10 @@ priv fn parse_cell_decl(line: str, colon: u64, line_no: u64, mut st: ParserState
             return .Some(wrap_model_diag(model.Diagnostic.new("E_SYNTAX", "Invalid boolean literal"), line_no, .Some(addr)))
         }
         if payload == "true" {
-            st.inputs.insert(addr, model.CellInput.Bool(true))
+            st.sheets[idx].inputs.insert(addr, model.CellInput.Bool(true))
             .None
         } else if payload == "false" {
-            st.inputs.insert(addr, model.CellInput.Bool(false))
+            st.sheets[idx].inputs.insert(addr, model.CellInput.Bool(false))
             .None
         } else {
             .Some(wrap_model_diag(model.Diagnostic.new("E_SYNTAX", "Invalid boolean literal"), line_no, .Some(addr)))
@@ -559,18 +622,19 @@ priv fn parse_format_decl(rest: str, line_no: u64, mut st: ParserState) -> Optio
     let rr_end: u32 = range.end.row
     let cc_end: u32 = range.end.col
     let rr: u32 = range.start.row
+    let idx: u64 = st.sheets.len() - 1
     while rr <= rr_end {
         let cc: u32 = range.start.col
         while cc <= cc_end {
             let col: model.Col = col_from_u32(cc)
             let row: model.Row = row_from_u32(rr)
             let addr = model.CellAddr { col: col, row: row }
-            let base: model.Style = match st.styles.get_cloned(addr) {
+            let base: model.Style = match st.sheets[idx].styles.get_cloned(addr) {
                 .Some(s) => s
                 .None => model.Style.default()
             }
             apply_format_op(mut base, op)
-            st.styles.insert(addr, base)
+            st.sheets[idx].styles.insert(addr, base)
             cc += 1
         }
         rr += 1
@@ -600,7 +664,8 @@ priv fn parse_width_decl(rest: str, line_no: u64, mut st: ParserState) -> Option
                 return .Some(diag("E_SYNTAX", "Width must be 0-65535", line_no))
             }
             let w: u16 = n.to_u16()
-            st.col_widths.insert(col, w)
+            let idx: u64 = st.sheets.len() - 1
+            st.sheets[idx].col_widths.insert(col, w)
             .None
         }
         .None => .Some(diag("E_SYNTAX", "Invalid width value", line_no))
@@ -629,7 +694,8 @@ priv fn parse_height_decl(rest: str, line_no: u64, mut st: ParserState) -> Optio
                 return .Some(diag("E_SYNTAX", "Height must be 0-65535", line_no))
             }
             let h: u16 = n.to_u16()
-            st.row_heights.insert(row, h)
+            let idx: u64 = st.sheets.len() - 1
+            st.sheets[idx].row_heights.insert(row, h)
             .None
         }
         .None => .Some(diag("E_SYNTAX", "Invalid height value", line_no))
@@ -725,28 +791,32 @@ pub fn write_hemo(wb: model.Workbook) -> str {
     let out: str = ""
     push_line(mut out, "hemo 1")
 
-    let active: u64 = wb.active_sheet.to_u64()
-    let has_sheet = wb.sheets.len() > 0
-    let sheet_idx: u64 = if active < wb.sheets.len() {
-        active
-    } else if has_sheet {
-        0
-    } else {
-        0
-    }
-
-    if !has_sheet {
+    if wb.sheets.len() == 0 {
         push_line(mut out, "sheet \"Sheet1\"")
         std.text.push(mut out, "\n")
         return out
     }
 
-    let sheet = wb.sheets[sheet_idx]
-    let sheet_line: str = "sheet "
-    push_escaped_quoted(mut sheet_line, sheet.name)
-    push_line(mut out, sheet_line)
-    std.text.push(mut out, "\n")
+    let si: u64 = 0
+    let prev_empty = false
+    while si < wb.sheets.len() {
+        if si > 0 && !prev_empty {
+            std.text.push(mut out, "\n")
+        }
+        let sheet = wb.sheets[si]
+        let sheet_line: str = "sheet "
+        push_escaped_quoted(mut sheet_line, sheet.name)
+        push_line(mut out, sheet_line)
+        std.text.push(mut out, "\n")
+        let before_len = out.len()
+        write_sheet_body(mut out, sheet, wb)
+        prev_empty = out.len() == before_len
+        si += 1
+    }
+    out
+}
 
+priv fn write_sheet_body(mut out: str, sheet: model.Sheet, wb: model.Workbook) {
     // Cell inputs sorted by (row, col), sparse.
     let cell_addrs: Vec<model.CellAddr> = []
     for key in sheet.inputs.keys_view() {
@@ -833,7 +903,6 @@ pub fn write_hemo(wb: model.Workbook) -> str {
         }
         hi += 1
     }
-    out
 }
 
 priv fn write_cell_line(mut out: str, addr: model.CellAddr, input: model.CellInput) {

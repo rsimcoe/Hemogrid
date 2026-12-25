@@ -59,6 +59,8 @@ pub enum KeyCode {
     End
     PageUp
     PageDown
+    F2
+    F4
 }
 
 /// Plain keyboard event.
@@ -67,6 +69,19 @@ pub struct KeyEvent {
     pub ctrl: bool
     pub shift: bool
     pub alt: bool
+}
+
+/// Active keyboard formula reference picking state (Point mode).
+/// `span_start..span_end` is the byte range in `editor_buffer` occupied by the
+/// currently formatted reference text.
+@derive(Copy, Eq)
+pub struct FormulaPointState {
+    pub anchor: model.CellAddr
+    pub cursor: model.CellAddr
+    pub span_start: u64
+    pub span_end: u64
+    /// 0 = A1, 1 = $A$1, 2 = A$1, 3 = $A1
+    pub abs_mode: u8
 }
 
 priv fn key_event(key: KeyCode, ctrl: bool, shift: bool, alt: bool) -> KeyEvent {
@@ -141,6 +156,21 @@ pub struct HelpEntry {
     pub description: str
 }
 
+/// One sheet entry in the tab strip (presentation snapshot data).
+@derive(Eq)
+pub struct SheetTabSnapshot {
+    pub id: model.SheetId
+    pub name: str
+    pub active: bool
+}
+
+/// Per-sheet cursor/viewport memory used when switching sheets.
+@derive(Copy, Eq)
+pub struct SheetCursorState {
+    pub active: model.CellAddr
+    pub viewport_origin: model.CellAddr
+}
+
 // ---------------------------------------------------------------------------
 // UI state
 // ---------------------------------------------------------------------------
@@ -159,6 +189,8 @@ pub struct UiState {
     // Insert mode editor buffer (prefilled from the cell input; `=` included for formulas).
     pub editor_buffer: str
     pub editor_cursor: u64
+    // Active keyboard formula cell/range reference picking (Insert mode).
+    pub formula_point: Option<FormulaPointState>
     // `g` prefix pending in Normal mode (for `gg`).
     pub pending_g: bool
     // Command line buffer (leading `:` is the prompt, not stored in the buffer).
@@ -189,6 +221,11 @@ pub struct UiState {
     pub force_quit: bool
     // Pending external-change prompt (wired by P4B with the host external-change check).
     pub external_prompt: Option<ExternalPrompt>
+    // Per-sheet cursor/viewport memory keyed by sheet index.
+    pub sheet_cursors: Map<model.SheetId, SheetCursorState>
+    // Sheet the state is currently presenting (index and last-known names).
+    pub current_sheet: model.SheetId
+    pub sheet_names_seen: Vec<str>
 }
 
 // ---------------------------------------------------------------------------
@@ -214,6 +251,8 @@ pub struct ViewportSnapshot {
     pub visible_cells: Vec<VisibleCell>
     pub editor_buffer: str
     pub editor_cursor: u64
+    pub formula_ref_range: Option<model.Range>
+    pub formula_can_point: bool
     pub status_line: str
     pub status_message: str
     pub status_level: StatusLevel
@@ -240,6 +279,8 @@ pub struct ViewportSnapshot {
     pub quit_requested: bool
     pub force_quit: bool
     pub external_prompt: Option<ExternalPrompt>
+    pub sheets: Vec<SheetTabSnapshot>
+    pub active_sheet_name: str
 }
 
 // ---------------------------------------------------------------------------
@@ -338,6 +379,20 @@ priv fn active_sheet_index(e: engine.Engine) -> u64 {
     }
 }
 
+priv fn sheet_id_at(index: u64) -> model.SheetId {
+    match model.SheetId.check(index.to_u32()) {
+        .Some(v) => v
+        .None => {
+            let z: model.SheetId = 0
+            z
+        }
+    }
+}
+
+priv fn current_sheet_id(e: engine.Engine) -> model.SheetId {
+    sheet_id_at(active_sheet_index(e))
+}
+
 // ---------------------------------------------------------------------------
 // String editing helpers (UTF-8 boundary aware)
 // ---------------------------------------------------------------------------
@@ -382,6 +437,11 @@ priv fn str_delete_range(s: str, start: u64, end: u64) -> str {
     std.text.push(mut out, s[0..start])
     std.text.push(mut out, s[end..s.len()])
     out
+}
+
+priv fn str_replace_range(s: str, start: u64, end: u64, piece: str) -> str {
+    let tmp = str_delete_range(s, start, end)
+    str_insert(tmp, start, piece)
 }
 
 // ---------------------------------------------------------------------------
@@ -512,6 +572,8 @@ pub fn input_to_edit_text(input: model.CellInput) -> str {
 
 pub fn UiState.new(move session: commands.CommandSession) -> UiState {
     let active = session.active
+    let sheet0 = current_sheet_id(session.engine)
+    let names0 = session.engine.sheet_names()
     let st = UiState {
         session: session
         mode: .Normal
@@ -522,6 +584,7 @@ pub fn UiState.new(move session: commands.CommandSession) -> UiState {
         viewport_rows: DEFAULT_VIEWPORT_ROWS
         editor_buffer: ""
         editor_cursor: 0
+        formula_point: .None
         pending_g: false
         command_buffer: ""
         command_cursor: 0
@@ -544,6 +607,9 @@ pub fn UiState.new(move session: commands.CommandSession) -> UiState {
         quit_requested: false
         force_quit: false
         external_prompt: .None
+        sheet_cursors: Map.new()
+        current_sheet: sheet0
+        sheet_names_seen: names0
     }
     ensure_visible(mut st)
     st
@@ -597,11 +663,11 @@ pub fn clear_external_prompt(mut state: UiState) {
 // Viewport scrolling
 // ---------------------------------------------------------------------------
 
-pub fn ensure_visible(mut state: UiState) {
+priv fn ensure_addr_visible(mut state: UiState, target: model.CellAddr) {
     let cols: u64 = if state.viewport_cols == 0 { 1 } else { state.viewport_cols.to_u64() }
     let rows: u64 = if state.viewport_rows == 0 { 1 } else { state.viewport_rows.to_u64() }
-    let ac = state.active.col.to_u64()
-    let ar = state.active.row.to_u64()
+    let ac = target.col.to_u64()
+    let ar = target.row.to_u64()
     let oc = state.viewport_origin.col.to_u64()
     let orow = state.viewport_origin.row.to_u64()
 
@@ -620,6 +686,81 @@ pub fn ensure_visible(mut state: UiState) {
         orow
     }
     state.viewport_origin = addr_of(new_oc, new_orow)
+}
+
+pub fn ensure_visible(mut state: UiState) {
+    ensure_addr_visible(mut state, state.active)
+}
+
+/// Leave formula point mode and return the viewport to the active cell.
+pub fn clear_formula_point(mut state: UiState) {
+    state.formula_point = .None
+    ensure_visible(mut state)
+}
+
+/// True when `cursor` in `buf` sits in a formula position where a cell/range
+/// reference may be picked: inside a formula (`=` prefix), outside a string
+/// literal, immediately after a reference-expecting operator or delimiter.
+pub fn can_start_formula_point(buf: str, cursor: u64) -> bool {
+    if buf.len() == 0 || buf.byte(0) != '=' || cursor == 0 || cursor > buf.len() {
+        return false
+    }
+    let quotes: u64 = 0
+    let i: u64 = 0
+    while i < cursor {
+        if buf.byte(i) == '"' {
+            quotes += 1
+        }
+        i += 1
+    }
+    if quotes % 2 == 1 {
+        return false
+    }
+    let j = cursor
+    while j > 0 && (buf.byte(j - 1) == ' ' || buf.byte(j - 1) == '\t') {
+        j -= 1
+    }
+    if j == 0 {
+        return false
+    }
+    let b = buf.byte(j - 1)
+    b == '=' || b == '(' || b == ',' || b == '+' || b == '-' || b == '*' || b == '/' || b == '&' || b == '<' || b == '>' || b == ':' || b == '^'
+}
+
+priv fn formula_abs_flags(abs_mode: u8) -> (bool, bool) {
+    match abs_mode {
+        0u8 => (false, false)
+        1u8 => (true, true)
+        2u8 => (false, true)
+        3u8 => (true, false)
+        _ => (false, false)
+    }
+}
+
+priv fn format_abs_addr(addr: model.CellAddr, abs_mode: u8) -> str {
+    let flags = formula_abs_flags(abs_mode)
+    model.format_cell_ref(model.CellRef {
+        col: addr.col
+        row: addr.row
+        abs_col: flags.0
+        abs_row: flags.1
+    })
+}
+
+priv fn format_picked_ref(anchor: model.CellAddr, cursor: model.CellAddr, abs_mode: u8) -> str {
+    if anchor == cursor {
+        return format_abs_addr(anchor, abs_mode)
+    }
+    let rng = model.Range.normalize(anchor, cursor)
+    let start = format_abs_addr(rng.start, abs_mode)
+    let end = format_abs_addr(rng.end, abs_mode)
+    cat3(start, ":", end)
+}
+
+priv fn clamp_move(from: model.CellAddr, dcol: i64, drow: i64) -> model.CellAddr {
+    let nc = clamp_col(from.col.to_u64().to_i64() + dcol)
+    let nr = clamp_row(from.row.to_u64().to_i64() + drow)
+    addr_of(nc, nr)
 }
 
 priv fn move_active_to(mut state: UiState, target: model.CellAddr) {
@@ -987,7 +1128,9 @@ priv fn commit_insert_edit(mut state: UiState) {
 
 priv fn handle_insert_key(mut state: UiState, key: KeyEvent) -> UiAction {
     if is_ctrl_char(key, "c") {
+        clear_formula_point(mut state)
         cancel_insert(mut state)
+        ensure_visible(mut state)
         return .Redraw
     }
     if key.ctrl || key.alt {
@@ -995,28 +1138,159 @@ priv fn handle_insert_key(mut state: UiState, key: KeyEvent) -> UiAction {
     }
     match key.key {
         .Char(ch) => {
+            if state.formula_point.is_some() {
+                clear_formula_point(mut state)
+            }
             let next = str_insert(state.editor_buffer, state.editor_cursor, ch)
             state.editor_cursor = state.editor_cursor + ch.len()
             state.editor_buffer = next
             .Redraw
         }
         .Enter => {
+            clear_formula_point(mut state)
             commit_insert_edit(mut state)
             let delta: i64 = if key.shift { -1 } else { 1 }
             move_active_row(mut state, delta)
+            ensure_visible(mut state)
             .Redraw
         }
         .Tab => {
+            clear_formula_point(mut state)
             commit_insert_edit(mut state)
             let delta: i64 = if key.shift { -1 } else { 1 }
             move_active_col(mut state, delta)
+            ensure_visible(mut state)
             .Redraw
         }
         .Esc => {
+            clear_formula_point(mut state)
             commit_insert_edit(mut state)
+            ensure_visible(mut state)
             .Redraw
         }
+        .F2 => {
+            match state.formula_point {
+                .Some(_) => {
+                    clear_formula_point(mut state)
+                    .Redraw
+                }
+                .None => {
+                    if can_start_formula_point(state.editor_buffer, state.editor_cursor) {
+                        let anchor = state.active
+                        let cursor = state.active
+                        let ref_text = format_picked_ref(anchor, cursor, 0u8)
+                        let span_start = state.editor_cursor
+                        let next = str_insert(state.editor_buffer, span_start, ref_text)
+                        let span_end = span_start + ref_text.len()
+                        state.editor_buffer = next
+                        state.editor_cursor = span_end
+                        state.formula_point = .Some(FormulaPointState {
+                            anchor: anchor
+                            cursor: cursor
+                            span_start: span_start
+                            span_end: span_end
+                            abs_mode: 0u8
+                        })
+                        ensure_addr_visible(mut state, cursor)
+                        .Redraw
+                    } else {
+                        .None
+                    }
+                }
+            }
+        }
+        .F4 => {
+            match state.formula_point {
+                .Some(fp) => {
+                    let next_abs = (fp.abs_mode + 1u8) % 4u8
+                    let ref_text = format_picked_ref(fp.anchor, fp.cursor, next_abs)
+                    let next = str_replace_range(state.editor_buffer, fp.span_start, fp.span_end, ref_text)
+                    let span_end = fp.span_start + ref_text.len()
+                    state.editor_buffer = next
+                    state.editor_cursor = span_end
+                    state.formula_point = .Some(FormulaPointState {
+                        anchor: fp.anchor
+                        cursor: fp.cursor
+                        span_start: fp.span_start
+                        span_end: span_end
+                        abs_mode: next_abs
+                    })
+                    .Redraw
+                }
+                .None => .None
+            }
+        }
+        .Left | .Right | .Up | .Down | .PageUp | .PageDown => {
+            let dcol: i64 = match key.key {
+                .Left => -1
+                .Right => 1
+                _ => 0
+            }
+            let drow: i64 = match key.key {
+                .Up => -1
+                .Down => 1
+                .PageUp => -(state.viewport_rows.to_u64().to_i64())
+                .PageDown => state.viewport_rows.to_u64().to_i64()
+                _ => 0
+            }
+            match state.formula_point {
+                .Some(fp) => {
+                    let next_cursor = clamp_move(fp.cursor, dcol, drow)
+                    let anchor = if key.shift { fp.anchor } else { next_cursor }
+                    let ref_text = format_picked_ref(anchor, next_cursor, fp.abs_mode)
+                    let next = str_replace_range(state.editor_buffer, fp.span_start, fp.span_end, ref_text)
+                    let span_end = fp.span_start + ref_text.len()
+                    state.editor_buffer = next
+                    state.editor_cursor = span_end
+                    state.formula_point = .Some(FormulaPointState {
+                        anchor: anchor
+                        cursor: next_cursor
+                        span_start: fp.span_start
+                        span_end: span_end
+                        abs_mode: fp.abs_mode
+                    })
+                    ensure_addr_visible(mut state, next_cursor)
+                    .Redraw
+                }
+                .None => {
+                    if can_start_formula_point(state.editor_buffer, state.editor_cursor) {
+                        let next_cursor = clamp_move(state.active, dcol, drow)
+                        let anchor = if key.shift { state.active } else { next_cursor }
+                        let ref_text = format_picked_ref(anchor, next_cursor, 0u8)
+                        let span_start = state.editor_cursor
+                        let next = str_insert(state.editor_buffer, span_start, ref_text)
+                        let span_end = span_start + ref_text.len()
+                        state.editor_buffer = next
+                        state.editor_cursor = span_end
+                        state.formula_point = .Some(FormulaPointState {
+                            anchor: anchor
+                            cursor: next_cursor
+                            span_start: span_start
+                            span_end: span_end
+                            abs_mode: 0u8
+                        })
+                        ensure_addr_visible(mut state, next_cursor)
+                        .Redraw
+                    } else {
+                        match key.key {
+                            .Left => {
+                                state.editor_cursor = prev_boundary(state.editor_buffer, state.editor_cursor)
+                                .Redraw
+                            }
+                            .Right => {
+                                state.editor_cursor = next_boundary(state.editor_buffer, state.editor_cursor)
+                                .Redraw
+                            }
+                            _ => .None
+                        }
+                    }
+                }
+            }
+        }
         .Backspace => {
+            if state.formula_point.is_some() {
+                clear_formula_point(mut state)
+            }
             if state.editor_cursor > 0 {
                 let start = prev_boundary(state.editor_buffer, state.editor_cursor)
                 let next = str_delete_range(state.editor_buffer, start, state.editor_cursor)
@@ -1026,6 +1300,9 @@ priv fn handle_insert_key(mut state: UiState, key: KeyEvent) -> UiAction {
             .Redraw
         }
         .Delete => {
+            if state.formula_point.is_some() {
+                clear_formula_point(mut state)
+            }
             if state.editor_cursor < state.editor_buffer.len() {
                 let end = next_boundary(state.editor_buffer, state.editor_cursor)
                 let next = str_delete_range(state.editor_buffer, state.editor_cursor, end)
@@ -1033,23 +1310,20 @@ priv fn handle_insert_key(mut state: UiState, key: KeyEvent) -> UiAction {
             }
             .Redraw
         }
-        .Left => {
-            state.editor_cursor = prev_boundary(state.editor_buffer, state.editor_cursor)
-            .Redraw
-        }
-        .Right => {
-            state.editor_cursor = next_boundary(state.editor_buffer, state.editor_cursor)
-            .Redraw
-        }
         .Home => {
+            if state.formula_point.is_some() {
+                clear_formula_point(mut state)
+            }
             state.editor_cursor = 0
             .Redraw
         }
         .End => {
+            if state.formula_point.is_some() {
+                clear_formula_point(mut state)
+            }
             state.editor_cursor = state.editor_buffer.len()
             .Redraw
         }
-        _ => .None
     }
 }
 
@@ -1137,7 +1411,7 @@ priv fn command_token_start(s: str, cursor: u64) -> u64 {
 priv fn complete_command(mut state: UiState) {
     if state.completion_candidates.len() == 0 {
         let prefix: str = state.command_buffer[0..state.command_cursor]
-        let cands = commands.complete(prefix)
+        let cands = commands.complete_with_session(prefix, state.session)
         if cands.len() == 0 {
             set_status(mut state, .Info, "no completions")
             return
@@ -1469,6 +1743,7 @@ pub fn key_help_entries() -> Vec<HelpEntry> {
     let xs: Vec<HelpEntry> = []
     xs.push(HelpEntry { keys: "h j k l / arrows", description: "Move active cell" })
     xs.push(HelpEntry { keys: "gg / G", description: "Jump to A1 / last populated row" })
+    xs.push(HelpEntry { keys: "gt / gT", description: "Switch to next / previous sheet" })
     xs.push(HelpEntry { keys: "Home / End", description: "First column / last populated column" })
     xs.push(HelpEntry { keys: "PageUp / PageDown", description: "Move one viewport page" })
     xs.push(HelpEntry { keys: "i / Enter", description: "Edit active cell in Insert mode" })
@@ -1479,6 +1754,10 @@ pub fn key_help_entries() -> Vec<HelpEntry> {
     xs.push(HelpEntry { keys: "u / Ctrl+r", description: "Undo / redo" })
     xs.push(HelpEntry { keys: ":", description: "Open command line" })
     xs.push(HelpEntry { keys: ":gridlines [on|off]", description: "Toggle or set cell gridlines" })
+    xs.push(HelpEntry { keys: ":sheet [name|index]", description: "Show or switch active sheet" })
+    xs.push(HelpEntry { keys: ":sheet-new [name]", description: "Add a new sheet and switch to it" })
+    xs.push(HelpEntry { keys: ":sheet-rename <name>", description: "Rename the active sheet" })
+    xs.push(HelpEntry { keys: ":sheet-delete [name]", description: "Delete a sheet (not the last)" })
     xs.push(HelpEntry { keys: "/", description: "Search values and formulas" })
     xs.push(HelpEntry { keys: "n / N", description: "Next / previous search match" })
     xs.push(HelpEntry { keys: "?", description: "Open this searchable key reference" })
@@ -1489,6 +1768,9 @@ pub fn key_help_entries() -> Vec<HelpEntry> {
     xs.push(HelpEntry { keys: "Insert: Tab / Shift+Tab", description: "Commit and move right / left" })
     xs.push(HelpEntry { keys: "Insert: Left/Right/Home/End", description: "Move editor cursor" })
     xs.push(HelpEntry { keys: "Insert: Backspace/Delete", description: "Delete character before / at cursor" })
+    xs.push(HelpEntry { keys: "Insert (=): Arrows / Shift+Arrows", description: "Pick cell / extend range in formula" })
+    xs.push(HelpEntry { keys: "Insert (=): F4", description: "Cycle $ absolute markers while picking" })
+    xs.push(HelpEntry { keys: "Insert (=): F2", description: "Toggle formula cell-picking mode" })
     xs.push(HelpEntry { keys: "Visual: motions", description: "Extend selection rectangle" })
     xs.push(HelpEntry { keys: "Visual: y / d / :", description: "Copy / clear / command on selection" })
     xs.push(HelpEntry { keys: "Visual: v / Esc", description: "Leave Visual mode" })
@@ -1569,12 +1851,18 @@ priv fn handle_normal_key(mut state: UiState, key: KeyEvent) -> UiAction {
     let cleared_pending = state.pending_g
     if state.pending_g {
         state.pending_g = false
-        if !key.ctrl && !key.alt && !key.shift {
+        if !key.ctrl && !key.alt {
             match key.key {
                 .Char(ch) => {
-                    if ch == "g" {
+                    if !key.shift && ch == "g" {
                         move_active_to(mut state, origin_addr())
                         return .Redraw
+                    }
+                    if !key.shift && ch == "t" {
+                        return .ExecuteCommand { line: "sheet-next" }
+                    }
+                    if ch == "T" || (key.shift && ch == "t") {
+                        return .ExecuteCommand { line: "sheet-prev" }
                     }
                 }
                 .Esc => return .Redraw
@@ -1753,15 +2041,130 @@ pub fn handle_key(mut state: UiState, key: KeyEvent) -> UiAction {
 // Command result application (shell calls this after commands.execute)
 // ---------------------------------------------------------------------------
 
+priv fn payload_has_key(payload: std.json.Value, key: str) -> bool {
+    match payload {
+        .Object { keys, values: _ } => {
+            let i: u64 = 0
+            while i < keys.len() {
+                if keys.get(i) == key {
+                    return true
+                }
+                i += 1
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+priv fn find_old_sheet_name(names: Vec<str>, target: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < names.len() {
+        if model.sheet_names_equal_ci(names[i], target) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn apply_sheet_change(mut state: UiState, payload: std.json.Value) {
+    let is_reload = payload_has_key(payload, "path") || payload_has_key(payload, "csv")
+    let new_sheet = current_sheet_id(state.session.engine)
+    let new_names = state.session.engine.sheet_names()
+    if is_reload {
+        let fresh: Map<model.SheetId, SheetCursorState> = Map.new()
+        state.sheet_cursors = fresh
+        state.sheet_names_seen = new_names
+        state.current_sheet = new_sheet
+        state.active = origin_addr()
+        state.viewport_origin = origin_addr()
+        if state.mode == .Visual {
+            state.mode = .Normal
+        }
+        state.selection_anchor = .None
+        state.pending_g = false
+        state.session.active = state.active
+        ensure_visible(mut state)
+        return
+    }
+
+    let old_names = copy_str_vec(state.sheet_names_seen)
+    let old_sheet = state.current_sheet
+    let old_sheet_idx = old_sheet.to_u64()
+    if old_names.len() == new_names.len() {
+        // Same sheet count: ids are stable (switch/rename/select).
+        if old_sheet_idx < state.session.engine.workbook.sheets.len() {
+            state.sheet_cursors.insert(old_sheet, SheetCursorState {
+                active: state.active
+                viewport_origin: state.viewport_origin
+            })
+        }
+    } else {
+        // Structural change (add/delete/undo): rebuild the cursor map by name.
+        let rebuilt: Map<model.SheetId, SheetCursorState> = Map.new()
+        let j: u64 = 0
+        while j < new_names.len() {
+            match find_old_sheet_name(old_names, new_names[j]) {
+                .Some(i) => {
+                    if i == old_sheet_idx {
+                        rebuilt.insert(sheet_id_at(j), SheetCursorState {
+                            active: state.active
+                            viewport_origin: state.viewport_origin
+                        })
+                    } else {
+                        match state.sheet_cursors.lookup(sheet_id_at(i)) {
+                            .Some(c) => rebuilt.insert(sheet_id_at(j), c)
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {}
+            }
+            j += 1
+        }
+        state.sheet_cursors = rebuilt
+    }
+
+    match state.sheet_cursors.lookup(new_sheet) {
+        .Some(c) => {
+            state.active = c.active
+            state.viewport_origin = c.viewport_origin
+            ensure_visible(mut state)
+        }
+        .None => {
+            state.active = origin_addr()
+            state.viewport_origin = origin_addr()
+            ensure_visible(mut state)
+        }
+    }
+    if state.mode == .Visual {
+        state.mode = .Normal
+    }
+    state.selection_anchor = .None
+    state.pending_g = false
+    state.session.active = state.active
+    state.current_sheet = new_sheet
+    state.sheet_names_seen = new_names
+}
+
 pub fn apply_command_result(mut state: UiState, result: commands.CommandResult) {
     let hints = result.hints
+    if hints.sheet_changed {
+        apply_sheet_change(mut state, result.payload)
+    }
     state.session.dirty = hints.dirty
     state.session.path = hints.file_path.clone()
     state.session.revision = hints.file_revision
-    state.session.active = hints.active
-    move_active_to(mut state, hints.active)
+    if !hints.sheet_changed {
+        state.session.active = hints.active
+        move_active_to(mut state, hints.active)
+    }
     match hints.navigate {
-        .Some(nav) => move_active_to(mut state, nav)
+        .Some(nav) => {
+            state.session.active = nav
+            move_active_to(mut state, nav)
+        }
         .None => {}
     }
     if hints.toggle_gridlines {
@@ -1827,8 +2230,11 @@ priv fn overlay_kind(state: UiState) -> OverlayKind {
 
 priv fn build_status_line(state: UiState) -> str {
     let s: str = ""
+    std.text.push(mut s, "[")
     std.text.push(mut s, mode_name(state.mode))
-    std.text.push(mut s, " ")
+    std.text.push(mut s, "] ")
+    std.text.push(mut s, engine.active_sheet_name(state.session.engine))
+    std.text.push(mut s, "!")
     std.text.push(mut s, model.format_cell_addr(state.active))
     match selection_range(state) {
         .Some(r) => {
@@ -1839,6 +2245,13 @@ priv fn build_status_line(state: UiState) -> str {
     }
     if state.pending_g {
         std.text.push(mut s, " pending=g")
+    }
+    match state.formula_point {
+        .Some(fp) => {
+            std.text.push(mut s, " ref=")
+            std.text.push(mut s, range_text(model.Range.normalize(fp.anchor, fp.cursor)))
+        }
+        .None => {}
     }
     if state.mode == .Insert {
         std.text.push(mut s, " edit=\"")
@@ -1943,6 +2356,25 @@ pub fn UiState.render_snapshot(state: UiState) -> ViewportSnapshot {
     }
     let cands = copy_str_vec(state.completion_candidates)
     let overlay = overlay_kind(state)
+    let wb = state.session.engine.workbook
+    let active_idx = active_sheet_index(state.session.engine)
+    let sheets_snap: Vec<SheetTabSnapshot> = []
+    let si: u64 = 0
+    while si < wb.sheets.len() {
+        sheets_snap.push(SheetTabSnapshot {
+            id: sheet_id_at(si)
+            name: wb.sheets[si].name.clone()
+            active: si == active_idx
+        })
+        si += 1
+    }
+    let active_name: str = engine.active_sheet_name(state.session.engine)
+    let formula_ref_range: Option<model.Range> = match state.formula_point {
+        .Some(fp) => .Some(model.Range.normalize(fp.anchor, fp.cursor))
+        .None => .None
+    }
+    let formula_can_point = state.mode == .Insert
+        && (state.formula_point.is_some() || can_start_formula_point(state.editor_buffer, state.editor_cursor))
     ViewportSnapshot {
         mode: state.mode
         active: state.active
@@ -1953,6 +2385,8 @@ pub fn UiState.render_snapshot(state: UiState) -> ViewportSnapshot {
         visible_cells: visible
         editor_buffer: state.editor_buffer.clone()
         editor_cursor: state.editor_cursor
+        formula_ref_range: formula_ref_range
+        formula_can_point: formula_can_point
         status_line: build_status_line(state)
         status_message: state.status_message.clone()
         status_level: state.status_level
@@ -1979,6 +2413,8 @@ pub fn UiState.render_snapshot(state: UiState) -> ViewportSnapshot {
         quit_requested: state.quit_requested
         force_quit: state.force_quit
         external_prompt: state.external_prompt.clone()
+        sheets: sheets_snap
+        active_sheet_name: active_name
     }
 }
 
@@ -2130,6 +2566,13 @@ pub fn ViewportSnapshot.render_text(snapshot: ViewportSnapshot) -> str {
     match snapshot.selection {
         .Some(r) => std.text.push(mut out, range_text(r))
         .None => std.text.push(mut out, "-")
+    }
+    match snapshot.formula_ref_range {
+        .Some(r) => {
+            std.text.push(mut out, "\nformula_ref: ")
+            std.text.push(mut out, range_text(r))
+        }
+        .None => {}
     }
     std.text.push(mut out, "\nviewport: origin ")
     std.text.push(mut out, model.format_cell_addr(snapshot.viewport_origin))

@@ -177,8 +177,8 @@ priv fn value_bits_eq(a: model.Value, b: model.Value) -> bool {
 }
 
 priv fn check_values(
-    got: Map<model.CellAddr, model.Value>,
-    want: Map<model.CellAddr, model.Value>,
+    got: Map<model.CellKey, model.Value>,
+    want: Map<model.CellKey, model.Value>,
     seed: u64,
     step: u64,
     what: str,
@@ -305,7 +305,7 @@ test "property: random transactions undo to exact initial and redo to exact fina
 
         // Snapshots of post-transaction states that actually created an undo entry.
         let snaps_wb: Vec<model.Workbook> = []
-        let snaps_values: Vec<Map<model.CellAddr, model.Value>> = []
+        let snaps_values: Vec<Map<model.CellKey, model.Value>> = []
 
         let step: u64 = 0
         while step < STEPS_PER_SEED {
@@ -499,6 +499,203 @@ test "property: random transactions undo to exact initial and redo to exact fina
         // Final state must also match fresh full recalculation.
         let full = engine.Engine.new(e.workbook.clone())
         check_values(e.values, full.values, seed, n, "redo final values differ from fresh full recalc")
+
+        si += 1
+    }
+    assert si == seeds.len()
+}
+
+// ---------------------------------------------------------------------------
+// Multi-sheet lifecycle + cross-sheet seeded undo/redo property test
+// ---------------------------------------------------------------------------
+
+priv fn sid_at(i: u32) -> model.SheetId {
+    match model.SheetId.check(i) {
+        .Some(v) => v
+        .None => {
+            let z: model.SheetId = 0
+            z
+        }
+    }
+}
+
+priv fn fresh_tab_name(e: engine.Engine, mut counter: u64) -> (str, u64) {
+    let candidate: str = ""
+    let taken = true
+    while taken {
+        candidate = "Tab"
+        std.text.push_u64(mut candidate, counter)
+        counter += 1
+        match e.find_sheet(candidate) {
+            .Some(_) => {}
+            .None => taken = false
+        }
+    }
+    (candidate, counter)
+}
+
+priv fn random_cross_input(mut state: u64, e: engine.Engine) -> model.CellInput {
+    let names = e.sheet_names()
+    let idx = lcg_below(mut state, names.len())
+    let sname = names[idx]
+    let a = rand_addr(mut state)
+    let b = rand_addr(mut state)
+    let at = model.format_cell_addr(a)
+    let bt = model.format_cell_addr(b)
+    if lcg_below(mut state, 2) == 0 {
+        let src: str = "=SUM("
+        std.text.push(mut src, sname)
+        std.text.push(mut src, "!")
+        std.text.push(mut src, at)
+        std.text.push(mut src, ":")
+        std.text.push(mut src, bt)
+        std.text.push(mut src, ")")
+        return .Formula(src)
+    }
+    let src: str = "="
+    std.text.push(mut src, sname)
+    std.text.push(mut src, "!")
+    std.text.push(mut src, at)
+    .Formula(src)
+}
+
+test "property: multi-sheet sheet and cell transactions undo and redo exact workbook and values" {
+    let seeds: Vec<u64> = [13579, 97531]
+    let si: u64 = 0
+    while si < seeds.len() {
+        let seed = seeds[si]
+        let rng: u64 = seed
+
+        let init_wb = build_initial_workbook()
+        init_wb.sheets.push(model.Sheet.new("Data"))
+        let e = engine.Engine.new(init_wb.clone())
+        let initial_wb = e.workbook.clone()
+        let initial_values = e.values.clone()
+        check_workbook(initial_wb, init_wb, seed, 0, "multi-sheet construction changed workbook")
+
+        let snaps_wb: Vec<model.Workbook> = []
+        let snaps_values: Vec<Map<model.CellKey, model.Value>> = []
+        let counter: u64 = 1
+
+        let step: u64 = 0
+        while step < 70 {
+            let depth_before = e.undo_stack.len()
+            let op = lcg_below(mut rng, 8)
+            if op <= 1 {
+                let a = rand_addr(mut rng)
+                let inp = random_input(mut rng)
+                let res = e.set_input(a, inp)
+                if !res.committed {
+                    fail_at(seed, step, "random input edit rejected")
+                }
+            } else if op == 2 {
+                let a = rand_addr(mut rng)
+                let inp = random_cross_input(mut rng, e)
+                let res = e.set_input(a, inp)
+                if !res.committed {
+                    fail_at(seed, step, "cross-sheet formula edit rejected")
+                }
+            } else if op == 3 {
+                let res = e.add_sheet(.None)
+                if !res.committed {
+                    fail_at(seed, step, "add_sheet auto-name rejected")
+                }
+            } else if op == 4 {
+                let named = fresh_tab_name(e, mut counter)
+                let name = named.0
+                counter = named.1
+                let res = e.add_sheet(.Some(name))
+                if !res.committed {
+                    fail_at(seed, step, "add_sheet named rejected")
+                }
+            } else if op == 5 {
+                let count = e.workbook.sheets.len()
+                let pick = lcg_below(mut rng, count).to_u32()
+                let named = fresh_tab_name(e, mut counter)
+                let name = named.0
+                counter = named.1
+                let res = e.rename_sheet(sid_at(pick), name)
+                if !res.committed {
+                    fail_at(seed, step, "rename_sheet rejected")
+                }
+            } else if op == 6 {
+                let count = e.workbook.sheets.len()
+                if count > 1 {
+                    let pick = lcg_below(mut rng, count).to_u32()
+                    let res = e.delete_sheet(sid_at(pick))
+                    if !res.committed {
+                        fail_at(seed, step, "delete_sheet rejected")
+                    }
+                } else {
+                    let res = e.add_sheet(.None)
+                    if !res.committed {
+                        fail_at(seed, step, "add_sheet fallback rejected")
+                    }
+                }
+            } else {
+                let a = rand_addr(mut rng)
+                let inp = random_cross_input(mut rng, e)
+                let res = e.set_input(a, inp)
+                if !res.committed {
+                    fail_at(seed, step, "second cross-sheet formula edit rejected")
+                }
+            }
+
+            let depth_after = e.undo_stack.len()
+            if depth_after > depth_before + 1 {
+                fail_at(seed, step, "sheet/cell operation created multiple undo entries")
+            }
+            if depth_after == depth_before + 1 {
+                snaps_wb.push(e.workbook.clone())
+                snaps_values.push(e.values.clone())
+            }
+            step += 1
+        }
+
+        let final_wb = e.workbook.clone()
+        let final_values = e.values.clone()
+        let n = snaps_wb.len()
+        if n < 15 {
+            fail_at(seed, 0, "too few multi-sheet undoable transactions generated")
+        }
+
+        let i = n
+        while i > 0 {
+            i -= 1
+            if !e.undo() {
+                fail_at(seed, i, "multi-sheet undo unexpectedly returned false")
+            }
+            if i == 0 {
+                check_workbook(e.workbook, initial_wb, seed, i, "multi-sheet undo initial workbook mismatch")
+                check_values(e.values, initial_values, seed, i, "multi-sheet undo initial values mismatch")
+            } else {
+                check_workbook(e.workbook, snaps_wb[i - 1], seed, i, "multi-sheet undo intermediate workbook mismatch")
+                check_values(e.values, snaps_values[i - 1], seed, i, "multi-sheet undo intermediate values mismatch")
+            }
+        }
+        if e.can_undo() {
+            fail_at(seed, 0, "multi-sheet undo stack not exhausted")
+        }
+        if !e.can_redo() {
+            fail_at(seed, 0, "multi-sheet redo stack empty after undo")
+        }
+
+        let j: u64 = 0
+        while j < n {
+            if !e.redo() {
+                fail_at(seed, j, "multi-sheet redo unexpectedly returned false")
+            }
+            check_workbook(e.workbook, snaps_wb[j], seed, j, "multi-sheet redo workbook mismatch")
+            check_values(e.values, snaps_values[j], seed, j, "multi-sheet redo values mismatch")
+            j += 1
+        }
+        if e.can_redo() {
+            fail_at(seed, n, "multi-sheet redo stack not exhausted")
+        }
+        check_workbook(e.workbook, final_wb, seed, n, "multi-sheet final workbook mismatch")
+        check_values(e.values, final_values, seed, n, "multi-sheet final values mismatch")
+        let full = engine.Engine.new(e.workbook.clone())
+        check_values(e.values, full.values, seed, n, "multi-sheet redo values differ from fresh full recalc")
 
         si += 1
     }

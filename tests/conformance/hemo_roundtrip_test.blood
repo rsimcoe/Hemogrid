@@ -65,6 +65,59 @@ test "hemo conformance: computed values are never written to disk" {
     assert parsed == wb
 }
 
+test "hemo conformance: multi-sheet document parses, writes and is idempotent" {
+    let canonical = "hemo 1\nsheet \"Inputs\"\n\nA1: number 10\nA2: formula \"=A1*2\"\n\nsheet \"Empty\"\n\nsheet \"Report\"\n\nB2: formula \"=Inputs!A2\"\nformat B2 currency\nwidth B 18\n"
+    let wb = match parse_hemo(canonical) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    assert wb.sheets.len() == 3
+    assert wb.sheets[0].name == "Inputs"
+    assert wb.sheets[1].name == "Empty"
+    assert wb.sheets[2].name == "Report"
+    assert wb.active_sheet == 0
+    assert write_hemo(wb) == canonical
+    let reparsed = match parse_hemo(write_hemo(wb)) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    assert reparsed == wb
+    assert write_hemo(reparsed) == canonical
+}
+
+test "hemo conformance: multi-sheet duplicate and invalid names fail loudly" {
+    match parse_hemo("hemo 1\nsheet \"Budget\"\nsheet \"budget\"\n") {
+        .Ok(_) => assert false
+        .Err(ds) => {
+            assert ds.len() == 1
+            assert ds[0].code == "E_DUPLICATE_SHEET"
+            assert ds[0].line == .Some(3)
+        }
+    }
+    match parse_hemo("hemo 1\nsheet \"\"\n") {
+        .Ok(_) => assert false
+        .Err(ds) => {
+            assert ds.len() == 1
+            assert ds[0].code == "E_INVALID_SHEET_NAME"
+            assert ds[0].line == .Some(2)
+        }
+    }
+    match parse_hemo("hemo 1\nA1: number 1\nsheet \"S\"\n") {
+        .Ok(_) => assert false
+        .Err(ds) => {
+            assert ds.len() == 1
+            assert ds[0].code == "E_SYNTAX"
+            assert ds[0].line == .Some(2)
+        }
+    }
+}
+
 test "hemo conformance: strict version, unknown declaration and quote errors carry lines" {
     match parse_hemo("hemo 2\nsheet \"S\"\n") {
         .Ok(_) => assert false

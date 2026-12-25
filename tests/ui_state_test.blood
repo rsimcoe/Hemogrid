@@ -1319,3 +1319,358 @@ test "ui: gridlines default on and :gridlines toggles or sets the snapshot prefe
         assert !st.session.dirty
     }
 }
+
+// ---------------------------------------------------------------------------
+// Multi-sheet UI state: tabs, status line, per-sheet cursors, gt/gT, completion
+// ---------------------------------------------------------------------------
+
+test "ui: multi-sheet snapshot, status prefix, sheet switching and per-sheet cursors" {
+    provide { effects.MockFs } {
+        let st = UiState.empty()
+        let snap0 = render_snapshot(st)
+        assert snap0.sheets.len() == 1
+        assert snap0.sheets[0].name == "Sheet1"
+        assert snap0.sheets[0].active
+        assert snap0.active_sheet_name == "Sheet1"
+        assert snap0.status_line.starts_with("[NORMAL] Sheet1!A1")
+
+        run_cmd(mut st, "set A1 100")
+        run_cmd(mut st, "set B2 7")
+        goto_cell(mut st, "B2")
+        assert st.active == ta("B2")
+
+        // Creating a sheet switches to it at A1 and updates the tab snapshot.
+        run_cmd(mut st, "sheet-new Summary")
+        let snap1 = render_snapshot(st)
+        assert snap1.sheets.len() == 2
+        assert snap1.sheets[0].name == "Sheet1" && !snap1.sheets[0].active
+        assert snap1.sheets[1].name == "Summary" && snap1.sheets[1].active
+        assert snap1.active_sheet_name == "Summary"
+        assert st.active == ta("A1")
+        assert st.session.active == ta("A1")
+        assert snap1.status_line.starts_with("[NORMAL] Summary!A1")
+
+        // Move on Summary, then switch back: Sheet1 restores B2 and Summary C3.
+        press_ch(mut st, "l")
+        press_ch(mut st, "l")
+        press_ch(mut st, "j")
+        press_ch(mut st, "j")
+        assert st.active == ta("C3")
+
+        run_cmd(mut st, "sheet-prev")
+        assert render_snapshot(st).active_sheet_name == "Sheet1"
+        assert st.active == ta("B2")
+        assert st.session.active == ta("B2")
+        assert render_snapshot(st).status_line.starts_with("[NORMAL] Sheet1!B2")
+
+        run_cmd(mut st, "sheet-next")
+        assert render_snapshot(st).active_sheet_name == "Summary"
+        assert st.active == ta("C3")
+        assert st.session.active == ta("C3")
+
+        // Switching while Visual clears selection and returns to Normal.
+        st.mode = .Visual
+        st.selection_anchor = .Some(ta("A1"))
+        let res = commands.execute(mut st.session, "sheet 1")
+        apply_command_result(mut st, res)
+        assert st.mode == .Normal
+        assert st.selection_anchor.is_none()
+        assert render_snapshot(st).active_sheet_name == "Sheet1"
+        assert st.active == ta("B2")
+
+        // gT executes sheet-prev, gt executes sheet-next.
+        press_ch(mut st, "g")
+        assert st.pending_g
+        press_shift_ch(mut st, "T")
+        assert render_snapshot(st).active_sheet_name == "Summary"
+        assert !st.pending_g
+
+        press_ch(mut st, "g")
+        press_ch(mut st, "t")
+        assert render_snapshot(st).active_sheet_name == "Sheet1"
+        assert !st.pending_g
+
+        // Direct action check for gT.
+        match handle_key(mut st, key_char("g")) {
+            .Redraw => ()
+            _ => assert false
+        }
+        match handle_key(mut st, key_shift_char("T")) {
+            .ExecuteCommand { line } => assert line == "sheet-prev"
+            _ => assert false
+        }
+    }
+}
+
+test "ui: sheet completion, help entries, deletion and reload resetting cursors" {
+    provide { effects.MockFs } {
+        let st = UiState.empty()
+        run_cmd(mut st, "sheet-new Summary")
+
+        // Command-mode Tab completes actual sheet names via complete_with_session.
+        press_ch(mut st, ":")
+        type_text(mut st, "sheet ")
+        press_special(mut st, .Tab)
+        assert st.completion_candidates.len() == 2
+        assert st.command_buffer == "sheet Sheet1"
+        press_special(mut st, .Tab)
+        assert st.command_buffer == "sheet Summary"
+        press_special(mut st, .Esc)
+
+        // Help overlay lists sheet shortcuts and commands.
+        let entries = key_help_entries()
+        let has_gt = false
+        let has_sheet_cmd = false
+        let has_sheet_new = false
+        let has_sheet_rename = false
+        let has_sheet_delete = false
+        for e in entries {
+            if e.keys == "gt / gT" {
+                has_gt = true
+            }
+            if e.keys == ":sheet [name|index]" {
+                has_sheet_cmd = true
+            }
+            if e.keys == ":sheet-new [name]" {
+                has_sheet_new = true
+            }
+            if e.keys == ":sheet-rename <name>" {
+                has_sheet_rename = true
+            }
+            if e.keys == ":sheet-delete [name]" {
+                has_sheet_delete = true
+            }
+        }
+        assert has_gt && has_sheet_cmd && has_sheet_new && has_sheet_rename && has_sheet_delete
+
+        // Per-sheet cursor memory is populated by switching, then cleared by reload.
+        goto_cell(mut st, "B2")
+        run_cmd(mut st, "sheet Sheet1")
+        assert st.sheet_cursors.len() >= 1
+
+        effects.MockFs.seed("book.hemo", "hemo 1\nsheet \"Only\"\n\nA1: number 5\n")
+        run_cmd(mut st, "e! book.hemo")
+        assert st.sheet_cursors.len() == 0
+        assert st.active == ta("A1")
+        assert render_snapshot(st).active_sheet_name == "Only"
+        assert render_snapshot(st).status_line.starts_with("[NORMAL] Only!A1")
+
+        // Deleting the active sheet drops its cursor and switches to the remaining sheet.
+        run_cmd(mut st, "sheet-new Extra")
+        goto_cell(mut st, "C4")
+        run_cmd(mut st, "sheet-delete Extra")
+        assert render_snapshot(st).active_sheet_name == "Only"
+        assert render_snapshot(st).sheets.len() == 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard formula cell/range picking (Point mode)
+// ---------------------------------------------------------------------------
+
+test "ui: can_start_formula_point detects reference-expecting formula positions" {
+    assert can_start_formula_point("=", 1u64)
+    assert can_start_formula_point("=SUM(", 5u64)
+    assert can_start_formula_point("=A1+", 4u64)
+    assert can_start_formula_point("=SUM(A1, ", 9u64)
+    assert !can_start_formula_point("=SUM(A1", 7u64)
+    assert !can_start_formula_point("=\"hello+", 8u64)
+    assert !can_start_formula_point("hello=", 6u64)
+    assert !can_start_formula_point("=", 0u64)
+    assert !can_start_formula_point("=", 2u64)
+    assert !can_start_formula_point("", 0u64)
+}
+
+test "ui: formula point mode picks single cells and accepts operator input" {
+    provide { effects.MockFs } {
+        let e = engine.Engine.empty()
+        put(mut e, "A1", model.CellInput.Number(1.0))
+        put(mut e, "B1", model.CellInput.Number(2.0))
+        let st = UiState.with_engine(move e)
+        goto_cell(mut st, "C1")
+        press_ch(mut st, "i")
+        type_text(mut st, "=")
+        assert render_snapshot(st).formula_can_point
+        assert render_snapshot(st).formula_ref_range.is_none()
+
+        press_special(mut st, .Left)
+        assert st.editor_buffer == "=B1"
+        assert render_snapshot(st).formula_ref_range == .Some(trange("B1", "B1"))
+        press_special(mut st, .Left)
+        assert st.editor_buffer == "=A1"
+        assert render_snapshot(st).formula_ref_range == .Some(trange("A1", "A1"))
+        assert render_snapshot(st).status_line.contains(" ref=A1")
+        assert render_snapshot(st).status_line.contains("edit=\"=A1\"")
+
+        type_text(mut st, "+")
+        assert st.editor_buffer == "=A1+"
+        assert st.formula_point.is_none()
+        press_special(mut st, .Left)
+        assert st.editor_buffer == "=A1+B1"
+        assert st.formula_point.is_some()
+        press_special(mut st, .Enter)
+        assert st.mode == .Normal
+        assert st.formula_point.is_none()
+        assert render_snapshot(st).formula_ref_range.is_none()
+        assert engine.cell_input(st.session.engine, ta("C1")) == model.CellInput.Formula("=A1+B1")
+        assert engine.cell_display(st.session.engine, ta("C1")) == "3"
+    }
+}
+
+test "ui: formula point mode extends ranges with Shift+Arrows and accepts with a delimiter" {
+    provide { effects.MockFs } {
+        let e = engine.Engine.empty()
+        put(mut e, "A1", model.CellInput.Number(10.0))
+        put(mut e, "A2", model.CellInput.Number(20.0))
+        put(mut e, "A3", model.CellInput.Number(30.0))
+        let st = UiState.with_engine(move e)
+        goto_cell(mut st, "C1")
+        press_ch(mut st, "i")
+        type_text(mut st, "=SUM(")
+        press_special(mut st, .Left)
+        press_special(mut st, .Left)
+        assert st.editor_buffer == "=SUM(A1"
+        press_shift(mut st, .Down)
+        assert st.editor_buffer == "=SUM(A1:A2"
+        assert render_snapshot(st).formula_ref_range == .Some(trange("A1", "A2"))
+        press_shift(mut st, .Down)
+        assert st.editor_buffer == "=SUM(A1:A3"
+        assert render_snapshot(st).formula_ref_range == .Some(trange("A1", "A3"))
+        assert render_snapshot(st).status_line.contains(" ref=A1:A3")
+        type_text(mut st, ")")
+        assert st.editor_buffer == "=SUM(A1:A3)"
+        assert st.formula_point.is_none()
+        press_special(mut st, .Enter)
+        assert st.mode == .Normal
+        assert engine.cell_input(st.session.engine, ta("C1")) == model.CellInput.Formula("=SUM(A1:A3)")
+        assert engine.cell_display(st.session.engine, ta("C1")) == "60"
+    }
+}
+
+test "ui: formula point mode F4 cycles absolute markers for cells and ranges" {
+    provide { effects.MockFs } {
+        let st = UiState.empty()
+        goto_cell(mut st, "C1")
+        press_ch(mut st, "i")
+        type_text(mut st, "=")
+        press_special(mut st, .Left)
+        press_special(mut st, .Left)
+        assert st.editor_buffer == "=A1"
+        press_special(mut st, .F4)
+        assert st.editor_buffer == "=$$A$$1"
+        press_special(mut st, .F4)
+        assert st.editor_buffer == "=A$$1"
+        press_special(mut st, .F4)
+        assert st.editor_buffer == "=$$A1"
+        press_special(mut st, .F4)
+        assert st.editor_buffer == "=A1"
+
+        press_shift(mut st, .Down)
+        press_shift(mut st, .Down)
+        assert st.editor_buffer == "=A1:A3"
+        press_special(mut st, .F4)
+        assert st.editor_buffer == "=$$A$$1:$$A$$3"
+        press_special(mut st, .F4)
+        assert st.editor_buffer == "=A$$1:A$$3"
+        press_special(mut st, .F4)
+        assert st.editor_buffer == "=$$A1:$$A3"
+        press_special(mut st, .F4)
+        assert st.editor_buffer == "=A1:A3"
+    }
+}
+
+test "ui: F2 toggles formula point mode and restores text cursor editing" {
+    provide { effects.MockFs } {
+        let st = UiState.empty()
+        goto_cell(mut st, "C1")
+        press_ch(mut st, "i")
+        type_text(mut st, "=")
+        press_special(mut st, .F2)
+        assert st.formula_point.is_some()
+        assert st.editor_buffer == "=C1"
+        assert render_snapshot(st).formula_ref_range == .Some(trange("C1", "C1"))
+
+        press_special(mut st, .F2)
+        assert st.formula_point.is_none()
+        assert st.editor_buffer == "=C1"
+        assert st.editor_cursor == 3u64
+        press_special(mut st, .Left)
+        assert st.editor_cursor == 2u64
+        press_special(mut st, .Right)
+        assert st.editor_cursor == 3u64
+        assert st.formula_point.is_none()
+    }
+}
+
+test "ui: Ctrl+c during formula point mode discards edit and restores viewport" {
+    provide { effects.MockFs } {
+        let st = UiState.empty()
+        st.set_viewport_size(2u16, 2u16)
+        assert st.active == ta("A1")
+        press_ch(mut st, "i")
+        type_text(mut st, "=")
+        press_special(mut st, .Right)
+        assert st.editor_buffer == "=B1"
+        press_special(mut st, .Right)
+        assert st.editor_buffer == "=C1"
+        assert st.formula_point.is_some()
+        assert st.viewport_origin == ta("B1")
+        press_ctrl(mut st, "c")
+        assert st.mode == .Normal
+        assert st.formula_point.is_none()
+        assert st.editor_buffer == ""
+        assert st.viewport_origin == ta("A1")
+        assert engine.cell_input(st.session.engine, ta("A1")) == model.CellInput.Empty
+    }
+}
+
+test "ui: plain text editing never triggers formula point mode on arrows" {
+    provide { effects.MockFs } {
+        let st = UiState.empty()
+        goto_cell(mut st, "A3")
+        press_ch(mut st, "i")
+        type_text(mut st, "plain")
+        assert st.editor_cursor == 5u64
+        press_special(mut st, .Left)
+        assert st.formula_point.is_none()
+        assert st.editor_cursor == 4u64
+        assert st.editor_buffer == "plain"
+        press_special(mut st, .Up)
+        press_special(mut st, .PageDown)
+        assert st.formula_point.is_none()
+        assert st.editor_buffer == "plain"
+        assert render_snapshot(st).formula_can_point == false
+        assert render_snapshot(st).formula_ref_range.is_none()
+
+        press_ctrl(mut st, "c")
+        press_ch(mut st, "i")
+        type_text(mut st, "hello=")
+        press_special(mut st, .Left)
+        assert st.formula_point.is_none()
+        assert st.editor_cursor == 5u64
+    }
+}
+
+test "ui: formula point mode inserts picked reference mid-formula at cursor" {
+    provide { effects.MockFs } {
+        let st = UiState.empty()
+        goto_cell(mut st, "C1")
+        press_ch(mut st, "i")
+        type_text(mut st, "=SUM()+1")
+        st.editor_cursor = 5u64
+        assert can_start_formula_point(st.editor_buffer, st.editor_cursor)
+        press_special(mut st, .Left)
+        assert st.editor_buffer == "=SUM(B1)+1"
+        assert st.editor_cursor == 7u64
+        assert st.formula_point.is_some()
+        match st.formula_point {
+            .Some(fp) => {
+                assert fp.span_start == 5u64
+                assert fp.span_end == 7u64
+                assert fp.anchor == ta("B1")
+                assert fp.cursor == ta("B1")
+            }
+            .None => assert false
+        }
+    }
+}

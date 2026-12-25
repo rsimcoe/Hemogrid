@@ -15,7 +15,7 @@ help: open=false filter="" entries=0
 quit: false force_quit: false
 overlay: search
 external_prompt: none
-status_line: SEARCH A1 /ap (2 matches)
+status_line: [SEARCH] Sheet1!A1 /ap (2 matches)
 status_level: info
 visible_cells: 6
   A1 | input=text "apple" | display="apple" | style=num=general,bold=false,fill=-,align=auto | error=-

@@ -56,6 +56,66 @@ priv fn cell_at(c: u32, r: u32) -> model.CellAddr {
     model.CellAddr { col: col_at(c), row: row_at(r) }
 }
 
+priv fn sid_at(i: u32) -> model.SheetId {
+    match model.SheetId.check(i) {
+        .Some(v) => v
+        .None => {
+            let z: model.SheetId = 0
+            z
+        }
+    }
+}
+
+priv fn multi_sheet_workbook() -> model.Workbook {
+    let wb = model.Workbook.new()
+    wb.sheets.push(model.Sheet.new("Sheet2"))
+    wb.sheets.push(model.Sheet.new("Sheet3"))
+    wb
+}
+
+priv fn sheet_name_at(i: u64) -> str {
+    if i == 0 {
+        return "Sheet1"
+    }
+    if i == 1 {
+        return "Sheet2"
+    }
+    "Sheet3"
+}
+
+priv fn cross_formula(mut state: u64) -> str {
+    let pick_sheet = lcg_below(mut state, 3)
+    let sname = sheet_name_at(pick_sheet)
+    let a = rand_addr(mut state)
+    let b = rand_addr(mut state)
+    let at = model.format_cell_addr(a)
+    let bt = model.format_cell_addr(b)
+    let kind = lcg_below(mut state, 7)
+    if kind == 6 {
+        // Unknown sheet name stays #REF! and registers no edge.
+        let out: str = "=Ghost!"
+        std.text.push(mut out, at)
+        return out
+    }
+    let out: str = if kind == 3 { "=SUM(" } else if kind == 5 { "=COUNT(" } else if kind == 4 { "=IFERROR(" } else { "=" }
+    std.text.push(mut out, sname)
+    std.text.push(mut out, "!")
+    std.text.push(mut out, at)
+    if kind == 2 {
+        std.text.push(mut out, "+")
+        std.text.push(mut out, bt)
+    }
+    if kind == 3 || kind == 5 {
+        std.text.push(mut out, ":")
+        std.text.push(mut out, bt)
+        std.text.push(mut out, ")")
+    }
+    if kind == 4 {
+        std.text.push(mut out, ",0)")
+    }
+    out
+}
+
 priv fn rand_addr(mut state: u64) -> model.CellAddr {
     let c = lcg_below(mut state, GRID_COLS).to_u32()
     let r = lcg_below(mut state, GRID_ROWS).to_u32()
@@ -127,8 +187,8 @@ priv fn value_bits_eq(a: model.Value, b: model.Value) -> bool {
 }
 
 priv fn assert_values_bit_equal(
-    a: Map<model.CellAddr, model.Value>,
-    b: Map<model.CellAddr, model.Value>,
+    a: Map<model.CellKey, model.Value>,
+    b: Map<model.CellKey, model.Value>,
     seed: u64,
     step: u64,
     what: str,
@@ -303,7 +363,7 @@ test "property: incremental recalc matches fresh full recalculation after every 
     while si < seeds.len() {
         let seed = seeds[si]
         let rng: u64 = seed
-        let e = engine.Engine.new(model.Workbook.new())
+        let e = engine.Engine.new(multi_sheet_workbook())
 
         // Seed a small connected base so early edits exercise dependencies.
         let _ = e.set_input(cell_at(0, 0), model.CellInput.Number(2.0))
@@ -314,7 +374,13 @@ test "property: incremental recalc matches fresh full recalculation after every 
 
         let step: u64 = 0
         while step < STEPS_PER_SEED {
-            let op = lcg_below(mut rng, 13)
+            // Randomly pick a sheet for this edit.
+            let sheet_pick = lcg_below(mut rng, 3).to_u32()
+            match e.select_sheet(sid_at(sheet_pick)) {
+                .Ok(_) => {}
+                .Err(_) => fail_at(seed, step, "select_sheet rejected valid sheet")
+            }
+            let op = lcg_below(mut rng, 14)
             if op == 0 {
                 let a = rand_addr(mut rng)
                 let n = random_number(mut rng)
@@ -401,7 +467,7 @@ test "property: incremental recalc matches fresh full recalculation after every 
                 if done {
                     // Parity is checked below regardless.
                 }
-            } else {
+            } else if op == 12 {
                 // Paste a copy of a random single cell onto a random target.
                 let a = rand_addr(mut rng)
                 let clip = e.copy_range(model.Range.normalize(a, a))
@@ -409,6 +475,14 @@ test "property: incremental recalc matches fresh full recalculation after every 
                 let res = e.paste(clip, target)
                 if !res.committed {
                     fail_at(seed, step, "single-cell paste unexpectedly rejected")
+                }
+            } else {
+                // Cross-sheet formula (direct, range, IFERROR or unknown sheet).
+                let a = rand_addr(mut rng)
+                let src = cross_formula(mut rng)
+                let res = e.set_input(a, model.CellInput.Formula(src))
+                if !res.committed {
+                    fail_at(seed, step, "cross-sheet formula edit unexpectedly rejected")
                 }
             }
 

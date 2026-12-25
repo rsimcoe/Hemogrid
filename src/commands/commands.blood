@@ -18,6 +18,8 @@ pub const E_RANGE_TOO_LARGE: str = "E_RANGE_TOO_LARGE"
 pub const E_NO_FILE: str = "E_NO_FILE"
 pub const E_NO_CLIPBOARD: str = "E_NO_CLIPBOARD"
 pub const E_UNSAVED_CHANGES: str = "E_UNSAVED_CHANGES"
+pub const E_SHEET_NOT_FOUND: str = "E_SHEET_NOT_FOUND"
+pub const E_LAST_SHEET: str = "E_LAST_SHEET"
 
 /// Maximum number of cells a single `format` or `paste` command may target.
 /// Ranges/pastes above this cap are rejected with `E_RANGE_TOO_LARGE` before any
@@ -52,6 +54,12 @@ pub enum CommandKind {
     Explain
     Help
     Gridlines
+    SheetSelect
+    SheetNew
+    SheetRename
+    SheetDelete
+    SheetNext
+    SheetPrev
 }
 
 @derive(Eq)
@@ -92,6 +100,7 @@ pub struct UiHints {
     pub dirty: bool
     pub gridlines: Option<bool>
     pub toggle_gridlines: bool
+    pub sheet_changed: bool
 }
 
 pub struct CommandResult {
@@ -339,6 +348,62 @@ priv fn ranges_json(ranges: Vec<model.Range>) -> std.json.Value {
         items.push(jstr(s))
     }
     jlist(items)
+}
+
+/// JSON list of all sheet names in workbook order (shared by UI payloads and the CLI).
+pub fn sheet_names_json(eng: engine.Engine) -> std.json.Value {
+    let items: Vec<std.json.Value> = []
+    for name in eng.sheet_names() {
+        items.push(jstr(name.clone()))
+    }
+    jlist(items)
+}
+
+/// Standard payload for sheet lifecycle/selection commands.
+pub fn sheet_state_payload(eng: engine.Engine) -> std.json.Value {
+    let o = std.json.object()
+    o.push("active", jstr(eng.active_sheet_name()))
+    o.push("active_index", ju64(eng.active_sheet_id().to_u64()))
+    o.push("sheets", sheet_names_json(eng))
+    o.finish()
+}
+
+priv fn sheet_id_at(index: u64) -> model.SheetId {
+    match model.SheetId.check(index.to_u32()) {
+        .Some(v) => v
+        .None => {
+            let z: model.SheetId = 0
+            z
+        }
+    }
+}
+
+priv fn resolve_sheet(eng: engine.Engine, query: str) -> Result<model.SheetId, model.Diagnostic> {
+    match engine.find_sheet(eng, query) {
+        .Some(id) => .Ok(id)
+        .None => {
+            let msg: str = "Sheet not found: $query"
+            .Err(diag(E_SHEET_NOT_FOUND, msg))
+        }
+    }
+}
+
+priv fn sheet_summary_changed(eng: engine.Engine, before_active: u64, before_names: Vec<str>) -> bool {
+    if eng.active_sheet_id().to_u64() != before_active {
+        return true
+    }
+    let after = eng.sheet_names()
+    if after.len() != before_names.len() {
+        return true
+    }
+    let i: u64 = 0
+    while i < after.len() {
+        if after[i] != before_names[i] {
+            return true
+        }
+        i += 1
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -812,6 +877,48 @@ pub fn registry() -> Vec<CommandSpec> {
         arg_spec: "[on|off]"
         kind: .Gridlines
     })
+    specs.push(CommandSpec {
+        name: "sheet"
+        usage: "sheet [name|index]"
+        help: "Switch the active sheet by case-insensitive name or 1-based index, or list the active sheet and sheet names when no argument is given."
+        arg_spec: "[name|index]"
+        kind: .SheetSelect
+    })
+    specs.push(CommandSpec {
+        name: "sheet-new"
+        usage: "sheet-new [name]"
+        help: "Create a new sheet (auto-named SheetN when the name is omitted), switch to it and mark the session dirty."
+        arg_spec: "[name]"
+        kind: .SheetNew
+    })
+    specs.push(CommandSpec {
+        name: "sheet-rename"
+        usage: "sheet-rename <new-name>"
+        help: "Rename the active sheet to a valid, unique sheet name."
+        arg_spec: "<new-name>"
+        kind: .SheetRename
+    })
+    specs.push(CommandSpec {
+        name: "sheet-delete"
+        usage: "sheet-delete [name|index]"
+        help: "Delete the active sheet (or the named/indexed sheet). The last remaining sheet cannot be deleted."
+        arg_spec: "[name|index]"
+        kind: .SheetDelete
+    })
+    specs.push(CommandSpec {
+        name: "sheet-next"
+        usage: "sheet-next"
+        help: "Switch to the next sheet, wrapping from the last sheet to the first."
+        arg_spec: "none"
+        kind: .SheetNext
+    })
+    specs.push(CommandSpec {
+        name: "sheet-prev"
+        usage: "sheet-prev"
+        help: "Switch to the previous sheet, wrapping from the first sheet to the last."
+        arg_spec: "none"
+        kind: .SheetPrev
+    })
 
     specs
 }
@@ -972,7 +1079,7 @@ priv fn split_words_lenient(s: str) -> (Vec<str>, bool) {
     (tokens, ended_space)
 }
 
-pub fn complete(prefix: str) -> Vec<str> {
+priv fn complete_impl(prefix: str, sheet_names: Option<Vec<str>>) -> Vec<str> {
     let i: u64 = 0
     while i < prefix.len() && is_ws(prefix.byte(i)) {
         i += 1
@@ -1026,8 +1133,77 @@ pub fn complete(prefix: str) -> Vec<str> {
         let empty: Vec<str> = []
         return empty
     }
+    if cmd_name == "sheet" || cmd_name == "sheet-delete" {
+        if arg_index != 0 {
+            let empty: Vec<str> = []
+            return empty
+        }
+        let match_prefix = strip_leading_quote(partial)
+        match sheet_names {
+            .Some(names) => {
+                let matched = filter_starts(names.clone(), match_prefix)
+                let out: Vec<str> = []
+                for m in matched {
+                    out.push(quote_sheet_candidate(m))
+                }
+                return out
+            }
+            .None => {
+                let empty: Vec<str> = []
+                return empty
+            }
+        }
+    }
     let empty: Vec<str> = []
     empty
+}
+
+priv fn quote_sheet_candidate(name: str) -> str {
+    let needs_quote = false
+    let i: u64 = 0
+    while i < name.len() {
+        let b = name.byte(i)
+        if b == ' ' || b == '\t' || b == '"' || b == '\'' || b == '\\' {
+            needs_quote = true
+            break
+        }
+        i += 1
+    }
+    if !needs_quote {
+        return name.clone()
+    }
+    let out: str = "\""
+    let j: u64 = 0
+    while j < name.len() {
+        let b = name.byte(j)
+        if b == '\\' {
+            std.text.push(mut out, "\\\\")
+        } else if b == '"' {
+            std.text.push(mut out, "\\\"")
+        } else {
+            std.text.push(mut out, name[j..j + 1])
+        }
+        j += 1
+    }
+    std.text.push(mut out, "\"")
+    out
+}
+
+priv fn strip_leading_quote(s: str) -> str {
+    if s.len() > 0 && (s.byte(0) == '"' || s.byte(0) == '\'') {
+        return s[1..s.len()].clone()
+    }
+    s.clone()
+}
+
+pub fn complete(prefix: str) -> Vec<str> {
+    complete_impl(prefix, .None)
+}
+
+/// Session-aware completion: like `complete`, but also completes actual sheet
+/// names for `sheet <prefix>` and `sheet-delete <prefix>`.
+pub fn complete_with_session(prefix: str, session: CommandSession) -> Vec<str> {
+    complete_impl(prefix, .Some(session.engine.sheet_names()))
 }
 
 // ---------------------------------------------------------------------------
@@ -1115,6 +1291,7 @@ priv fn make_result(session: CommandSession, mutations: u64, move diags: Vec<mod
             dirty: session.dirty
             gridlines: .None
             toggle_gridlines: false
+            sheet_changed: false
         }
     }
 }
@@ -1238,7 +1415,9 @@ priv fn cmd_edit(mut session: CommandSession, force: bool, args: Vec<str>, spec:
             o.push("revision", revision_json(rev))
             o.push("dirty", jbool(false))
             o.push("cells", ju64(cells))
-            make_result(session, 0, diags, o.finish())
+            let r = make_result(session, 0, diags, o.finish())
+            r.hints.sheet_changed = true
+            r
         }
     }
 }
@@ -1300,7 +1479,9 @@ priv fn cmd_import(mut session: CommandSession, args: Vec<str>, spec: CommandSpe
     o.push("csv", jstr(csv_path))
     o.push("cells", ju64(cells))
     o.push("dirty", jbool(true))
-    make_result(session, 0, [], o.finish())
+    let r = make_result(session, 0, [], o.finish())
+    r.hints.sheet_changed = true
+    r
 }
 
 /// Format the active sheet's populated cells as RFC-4180 CSV using style-aware
@@ -1496,6 +1677,8 @@ priv fn cmd_undo(mut session: CommandSession, args: Vec<str>, spec: CommandSpec)
         .Some(d) => return fail_one(session, d)
         .None => ()
     }
+    let before_active = session.engine.active_sheet_id().to_u64()
+    let before_names = session.engine.sheet_names()
     let depth = session.engine.undo_stack.len()
     let count: u64 = if depth > 0 {
         match session.engine.undo_stack.get_view(depth - 1) {
@@ -1512,7 +1695,9 @@ priv fn cmd_undo(mut session: CommandSession, args: Vec<str>, spec: CommandSpec)
     let o = std.json.object()
     o.push("undone", jbool(changed))
     o.push("restored", ju64(if changed { count } else { 0 }))
-    make_result(session, if changed { count } else { 0 }, [], o.finish())
+    let r = make_result(session, if changed { count } else { 0 }, [], o.finish())
+    r.hints.sheet_changed = sheet_summary_changed(session.engine, before_active, before_names)
+    r
 }
 
 priv fn cmd_redo(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
@@ -1520,6 +1705,8 @@ priv fn cmd_redo(mut session: CommandSession, args: Vec<str>, spec: CommandSpec)
         .Some(d) => return fail_one(session, d)
         .None => ()
     }
+    let before_active = session.engine.active_sheet_id().to_u64()
+    let before_names = session.engine.sheet_names()
     let depth = session.engine.redo_stack.len()
     let count: u64 = if depth > 0 {
         match session.engine.redo_stack.get_view(depth - 1) {
@@ -1536,7 +1723,9 @@ priv fn cmd_redo(mut session: CommandSession, args: Vec<str>, spec: CommandSpec)
     let o = std.json.object()
     o.push("redone", jbool(changed))
     o.push("reapplied", ju64(if changed { count } else { 0 }))
-    make_result(session, if changed { count } else { 0 }, [], o.finish())
+    let r = make_result(session, if changed { count } else { 0 }, [], o.finish())
+    r.hints.sheet_changed = sheet_summary_changed(session.engine, before_active, before_names)
+    r
 }
 
 // ---------------------------------------------------------------------------
@@ -1776,6 +1965,141 @@ priv fn cmd_help(session: CommandSession, args: Vec<str>, spec: CommandSpec) -> 
 }
 
 // ---------------------------------------------------------------------------
+// Handlers: sheets
+// ---------------------------------------------------------------------------
+
+priv fn cmd_sheet(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 0, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    if args.len() == 0 {
+        return make_result(session, 0, [], sheet_state_payload(session.engine))
+    }
+    let target: model.SheetId = match resolve_sheet(session.engine, args[0]) {
+        .Ok(id) => id
+        .Err(d) => return fail_one(session, d)
+    }
+    let before = session.engine.active_sheet_id().to_u64()
+    match session.engine.select_sheet(target) {
+        .Err(d) => fail_one(session, d)
+        .Ok(id) => {
+            let r = make_result(session, 0, [], sheet_state_payload(session.engine))
+            r.hints.sheet_changed = before != id.to_u64()
+            r
+        }
+    }
+}
+
+priv fn cmd_sheet_new(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 0, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let name: Option<str> = if args.len() == 1 {
+        .Some(args[0].clone())
+    } else {
+        .None
+    }
+    let tr = session.engine.add_sheet(name)
+    let committed = tr.committed
+    let applied = tr.mutations_applied
+    let diags = tr.diagnostics
+    if !committed {
+        return fail_result(session, diags)
+    }
+    if applied > 0 {
+        session.dirty = true
+    }
+    let r = make_result(session, applied, diags, sheet_state_payload(session.engine))
+    r.hints.sheet_changed = applied > 0
+    r
+}
+
+priv fn cmd_sheet_rename(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 1, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let target = session.engine.active_sheet_id()
+    let tr = session.engine.rename_sheet(target, args[0].clone())
+    let committed = tr.committed
+    let applied = tr.mutations_applied
+    let diags = tr.diagnostics
+    if !committed {
+        return fail_result(session, diags)
+    }
+    if applied > 0 {
+        session.dirty = true
+    }
+    let r = make_result(session, applied, diags, sheet_state_payload(session.engine))
+    r.hints.sheet_changed = applied > 0
+    r
+}
+
+priv fn cmd_sheet_delete(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 0, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let target: model.SheetId = if args.len() == 1 {
+        match resolve_sheet(session.engine, args[0]) {
+            .Ok(id) => id
+            .Err(d) => return fail_one(session, d)
+        }
+    } else {
+        session.engine.active_sheet_id()
+    }
+    let tr = session.engine.delete_sheet(target)
+    let committed = tr.committed
+    let applied = tr.mutations_applied
+    let diags = tr.diagnostics
+    if !committed {
+        return fail_result(session, diags)
+    }
+    if applied > 0 {
+        session.dirty = true
+    }
+    let r = make_result(session, applied, diags, sheet_state_payload(session.engine))
+    r.hints.sheet_changed = applied > 0
+    r
+}
+
+priv fn cmd_sheet_step(mut session: CommandSession, args: Vec<str>, spec: CommandSpec, forward: bool) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 0, 0) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let count = session.engine.workbook.sheets.len()
+    if count == 0 {
+        return fail_one(session, diag(E_SHEET_NOT_FOUND, "No sheets available"))
+    }
+    let active = session.engine.active_sheet_id().to_u64()
+    let target_index: u64 = if forward {
+        (active + 1) % count
+    } else {
+        (active + count - 1) % count
+    }
+    let target = sheet_id_at(target_index)
+    match session.engine.select_sheet(target) {
+        .Err(d) => fail_one(session, d)
+        .Ok(_) => {
+            let r = make_result(session, 0, [], sheet_state_payload(session.engine))
+            r.hints.sheet_changed = true
+            r
+        }
+    }
+}
+
+priv fn cmd_sheet_next(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    cmd_sheet_step(mut session, args, spec, true)
+}
+
+priv fn cmd_sheet_prev(mut session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    cmd_sheet_step(mut session, args, spec, false)
+}
+
+// ---------------------------------------------------------------------------
 // Dispatch and public execute entry points
 // ---------------------------------------------------------------------------
 
@@ -1812,6 +2136,12 @@ priv fn dispatch(mut session: CommandSession, parsed: ParsedCommand) -> CommandR
         .Explain => cmd_explain(session, args, spec)
         .Help => cmd_help(session, args, spec)
         .Gridlines => cmd_gridlines(session, args, spec)
+        .SheetSelect => cmd_sheet(mut session, args, spec)
+        .SheetNew => cmd_sheet_new(mut session, args, spec)
+        .SheetRename => cmd_sheet_rename(mut session, args, spec)
+        .SheetDelete => cmd_sheet_delete(mut session, args, spec)
+        .SheetNext => cmd_sheet_next(mut session, args, spec)
+        .SheetPrev => cmd_sheet_prev(mut session, args, spec)
     }
 }
 

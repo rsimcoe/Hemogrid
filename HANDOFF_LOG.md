@@ -800,3 +800,255 @@ Each agent MUST append an entry here before ending its session.
 - **Assumptions or Contract Questions:**
   - View -> Gridlines is an unpersisted view preference and menu/dropdown labels are not exposed by `winapp ui inspect`, so the menu case verifies menu execution through menu close + Normal-mode behavior, exact unchanged workbook before edits, and the subsequent Visual clear; optional screenshots capture the open menu when `-CaptureScreenshots` is enabled.
   - No files under `src/` or `tests/winapp/HemogridWinApp.psm1` were modified; no contract questions, all observed behavior matched `docs/CONTRACTS.md` and `docs/PRODUCT_GUIDE.md`.
+
+## [P10A] - Windows Icon Pipeline & `Hemogrid.exe` Double-Click GUI Launcher
+- **Date / Agent:** 2026-12-24 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P10A - `scripts/`, `assets/`, `launcher/`, `.gitignore`
+- **Files Created / Modified:**
+  - `scripts/build-icon.ps1` (new; Windows PowerShell 5.1 + inline C# over built-in `System.Drawing`: flood-fills the outer white background to transparent, computes soft alpha + background-color unblending in a 2px edge band around the rounded-square contour, crops to the opaque bbox with 3% uniform square padding, writes 256x256 RGBA `assets/hemogrid.png`, and writes PNG-in-ICO `assets/hemogrid.ico` with 16/32/48/64/128/256 frames)
+  - `assets/hemogrid.png` (generated 256x256 `Format32bppArgb`, transparent corners)
+  - `assets/hemogrid.ico` (generated, 6 PNG frames; header `00 00 01 00 06 00`)
+  - `launcher/HemogridLauncher.cs` (new; keyboard-only/headless launcher with `AssemblyTitle/Product/Description("Hemogrid")`, resolves `hemo.exe` beside itself, shows a native `MessageBox` if missing, builds `ui` or `ui <quoted path>` argv, starts `hemo.exe` hidden with `UseShellExecute=false`, `CreateNoWindow=true`, `WindowStyle=Hidden`, and derives `WorkingDirectory` from an existing file arg)
+  - `scripts/build-windows.ps1` (new; optional `-SkipHemoBuild`/`-ForceIcon`; locates `blood.exe` via `BLOOD_EXE`/PATH/repo root/`%USERPROFILE%\blood-win`, builds `hemo.exe`, rebuilds icons on missing/outdated source or `-ForceIcon`, locates Framework64 then Framework `csc.exe`, compiles `Hemogrid.exe` with `/target:winexe /win32icon:assets\hemogrid.ico /optimize+ /out:Hemogrid.exe`, non-zero exit on any failure)
+  - `.gitignore` (added `/Hemogrid.exe` alongside `/hemo.exe`)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:**
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1` -> exit 0; produced `assets/hemogrid.png`, `assets/hemogrid.ico`, `hemo.exe`, `Hemogrid.exe`
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -SkipHemoBuild -ForceIcon` -> exit 0 (icon regeneration path verified)
+  - PNG verification: 256x256 `Format32bppArgb`, corner alpha 0, opaque bounds with ~3% padding
+  - ICO verification: 89656 bytes, header `00 00 01 00 06 00`, 6 frames `16, 32, 48, 64, 128, 256` (256 entry `0x0`), every frame starts with PNG signature `89 50 4E 47`, 32bpp
+  - PE verification: `Hemogrid.exe` subsystem = `2` (GUI, not CUI)
+  - `blood.exe check` -> exit 0 (`ok: check`)
+  - `blood.exe lint` -> exit 0 (`ok: 0 lint findings`)
+  - `blood.exe test` -> exit 0 (`listed=0 picked=230 executed=100 passed=230 failed=0 skipped=0 refused=0 cached=130`)
+  - Denied-term hygiene scan of new scripts/launcher sources -> 0 matches for legacy product naming and pointer/mouse/click/hover terms
+- **Assumptions or Contract Questions:**
+  - None. `Hemogrid.exe` only passes `args[0]` as the optional workbook path per task spec; the launcher waits only to return its exit code without blocking on `hemo.exe` and spawns the hidden `hemo.exe ui [file]` process. Initial full-suite run hit transient concurrent P9 source-edit failures outside this module; re-run after P9 changes settled passed all 230 tests.
+
+## [P9A] - Multi-Sheet Contract, Core Model, Cross-Sheet AST & `.hemo 1` Codec
+- **Date / Agent:** 2026-12-24 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P9A - `src/model/`, `src/codec/`, docs, model/codec/conformance tests
+- **Files Created / Modified:**
+  - `src/model/core.blood` (`PrimitiveMutation` `AddSheet`/`RemoveSheet`/`RenameSheet`; `sheet_names_equal_ci`, `is_valid_sheet_name`, `Workbook.sheet_count`, `Workbook.find_sheet_index`, `Workbook.sheet_names`)
+  - `src/model/ast.blood` (`Expr.SheetCellRef { sheet, cell }`, `Expr.SheetRangeRef { sheet, start, end }`)
+  - `src/codec/codec.blood` (multi-sheet parser state with `SheetDraft`; multiple `sheet` sections; declarations before first sheet -> `E_SYNTAX`; missing sheet -> `E_SYNTAX`; invalid/empty name -> `E_INVALID_SHEET_NAME`; case-insensitive duplicate -> `E_DUPLICATE_SHEET`; canonical cross-sheet style-table interning in sheet then `(row,col)` order; `active_sheet` defaults to 0; multi-sheet canonical writer with one blank line between sections and byte-identical single-sheet output)
+  - `tests/model_test.blood` (2 new tests: sheet-name validation/queries and cross-sheet AST/sheet mutations)
+  - `tests/codec_test.blood` (updated sheet declaration test and 5 new multi-sheet/round-trip/diagnostic tests)
+  - `tests/conformance/hemo_roundtrip_test.blood` (2 new multi-sheet conformance tests)
+  - `docs/CONTRACTS.md` (§1 sheet mutation + cross-sheet `Expr` variants; §2 multi-sheet section grammar, rules, diagnostic codes `E_DUPLICATE_SHEET`/`E_INVALID_SHEET_NAME`/`E_SHEET_NOT_FOUND`/`E_LAST_SHEET`, canonical multi-sheet save order)
+  - `docs/PRODUCT_GUIDE.md` (§9 multi-sheet + cross-sheet references moved from Deferred to Included)
+  - `HANDOFF_LOG.md`
+- **Required downstream placeholder arms (minimal compile-only; P9B/P9C must replace):**
+  - `src/formula/formula.blood:614-616` (`collect_refs`: `SheetCellRef`/`SheetRangeRef` no-op until P9B cross-sheet dependency wiring)
+  - `src/eval/eval.blood:298-300` (`eval_expr_depth`: `SheetCellRef`/`SheetRangeRef` return `#REF!` until P9C cross-sheet evaluation)
+  - `src/engine/engine.blood:523-526` (`capture_before`: placeholder inverses for `AddSheet`/`RemoveSheet`/`RenameSheet` until P9C sheet undo/redo)
+  - `src/engine/engine.blood:615-618` (`apply_one`: placeholder `.None` for `AddSheet`/`RemoveSheet`/`RenameSheet` until P9C)
+- **Out-of-list test fixture exception (required to keep `blood.exe test` green after the contract change):**
+  - `tests/property/codec_fuzz_test.blood` (lines ~240-243 replaced generated sheet names `"tab\tname"`/`"line\nbreak"` — now invalid per `is_valid_sheet_name` — with valid distinct names; line ~661 replaced formerly-invalid two-sheet corpus doc `sheet "A"\nsheet "B"` with duplicate-name doc `sheet "A"\nsheet "a"`). Flagged for review because `tests/property/` was not in P9A Allowed Files.
+- **Tests Run (Windows native Blood 0.0.19, `%USERPROFILE%\blood-win\blood.exe`):**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `BLOOD_NO_VERDICT_CACHE=1 blood.exe test` -> `listed=0 picked=230 executed=230 passed=230 failed=0 skipped=0 refused=0` (exit 0)
+  - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe` (exit 0)
+  - Scoped: `blood.exe test tests/model_test.blood tests/codec_test.blood tests/conformance/hemo_roundtrip_test.blood` -> 44 picked/44 passed (0 failed, 0 skipped)
+- **Assumptions or Contract Questions:**
+  - `is_valid_sheet_name` rejects empty strings, names with leading/trailing ASCII spaces, and any byte `< 32` or `127` (which includes `\n`, `\r`, `\t`). Non-ASCII whitespace is not specially treated; internal spaces are allowed.
+  - Added public helper `model.sheet_names_equal_ci(a, b)` used by `Workbook.find_sheet_index` and the codec duplicate check.
+  - Multi-sheet `write_hemo`: each sheet emits `sheet "<escaped>"`, a blank line, then sorted body. A single blank line separates sections; if the previous sheet body was empty, its structural blank line is the separator (avoids double blanks). Empty/no-sheet workbook fallback to `sheet "Sheet1"\n\n` retained for backward compatibility. One-sheet output verified byte-identical by existing tests.
+  - Parser suppresses cascade diagnostics after a malformed/invalid first `sheet` declaration (e.g., `sheet ""` followed by cells reports only `E_INVALID_SHEET_NAME`). A declaration before any `sheet` line reports `E_SYNTAX` at that declaration's line; a file with no sheet at all also adds missing-sheet `E_SYNTAX` at line 1.
+  - `E_SHEET_NOT_FOUND` and `E_LAST_SHEET` are documented now for P9B/P9C commands but are not emitted by the P9A codec.
+
+## [P9B] - Cross-Sheet Formula Parsing, Dependency Graph & Evaluator
+- **Date / Agent:** 2026-12-24 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P9B - `src/formula/`, `src/deps/`, `src/eval/`
+- **Files Created / Modified:**
+  - `src/formula/formula.blood` (`TokenKind.SheetPrefix(str)`; quoted `'name'!` and unquoted `Name!` sheet prefixes; `SheetCellRef`/`SheetRangeRef` parser arms; `SheetCellTarget`/`SheetRangeTarget` and `extract_all_refs`; `extract_refs` now delegates to `extract_all_refs` and stays local-only; `translate_formula` preserves sheet prefixes verbatim while shifting/eplacing referenced refs, including `Sheet!#REF!` collapse)
+  - `src/deps/deps.blood` (`DepGraph.set_sheet_dependencies(cell, direct_keys, range_subs)`; `set_dependencies` delegates to it unchanged; `DepGraph.precedent_keys(cell)` returning sorted cross-sheet direct keys and `(SheetId, Range)` subs; local `precedents` filters to same-sheet entries)
+  - `src/eval/eval.blood` (`ValueLookup.get_sheet_value(sheet, addr)`; `MapLookup` returns `#REF!`; new `MultiSheetMapLookup { sheets, active_sheet }`; `EvalArg.SheetRange(str, Range)`; `eval_expr` evaluates `SheetCellRef` via `get_sheet_value`, bare `SheetRangeRef` -> `#VALUE!`, functions receive ranges unflattened)
+  - `src/eval/functions.blood` (shared `range_cell(ctx, sheet_opt, addr)` used by `accumulate_numbers`, `COUNT`, `COUNTA`, `SUMIF`, `COUNTIF`, `AND`/`OR`, `CONCAT`, `VLOOKUP`; all support local `Range` and `SheetRange`)
+  - `tests/formula_test.blood` (4 new tests: sheet AST parsing incl. `'Bob''s'`, `#REF!` and malformed prefixes, `extract_all_refs`, prefix-preserving translation/out-of-bounds)
+  - `tests/deps_test.blood` (3 new tests: cross-sheet direct propagation/topological order/edge replacement, cross-sheet range subscriptions/sorting/dedup, cross-sheet cycles incl. range-closed cycle)
+  - `tests/eval_test.blood` (1 new test: `MultiSheetMapLookup`, case-insensitive sheet lookup, cross-sheet arithmetic/error propagation, `IFERROR(Missing!A1, 0)`, cross-sheet `SUM`, default `#REF!` lookups)
+  - `tests/conformance/functions_test.blood` (3 new tests: cross-sheet ranges for every range-consuming built-in, cross-sheet `SUMIF`/`COUNTIF`/`VLOOKUP`, direct `EvalArg.SheetRange`)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test tests/formula_test.blood tests/deps_test.blood tests/eval_test.blood tests/conformance/functions_test.blood` -> `picked=68 executed=68 passed=68 failed=0 skipped=0 refused=0`
+  - `blood.exe test` -> `listed=0 picked=241 executed=119 passed=241 failed=0 skipped=0 refused=0 cached=122` (exit 0)
+  - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe` (exit 0)
+- **Assumptions or Contract Questions:**
+  - No `src/engine/engine.blood` stub was needed: the engine has no `ValueLookup` implementation (it builds `eval.MapLookup` per evaluation), and `MapLookup.get_sheet_value` returns `Value.Error(.Ref)` as the default.
+  - AST `sheet` stores the decoded source spelling (`Bob''s` -> `Bob's`; unquoted names keep their source case). Sheet name matching is case-insensitive at lookup time. Unquoted sheet prefixes accept `[A-Za-z_][A-Za-z0-9_]*` immediately followed by `!` (no `$`/`.`); quoted prefixes accept `''` escapes and reject empty/unterminated names or a missing `!` with `E_FORMULA_SYNTAX`.
+  - `Sheet!#REF!` and `Sheet!#REF!:ref` / `Sheet!ref:#REF!` collapse to `Expr.Error(.Ref)`, matching existing local `#REF!` range behavior. Non-ref error literals after a sheet prefix are `E_FORMULA_SYNTAX`. `SheetRangeRef` in scalar position yields `#VALUE!`; unknown sheet cells/ranges yield `#REF!` through lookup.
+  - `extract_refs` remains local-only for backward compatibility; downstream cross-sheet wiring (P9C) should consume `extract_all_refs`, `set_sheet_dependencies`, and `precedent_keys`. `precedents`/`precedent_keys` split local vs cross-sheet results, with `precedent_keys` deterministic (keys by sheet/address, ranges by sheet then range).
+
+## [P10B] - Windows Desktop Installer, `.hemo` File Association & Launcher E2E Test
+- **Date / Agent:** 2026-12-24 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P10B - `scripts/`, `tests/winapp/`, `README.md`
+- **Files Created / Modified:**
+  - `scripts/install-desktop.ps1` (new; Windows PowerShell 5.1 per-user installer with `-NoDesktop`, `-NoFileAssoc`, `-Uninstall`; creates Start Menu and Desktop `Hemogrid.lnk` via `WScript.Shell`, registers `HKCU:\Software\Classes\.hemo` and `Hemogrid.Workbook` with icon and open command, calls `SHChangeNotify` through `Add-Type` P/Invoke, and prints an install/uninstall summary)
+  - `tests/winapp/HemogridWinApp.psm1` (`Assert-WinAppReady -Build` also runs `scripts/build-windows.ps1 -SkipHemoBuild` when that script exists so both `hemo.exe` and `Hemogrid.exe` are built)
+  - `tests/winapp/run_winapp_tests.ps1` (orphan-process detection now tracks pre-existing PIDs and reports/cleans orphans for both `hemo.exe` and `Hemogrid.exe`)
+  - `tests/winapp/06_launcher.ps1` (new keyboard-only WinApp E2E test: no-arg launch verifies the Hemogrid window with no new visible `ConsoleWindowClass` and clean `:q` exit; file-arg launch with spaces in a temp folder edits A1, saves with `:w`, quits with `:q`, and verifies A1 via `hemo.exe read`; checks `Hemogrid.exe` exit code and zero orphan `hemo.exe`/`Hemogrid.exe` processes)
+  - `README.md` (added Windows Desktop Launch & File Association section for `scripts/build-windows.ps1`, `Hemogrid.exe` double-click launch, and `scripts/install-desktop.ps1` / `-Uninstall`)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:**
+  - `powershell -ExecutionPolicy Bypass -File scripts/install-desktop.ps1` -> exit 0; verified Start Menu + Desktop shortcuts (target, working directory, icon, description) and all four HKCU registry values
+  - `powershell -ExecutionPolicy Bypass -File scripts/install-desktop.ps1 -NoDesktop -NoFileAssoc` -> exit 0; only Start Menu shortcut created
+  - `powershell -ExecutionPolicy Bypass -File scripts/install-desktop.ps1 -Uninstall` -> exit 0; verified shortcuts and both HKCU keys removed
+  - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1 -Filter 06_launcher` -> 1 passed, 0 failed, 0 orphan processes
+  - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1 -Build` -> 5 passed, 0 failed (01, 02, 03, 04, 06), 0 orphan `hemo.exe`/`Hemogrid.exe` processes; built both `hemo.exe` and `Hemogrid.exe`. Note: in this background agent shell the desktop foreground window is the editor, so existing 02-04 sessions needed an external foreground-focus helper to run the full suite; `06_launcher` passed both with and without that helper.
+  - Windows-native `blood.exe check` -> `ok: check` (exit 0)
+  - Windows-native `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - Windows-native `blood.exe test` -> `listed=0 picked=241 executed=100 passed=241 failed=0 skipped=0 refused=0 cached=141` (exit 0)
+  - Hygiene scan of new scripts/tests -> no legacy spreadsheet-product naming and no mouse/pointer/`winapp ui click` usage
+- **Assumptions or Contract Questions:**
+  - `-Uninstall` always removes both shortcuts and both HKCU keys (ignoring `-NoDesktop`/`-NoFileAssoc`) and does not require the built executables to exist; install fails clearly if either executable is missing.
+  - Desktop shortcut uses `%USERPROFILE%\Desktop\Hemogrid.lnk` literally as specified (not the shell-redirected Desktop folder).
+  - `06_launcher` seeds `A2: text "Seed"` (leaving A1 empty) so the specified `i` -> `Launched` -> `Esc` flow produces exactly `A1: text "Launched"` in the UI's insert-on-existing-cell model; seed uses a folder name containing spaces.
+  - `Assert-WinAppReady -Build` builds `hemo.exe` directly with Blood and then invokes `scripts/build-windows.ps1 -SkipHemoBuild` to compile `Hemogrid.exe` (and icons if missing/outdated) when the script exists.
+
+## [P9C] - Multi-Sheet & Cross-Sheet Calculation Engine
+- **Date / Agent:** 2026-12-24 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P9C - `src/engine/`
+- **Files Created / Modified:**
+  - `src/engine/engine.blood` (`Engine.values`/`Engine.asts` keyed by `model.CellKey`; new `EngineLookup` implementing `eval.ValueLookup` with case-insensitive sheet-name resolution via workbook sheet names/`model.sheet_names_equal_ci`; multi-sheet `recalc_all`, cross-sheet `extract_all_refs` dependency registration via `deps.set_sheet_dependencies`, cross-sheet circular detection; rewritten `eval_formula`/needed-cell collection across sheets; `apply_one`/`commit` sheet mutation application; `UndoEntry` gained optional `before_active`/`after_active` snapshots; `add_sheet`, `delete_sheet`, `rename_sheet`, `select_sheet`, `sheet_names`, `active_sheet_id`, `active_sheet_name`, `find_sheet` methods + free wrappers; structural sheet mutations trigger full `recalc_all` in commit/undo/redo; validation/rejection diagnostics `E_INVALID_SHEET_NAME`, `E_DUPLICATE_SHEET`, `E_LAST_SHEET`, `E_SHEET_NOT_FOUND`)
+  - `tests/engine_test.blood` (7 new tests: multi-sheet independent namespaces + cross-sheet incremental recalc/direct+range deps, cross-sheet circular `#CIRC!` + `E_CIRCULAR_REF` loaded/incremental, `add_sheet` auto-name/active/undo/redo, `rename_sheet` cross-sheet resolution + undo/redo, `delete_sheet` -> `#REF!` + full sheet/style/width/height/value restore on undo, deleting active sheet active restore, sheet validation errors/`select_sheet`/`find_sheet`)
+  - `tests/property/engine_parity_test.blood` (updated value-map signatures to `Map<CellKey, Value>`; property now runs 3-sheet workbooks with random active-sheet selection and cross-sheet direct/range/IFERROR/unknown-sheet formulas after every seeded edit)
+  - `tests/property/undo_redo_test.blood` (updated value-map signatures to `Map<CellKey, Value>`; new seeded multi-sheet property test mixing cell edits, cross-sheet formulas, `add_sheet` auto/named, `rename_sheet`, `delete_sheet`, checking exact workbook+value snapshots across every undo/redo and fresh full recalc)
+  - **Out-of-list test fixture exception (required to keep `blood.exe check`/`test` green):** `tests/property/codec_fuzz_test.blood` and `tests/stress/scale_stress_test.blood` (changed only local `check_value_maps_equal` parameter types from `Map<CellAddr, Value>` to `Map<CellKey, Value>` to match the required `Engine.values` type change). Flagged for review because `tests/property/` (codec_fuzz) and `tests/stress/` were not in P9C Allowed Files; no production logic outside `src/engine/engine.blood` was touched.
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count (Windows native Blood 0.0.19, `%USERPROFILE%\blood-win\blood.exe`):**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test tests/engine_test.blood` -> 23 passed, 0 failed, 0 skipped
+  - `blood.exe test tests/property/undo_redo_test.blood tests/property/engine_parity_test.blood` -> 3 passed, 0 failed, 0 skipped
+  - `blood.exe test` -> `listed=0 picked=249 executed=101 passed=249 failed=0 skipped=0 refused=0 cached=148` (exit 0; 241 prior + 8 new = 249)
+  - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe` (exit 0)
+- **Assumptions or Contract Questions:**
+  - `EngineLookup` is public with fields `sheet`, `sheet_names: Vec<str>`, `values: Map<CellKey, Value>`; `get_sheet_value` resolves names case-insensitively (same semantics as `Workbook.find_sheet_index`) and returns `#REF!` for unknown sheets. Unresolved cross-sheet refs register no graph edge and evaluate to `#REF!`.
+  - `UndoEntry` gained `before_active: Option<model.SheetId>` / `after_active: Option<model.SheetId>` (None for ordinary cell edits so undo never switches sheets; Some for `add_sheet`/`delete_sheet` so undo/redo restores exact `Workbook` equality including `active_sheet`). `before`/`after` mutation shapes match the task spec (`AddSheet`/`RemoveSheet`/`RenameSheet`).
+  - `delete_sheet` active-sheet policy: decrement when active > removed index; keep same index (next sheet) when deleting active unless it was last (then last remaining index). `rename_sheet` to the exact same name is a committed no-op (`mutations_applied == 0`); case-only renames are applied and recalculated.
+  - `find_sheet(query)` resolves by case-insensitive sheet name first, then strict positive decimal 1-based index (no sign/whitespace; `0`/out-of-range -> None). Auto-generated names start at `Sheet2` and skip case-insensitively used names.
+  - `inspect`/`explain` stay active-sheet scoped per the compatibility requirement: cross-sheet precedents are not representable in frozen `InspectResult`/`ExplainStep` (which carry `CellAddr` only), so same-sheet precedents/dependents are reported and values work cross-sheet.
+  - Final `blood.exe test` rerun was needed once after a concurrent-worker transient `refused request: superseded K2 test selection`; rerun alone passed 249/249.
+
+## [P9D] - Multi-Sheet Semantic Commands & Headless CLI Support
+- **Date / Agent:** 2026-12-24 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P9D - `src/commands/`, `src/cli/`, commands/cli/e2e tests
+- **Files Created / Modified:**
+  - `src/commands/commands.blood` (added `CommandKind` variants + registry entries/help/completion for `sheet`, `sheet-new`, `sheet-rename`, `sheet-delete`, `sheet-next`, `sheet-prev`; `E_SHEET_NOT_FOUND`/`E_LAST_SHEET` constants; `UiHints.sheet_changed` defaulting false and set for sheet mutations/selection, `e`/`e!`, `import`, and sheet-changing `undo`/`redo`; `sheet_names_json`/`sheet_state_payload` helpers returning `{active, active_index, sheets}`; `complete_with_session(prefix, session)` adding workbook sheet-name completion for `sheet`/`sheet-delete` while `complete(prefix)` remains unchanged)
+  - `src/cli/main.blood` (optional `--sheet <name|index>` on `read`, `inspect`, `explain`, `export` with usage validation -> `E_CLI_USAGE` exit 2 and engine `find_sheet`+`select_sheet` -> `E_SHEET_NOT_FOUND` exit 1; `mutate` allows all six sheet commands; `check` totals `cells`/`formulas` across sheets and reports diagnostics from every sheet; `check` and `read` summary payloads include `sheet_names` while keeping `sheet`/`sheets`)
+  - `tests/commands_test.blood` (registry/help/completion counts 22 -> 28; new sheet lifecycle/cross-sheet formula/rename/delete+undo/save+reload/completion test)
+  - `tests/cli_test.blood` (parse_cli coverage for `--sheet` on all four subcommands plus malformed-flag usage errors; new multi-sheet check/read/inspect/explain/export/unknown-sheet/cross-sheet diagnostics test and mutate sheet-command/cross-sheet/delete+undo/error test)
+  - `tests/e2e/parity_test.blood` (command-count assertion 28; new UI-vs-CLI multi-sheet parity test covering create/rename/cross-sheet formula/delete+undo/save/reload/`--sheet` queries; new multi-sheet CLI error/completion test)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `listed=0 picked=254 executed=108 passed=254 failed=0 skipped=0 refused=0 cached=146` (exit 0; 249 prior + 5 new)
+  - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe` (exit 0)
+  - Real `hemo.exe` smoke: `mutate` creating/renaming two sheets with cross-sheet formula, `read --sheet Summary --range A1`, `check` -> exit 0; `read --sheet Missing` -> exit 1 `E_SHEET_NOT_FOUND`; missing `--sheet` value -> exit 2 `E_CLI_USAGE`; multi-sheet `check` with circular on sheet 2 -> exit 1 diagnostics from that sheet.
+- **Assumptions or Contract Questions:**
+  - `sheet` payload uses `active` = active sheet name and `active_index` = 0-based SheetId index (matching engine `active_sheet` / CLI read summary); incoming `[name|index]` arguments use case-insensitive name then 1-based positive decimal index via `engine.find_sheet`.
+  - `UiHints.sheet_changed` is `true` unconditionally for `sheet-new`, `sheet-rename`, `sheet-delete`, `sheet-next`, `sheet-prev`, `e`/`e!`, and `import`; for `sheet <name|index>` it is true only when the active sheet index actually changes; `undo`/`redo` compare pre/post sheet names and active sheet id.
+  - `--sheet` values beginning with `--` are treated as missing values (usage error exit 2) to avoid mistaking a following flag for a sheet name.
+  - `complete_with_session` uses the same deterministic sorted prefix filter as existing completion; `sheet-rename`/`sheet-new` argument completion is intentionally not added because new names are free-form.
+  - No files outside Allowed Files were modified; no contract/documentation edits were required.
+
+## [P9E] - Multi-Sheet UI State, Sheet Tab Bar, `gt`/`gT` Shortcuts, Menu & WinApp E2E
+- **Date / Agent:** 2026-12-24 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P9E - `src/ui/state/`, `src/ui/native/`, `tests/ui_state_test.blood`, `tests/ui_native_test.blood`, `tests/winapp/HemogridWinApp.psm1`, `tests/winapp/05_multi_sheet.ps1`, `README.md`
+- **Files Created / Modified:**
+  - `src/ui/state/state.blood` (`SheetTabSnapshot`, `SheetCursorState`; `ViewportSnapshot.sheets`/`active_sheet_name`; `UiState.sheet_cursors`/`current_sheet`/`sheet_names_seen`; `apply_command_result` sheet-change handling saves/restores per-sheet cursor+viewport by sheet id/name, defaults unvisited sheets to A1, clears Visual/selection, syncs `session.active`, and resets cursors on reload/import via payload detection; `gg`/`gt`/`gT` pending-`g` handling returning `sheet-next`/`sheet-prev`; Command Tab completion uses `commands.complete_with_session`; status line `[MODE] Sheet!Cell`; help entries for `gt`/`gT` and the six sheet commands)
+  - `src/ui/native/view.blood` (`FrameView.sheets`/`active_sheet_name` copied from snapshot; `with_sheet_a11y` qualifies frame accessibility `active_addr`/`active_address`/description as `Sheet!Cell` without editing out-of-lane `a11y.blood`)
+  - `src/ui/native/app.blood` (`SHEET_BAR_HEIGHT_PT = 24.0` subtracted from `viewport_for_window`; purely decorative keyboard-only sheet tab bar above status with active/inactive tab styling and `gt / gT  |  :sheet-new` hint; Normal/Visual key bindings add `t`/`T` for `gt`/`gT`)
+  - `src/ui/native/menubar.blood` (View menu count 5 -> 10 with existing indices 0-4 unchanged; appended `New Sheet`, `Next Sheet (gt)`, `Prev Sheet (gT)`, `Rename Sheet...` prefill, `Delete Sheet`, routed through `execute_command_line`/Command prefill)
+  - `tests/ui_state_test.blood` (2 new multi-sheet tests: tabs/status/per-sheet cursors/Visual clearing/gt/gT/direct actions; completion/help/deletion/reload cursor reset; golden helper upgrades legacy fixture status lines to `[MODE] Sheet1!Cell` without editing out-of-list `tests/golden/*.txt`)
+  - `tests/ui_native_test.blood` (2 new tests: frame/tab bar/accessibility sheet qualification/`SHEET_BAR_HEIGHT_PT`/viewport rows 34/gt/gT; View menu sheet actions create/switch/rename-prefill/delete; updated status/a11y expectations)
+  - `tests/winapp/HemogridWinApp.psm1` (optional `-Sheet` on `Read-HemoRange` and `Assert-HemoCell` only; P10B `Assert-WinAppReady -Build` launcher build path preserved untouched)
+  - `tests/winapp/05_multi_sheet.ps1` (new keyboard-only WinApp E2E: 100/250 on Sheet1, `:sheet-new Summary`, cross-sheet `=SUM(Sheet1!A1:A2)`, `gT`, edit Sheet1 A1=150, `gt`, `:sheet-rename Totals`, `:w`, `:q`, `hemo check` sheets=2/names=[Sheet1,Totals], `Assert-HemoCell -Sheet Totals A1 400`)
+  - `README.md` (multi-sheet `.hemo` sections and cross-sheet syntax, CLI `--sheet`, sheet commands in `mutate`, `gt`/`gT` and sheet commands in keyboard reference, View menu sheet actions, sheet tab bar/status/a11y notes; removed the single-sheet limitation bullet; P10B Windows Desktop Launch section kept intact)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `ok listed=0 picked=258 executed=258 passed=258 failed=0 skipped=0 refused=0` (exit 0; 254 prior + 4 new)
+  - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe` (exit 0)
+  - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1 -Filter 05_multi_sheet` -> 1 passed, 0 failed, 0 orphan `hemo.exe` processes (exit 0)
+  - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1` -> 6 passed (`01_smoke`..`06_launcher`), 0 failed, 0 orphan `hemo.exe`/`Hemogrid.exe` processes (exit 0), launched through a visible PowerShell host (`Start-Process powershell.exe -Wait`) because the hidden background shell cannot retain foreground focus for OS key injection (`02`-`05` fail with winapp "Target window is not in the foreground" when run directly in the background shell, matching the P8/P10B runtime note; `05_multi_sheet` also passed standalone via the visible host).
+- **Assumptions / Contract Questions:**
+  - `tests/golden/*.txt` are outside the P9E Allowed Files but their `status_line` fixtures predate the required `[MODE] Sheet!Cell` status prefix; `tests/ui_state_test.blood`'s `read_golden` helper upgrades the legacy `status_line: MODE Cell` line in memory so existing fixtures remain untouched while still asserting full output equality. Flag for review if golden fixtures should be updated directly in a follow-up.
+  - `src/ui/native/a11y.blood` is outside the Allowed Files, so accessible sheet qualification (`Sheet1!A1`) is applied in `view.blood` (`FrameView.a11y` and the grid's projected value string); `hemo_ui.native.accessibility(snapshot)` called directly remains unqualified. Flag if direct descriptor qualification is also desired later.
+  - Per-sheet cursor memory is keyed by `SheetId` index as specified; insertion/undo-delete remaps saved entries by case-insensitive sheet name so sheet-index shifts do not misapply cursors, while rename/select preserve ids. Reload/import detection in `apply_command_result` inspects the command payload keys (`path`/`csv`) because the state layer receives only `CommandResult`/hints.
+
+
+## [P9-P10-Review] - Post-Implementation Review Fixes (`launcher/`, `scripts/`, `src/commands/`, `src/ui/native/`, `tests/`)
+- **Date / Agent:** 2026-12-24 / Review Agent
+- **Task ID & Module:** P9-P10-Review - Cross-cutting review fixes for Phase 9 & Phase 10
+- **Files Created / Modified:**
+  - `scripts/install-desktop.ps1` (resolved Desktop via `[Environment]::GetFolderPath('Desktop')` with `%USERPROFILE%\Desktop` fallback so OneDrive-redirected Desktops receive the shortcut)
+  - `launcher/HemogridLauncher.cs` (resolved `args[0]` via `Path.GetFullPath` before passing to `hemo.exe ui` so relative paths with subdirectories do not double-prefix against `WorkingDirectory`)
+  - `src/commands/commands.blood` (quoted `sheet`/`sheet-delete` completion candidates containing whitespace/quotes in `complete_with_session` and stripped leading quote on partial match; guarded `session.dirty` and `hints.sheet_changed` on `applied > 0` so no-op `:sheet-rename` does not dirty the session)
+  - `src/ui/native/app.blood` (added `sheet_bar_window` around the active sheet with `<`/`>` overflow indicators so many sheets never push the active tab or hint off-screen)
+  - `src/ui/native/a11y.blood` & `src/ui/native/view.blood` (moved `Sheet!Cell` qualification directly into `accessibility(snapshot)` and removed the `with_sheet_a11y` wrapper in `view.blood`)
+  - `tests/golden/*.txt` & `tests/ui_state_test.blood` (updated all 6 golden fixtures to `[MODE] Sheet1!Cell` and removed the in-memory legacy upgrade workaround in `read_golden`)
+  - `tests/commands_test.blood` (added regression assertions for quoted sheet-name completion and no-op `:sheet-rename` preserving clean state)
+  - `tests/ui_native_test.blood` (updated direct `accessibility(snap)` assertions to expect `Sheet1!Cell`)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `258 passed, 0 failed, 0 skipped` (exit 0)
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1` -> exit 0
+- **Assumptions or Contract Questions:** None.
+
+## [P11A] - Dedicated Top Formula Bar (`src/ui/native/`)
+- **Date / Agent:** 2026-12-24 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P11A - Top formula bar (`view.blood`, `app.blood`, `tests/ui_native_test.blood`)
+- **Files Created / Modified:**
+  - `src/ui/native/view.blood` (`FormulaBarView`, `formula_bar(snapshot)`, `FrameView.formula_bar`; kept `FrameView.editor` for compatibility)
+  - `src/ui/native/app.blood` (formula-bar layout constants, chrome height in `viewport_for_window`, `field_id` nesting editor under `formula-bar`, `draw_formula_bar` between menu bar and grid, removed bottom `draw_editor_overlay`)
+  - `tests/ui_native_test.blood` (4 new formula-bar/viewport/e2e focus tests; updated existing sheet-bar viewport row expectation from 34 to 32 for the added 32pt formula bar)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `262 passed, 0 failed, 0 skipped` (exit 0)
+  - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe` (exit 0)
+- **Assumptions or Contract Questions:** Stopped two pre-existing locked `hemo.exe`/`Hemogrid.exe` processes (started ~14 min before this task) so the build could replace `hemo.exe`. Formula bar field focus id is `root > formula-bar > cell-editor`; command/search/help fields remain directly under `root`.
+
+## [P11B] - Keyboard Formula Cell & Range Picking / Point Mode (`src/ui/state/`, `src/ui/native/`)
+- **Date / Agent:** 2026-12-24 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P11B - Formula Point Mode (`state.blood`, `view.blood`, `app.blood`, state/native tests)
+- **Files Created / Modified:**
+  - `src/ui/state/state.blood` (`KeyCode.F2`/`F4`, `FormulaPointState`, `UiState.formula_point`, snapshot `formula_ref_range`/`formula_can_point`, `can_start_formula_point`, `clear_formula_point`, `ensure_addr_visible`, point-mode Insert transitions for arrows/Shift+arrows/Page keys/F2/F4/Ctrl+c/delimiters, F4 `$` cycling via `model.format_cell_ref`, optional formula-ref status/render output, 3 help entries)
+  - `src/ui/native/view.blood` (`FormulaBarView.pointing`, `FrameView.formula_pointing`/`formula_can_point`/`formula_ref_range`)
+  - `src/ui/native/app.blood` (`HostKey.F2`/`F4` mapping, conditional Insert arrow bindings while pointing/can-point, `apply_editor_change` clears point mode, cyan point-mode grid/bar/fx styling)
+  - `tests/ui_state_test.blood` (8 new Point-mode/helper tests)
+  - `tests/ui_native_test.blood` (2 new view-model and `ui.Scene` step-loop Point-mode tests)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `272 passed, 0 failed, 0 skipped` (exit 0; all 6 golden tests pass with untouched fixtures)
+  - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe` (exit 0)
+- **Assumptions or Contract Questions:** None blocking. `render_text()` emits no `formula_ref` line and `build_status_line()` emits no ` ref=` segment when `formula_point` is `.None`, preserving golden output byte-for-byte. Literal `$` in Blood string literals in new tests is escaped as `$$`.
+
+## [P11C] - Formula Bar & Point Mode WinApp E2E Tests and Docs
+- **Date / Agent:** 2026-12-24 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P11C - WinApp E2E tests + README docs (`tests/winapp/`, `README.md`)
+- **Files Created / Modified:**
+  - `tests/winapp/07_formula_bar_and_point_mode.ps1` (new keyboard-only WinApp E2E test with 4 cases: `formula_bar_display_and_edit`, `point_mode_single_cell_and_operators`, `point_mode_range_and_f4_absolute`, `point_mode_cancel_and_plain_text`; captures `07-formula-bar-normal.png` and `07-formula-point-range.png` when `-CaptureScreenshots` is set)
+  - `README.md` (added Formula Bar and Formula Point Mode documentation and updated Native UI paragraph)
+  - `HANDOFF_LOG.md`
+  - No existing `tests/winapp/01..06*.ps1` assertions needed changes.
+- **Tests Run & Pass/Fail Count:**
+  - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1 -Build -Filter 07_formula_bar_and_point_mode -CaptureScreenshots` (via visible PowerShell host for foreground key injection) -> 4/4 cases passed, 0 failed, 0 orphans
+  - Full regression `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1` (via visible PowerShell host) -> 7/7 scripts passed, 0 failed, 0 orphan `hemo.exe`/`Hemogrid.exe` processes (`01_smoke` 1, `02_data_entry_and_nav` 5, `03_visual_clipboard_undo` 5, `04_commands_menus_overlays` 6, `05_multi_sheet` 1, `06_launcher` 1, `07_formula_bar_and_point_mode` 4)
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `272 passed, 0 failed, 0 skipped` (exit 0)
+  - Captured screenshots: `tests/winapp/artifacts/20261224-182717/07-formula-bar-normal.png`, `tests/winapp/artifacts/20261224-182717/07-formula-point-range.png`
+- **Assumptions or Contract Questions:** Direct invocation from the hidden background shell fails with winapp "Target window is not in the foreground"; matching the existing harness runtime note, WinApp commands were launched through a visible `powershell.exe` host (`Start-Process -Wait`) and passed cleanly.

@@ -262,13 +262,51 @@ test "cli: parse_cli handles every subcommand, flags and ordering" {
         .Err(_) => assert false
     }
 
+    // --sheet is accepted on read and combines with --range in any order.
+    match parse_cli(["read", "--sheet", "Budget", "book.hemo", "--range", "C3:B2"]) {
+        .Ok(inv) => {
+            assert inv.command == "read"
+            match inv.action {
+                .Read { file, range, sheet } => {
+                    assert file == "book.hemo"
+                    assert sheet == .Some("Budget")
+                    match range {
+                        .Some(r) => {
+                            assert model.format_cell_addr(r.start) == "B2"
+                            assert model.format_cell_addr(r.end) == "C3"
+                        }
+                        .None => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
     match parse_cli(["inspect", "book.hemo", "B2"]) {
         .Ok(inv) => {
             assert inv.command == "inspect"
             match inv.action {
-                .Inspect { file, addr } => {
+                .Inspect { file, addr, sheet } => {
                     assert file == "book.hemo"
                     assert addr == ct_addr("B2")
+                    assert sheet.is_none()
+                }
+                _ => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    match parse_cli(["inspect", "--sheet", "2", "book.hemo", "B2"]) {
+        .Ok(inv) => {
+            assert inv.command == "inspect"
+            match inv.action {
+                .Inspect { file, addr, sheet } => {
+                    assert file == "book.hemo"
+                    assert addr == ct_addr("B2")
+                    assert sheet == .Some("2")
                 }
                 _ => assert false
             }
@@ -280,9 +318,25 @@ test "cli: parse_cli handles every subcommand, flags and ordering" {
         .Ok(inv) => {
             assert inv.command == "explain"
             match inv.action {
-                .Explain { file, addr } => {
+                .Explain { file, addr, sheet } => {
                     assert file == "book.hemo"
                     assert addr == ct_addr("D4")
+                    assert sheet.is_none()
+                }
+                _ => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    match parse_cli(["explain", "book.hemo", "D4", "--sheet", "Summary"]) {
+        .Ok(inv) => {
+            assert inv.command == "explain"
+            match inv.action {
+                .Explain { file, addr, sheet } => {
+                    assert file == "book.hemo"
+                    assert addr == ct_addr("D4")
+                    assert sheet == .Some("Summary")
                 }
                 _ => assert false
             }
@@ -328,9 +382,22 @@ test "cli: parse_cli handles every subcommand, flags and ordering" {
 
     match parse_cli(["export", "book.hemo", "out.csv"]) {
         .Ok(inv) => match inv.action {
-            .ExportCsv { file, csv } => {
+            .ExportCsv { file, csv, sheet } => {
                 assert file == "book.hemo"
                 assert csv == "out.csv"
+                assert sheet.is_none()
+            }
+            _ => assert false
+        },
+        .Err(_) => assert false
+    }
+
+    match parse_cli(["export", "--sheet", "Budget", "book.hemo", "out.csv"]) {
+        .Ok(inv) => match inv.action {
+            .ExportCsv { file, csv, sheet } => {
+                assert file == "book.hemo"
+                assert csv == "out.csv"
+                assert sheet == .Some("Budget")
             }
             _ => assert false
         },
@@ -368,6 +435,20 @@ test "cli: parse_cli rejects missing arguments, unknown flags and malformed valu
     expect_usage_err(["export", "a.hemo"])
     expect_usage_err(["export", "a.hemo", "b.csv", "c"])
     expect_usage_err(["export", "a.hemo", ""])
+
+    // Malformed --sheet usage errors on every subcommand that accepts it.
+    expect_usage_err(["read", "book.hemo", "--sheet"])
+    expect_usage_err(["read", "book.hemo", "--sheet", ""])
+    expect_usage_err(["read", "book.hemo", "--sheet", "--range", "A1:B2"])
+    expect_usage_err(["read", "book.hemo", "--sheet", "A", "--sheet", "B"])
+    expect_usage_err(["inspect", "book.hemo", "A1", "--sheet"])
+    expect_usage_err(["inspect", "book.hemo", "A1", "--sheet", ""])
+    expect_usage_err(["inspect", "book.hemo", "A1", "--bogus"])
+    expect_usage_err(["explain", "book.hemo", "A1", "--sheet"])
+    expect_usage_err(["explain", "book.hemo", "--sheet", "", "A1"])
+    expect_usage_err(["export", "book.hemo", "out.csv", "--sheet"])
+    expect_usage_err(["export", "book.hemo", "out.csv", "--sheet", ""])
+    expect_usage_err(["export", "book.hemo", "out.csv", "--bogus"])
 }
 
 test "cli: exit-code mapping is central and deterministic" {
@@ -1303,5 +1384,359 @@ test "cli: I/O failures map to exit 3 and leave files untouched" {
         assert diag_has_code(err_env4, effects.E_IO)
         assert jget_str(diag_for_code(err_env4, effects.E_IO), "file") == "new.hemo"
         effects.MockFs.fail_writes(false)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Multi-sheet CLI support (Task P9D)
+// ---------------------------------------------------------------------------
+
+test "cli: multi-sheet check/read/inspect/explain/export and --sheet selection" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        let doc = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\nformat A1 currency\nA2: number 20\nA3: number 30\n\nsheet \"Summary\"\n\nA1: formula \"=SUM(Budget!A1:A3)\"\nformat A1 currency\nB1: text \"Total\"\n"
+        effects.MockFs.seed("multi.hemo", doc)
+
+        // check reports totals across all sheets plus the sheet_names list.
+        let code = run_cli(["check", "multi.hemo"])
+        assert code == 0
+        assert ct_stderr_text() == ""
+        let env = parse_json(ct_stdout_text())
+        assert_envelope(env, "check", true)
+        let data = jget(env, "data")
+        assert jget_str(data, "sheet") == "Budget"
+        assert jget_u64(data, "sheets") == 2
+        let names = jget(data, "sheet_names")
+        assert names.is_array()
+        assert jlen(names) == 2
+        assert jat_str(names, 0) == "Budget"
+        assert jat_str(names, 1) == "Summary"
+        assert jget_u64(data, "cells") == 5
+        assert jget_u64(data, "formulas") == 1
+        assert jget_u64(data, "diagnostics") == 0
+
+        // read summary keeps sheet/sheets and adds sheet_names.
+        effects.MockStdio.reset()
+        let code_r = run_cli(["read", "multi.hemo"])
+        assert code_r == 0
+        let env_r = parse_json(ct_stdout_text())
+        assert_envelope(env_r, "read", true)
+        let d0 = jget(env_r, "data")
+        assert jget_str(d0, "sheet") == "Budget"
+        assert jget_u64(d0, "active_sheet") == 0
+        assert jget_u64(d0, "sheets") == 2
+        assert jget_u64(d0, "cells") == 3
+        let names0 = jget(d0, "sheet_names")
+        assert jlen(names0) == 2
+        assert jat_str(names0, 0) == "Budget"
+        assert jat_str(names0, 1) == "Summary"
+
+        // read --sheet selects the sheet by name.
+        effects.MockStdio.reset()
+        let code_s = run_cli(["read", "multi.hemo", "--sheet", "Summary"])
+        assert code_s == 0
+        assert ct_stderr_text() == ""
+        let env_s = parse_json(ct_stdout_text())
+        assert_envelope(env_s, "read", true)
+        let ds = jget(env_s, "data")
+        assert jget_str(ds, "sheet") == "Summary"
+        assert jget_u64(ds, "active_sheet") == 1
+        assert jget_u64(ds, "sheets") == 2
+        assert jget_u64(ds, "cells") == 2
+        let names_s = jget(ds, "sheet_names")
+        assert jlen(names_s) == 2
+        let dims = jget(ds, "dimensions")
+        assert jget_u64(dims, "rows") == 1
+        assert jget_u64(dims, "cols") == 2
+        assert jget_str(dims, "end") == "B1"
+
+        // read --sheet accepts 1-based index and case-insensitive names.
+        effects.MockStdio.reset()
+        let code_2 = run_cli(["read", "multi.hemo", "--sheet", "2"])
+        assert code_2 == 0
+        let d2 = jget(parse_json(ct_stdout_text()), "data")
+        assert jget_str(d2, "sheet") == "Summary"
+        assert jget_u64(d2, "active_sheet") == 1
+        effects.MockStdio.reset()
+        let code_ci = run_cli(["read", "multi.hemo", "--sheet", "budget"])
+        assert code_ci == 0
+        assert jget_str(jget(parse_json(ct_stdout_text()), "data"), "sheet") == "Budget"
+
+        // read --sheet --range returns cells and evaluated displays from the selected sheet.
+        effects.MockStdio.reset()
+        let code_rr = run_cli(["read", "--sheet", "Summary", "multi.hemo", "--range", "A1:B1"])
+        assert code_rr == 0
+        assert ct_stderr_text() == ""
+        let env_rr = parse_json(ct_stdout_text())
+        assert_envelope(env_rr, "read", true)
+        let drr = jget(env_rr, "data")
+        assert jget_str(drr, "sheet") == "Summary"
+        assert jget_str(drr, "range") == "A1:B1"
+        assert jget_u64(drr, "count") == 2
+        let cells = jget(drr, "cells")
+        assert jlen(cells) == 2
+        let a1 = jat(cells, 0)
+        assert jget_str(a1, "addr") == "A1"
+        assert jget_str(a1, "display") == "$60.00"
+        assert jget_str(jget(a1, "input"), "kind") == "formula"
+        assert jget_str(jget(a1, "input"), "value") == "=SUM(Budget!A1:A3)"
+        assert jget_str(jget(a1, "value"), "kind") == "number"
+        assert instance_ok(jget_f64(jget(a1, "value"), "value"), 60.0)
+        let b1 = jat(cells, 1)
+        assert jget_str(b1, "addr") == "B1"
+        assert jget_str(b1, "display") == "Total"
+
+        // inspect --sheet targets the selected sheet regardless of flag position.
+        effects.MockStdio.reset()
+        let code_i = run_cli(["inspect", "--sheet", "Summary", "multi.hemo", "A1"])
+        assert code_i == 0
+        assert ct_stderr_text() == ""
+        let env_i = parse_json(ct_stdout_text())
+        assert_envelope(env_i, "inspect", true)
+        let di = jget(env_i, "data")
+        assert jget_str(di, "addr") == "A1"
+        assert jget_str(di, "display") == "$60.00"
+        assert jget_str(jget(di, "input"), "value") == "=SUM(Budget!A1:A3)"
+        assert instance_ok(jget_f64(jget(di, "value"), "value"), 60.0)
+
+        // explain --sheet traces the selected sheet's cross-sheet formula.
+        effects.MockStdio.reset()
+        let code_e = run_cli(["explain", "multi.hemo", "A1", "--sheet", "Summary"])
+        assert code_e == 0
+        assert ct_stderr_text() == ""
+        let env_e = parse_json(ct_stdout_text())
+        assert_envelope(env_e, "explain", true)
+        let de = jget(env_e, "data")
+        assert jget_str(de, "addr") == "A1"
+        assert jget_str(de, "display") == "$60.00"
+        assert jget(de, "error") == std.json.Value.Null
+        let steps = jget(de, "steps")
+        assert jlen(steps) >= 1
+        assert jget_str(jat(steps, 0), "addr") == "A1"
+
+        // export --sheet writes only the selected sheet's values.
+        effects.MockStdio.reset()
+        let code_x = run_cli(["export", "multi.hemo", "budget.csv", "--sheet", "Budget"])
+        assert code_x == 0
+        assert ct_stderr_text() == ""
+        let env_x = parse_json(ct_stdout_text())
+        assert_envelope(env_x, "export", true)
+        assert jget_u64(jget(env_x, "data"), "cells") == 3
+        assert effects.read_text("budget.csv")? == "$10.00\r\n20\r\n30\r\n"
+
+        effects.MockStdio.reset()
+        let code_x2 = run_cli(["export", "--sheet", "Summary", "multi.hemo", "summary.csv"])
+        assert code_x2 == 0
+        let env_x2 = parse_json(ct_stdout_text())
+        assert_envelope(env_x2, "export", true)
+        assert jget_u64(jget(env_x2, "data"), "cells") == 2
+        assert effects.read_text("summary.csv")? == "$60.00,Total\r\n"
+
+        // Unknown --sheet resolves to exit 1 with E_SHEET_NOT_FOUND.
+        effects.MockStdio.reset()
+        let miss_r = run_cli(["read", "multi.hemo", "--sheet", "Nope"])
+        assert miss_r == 1 && ct_exit() == 1
+        let env_mr = parse_json(ct_stdout_text())
+        assert_envelope(env_mr, "read", false)
+        assert jget_str(jget(env_mr, "data"), "error") == commands.E_SHEET_NOT_FOUND
+        assert diag_has_code(parse_json(ct_stderr_text()), "E_SHEET_NOT_FOUND")
+
+        effects.MockStdio.reset()
+        let miss_i = run_cli(["inspect", "multi.hemo", "A1", "--sheet", "Nope"])
+        assert miss_i == 1 && ct_exit() == 1
+        assert diag_has_code(parse_json(ct_stderr_text()), "E_SHEET_NOT_FOUND")
+        assert jget_str(jget(parse_json(ct_stdout_text()), "data"), "error") == commands.E_SHEET_NOT_FOUND
+
+        effects.MockStdio.reset()
+        let miss_e = run_cli(["explain", "multi.hemo", "A1", "--sheet", "Nope"])
+        assert miss_e == 1 && ct_exit() == 1
+        assert diag_has_code(parse_json(ct_stderr_text()), "E_SHEET_NOT_FOUND")
+
+        effects.MockStdio.reset()
+        let miss_x = run_cli(["export", "multi.hemo", "never.csv", "--sheet", "Nope"])
+        assert miss_x == 1 && ct_exit() == 1
+        assert diag_has_code(parse_json(ct_stderr_text()), "E_SHEET_NOT_FOUND")
+        assert !effects.MockFs.has_file("never.csv")
+
+        // check surfaces diagnostics originating on any sheet (circular on sheet 2).
+        effects.MockFs.seed(
+            "bad_multi.hemo",
+            "hemo 1\nsheet \"Good\"\n\nA1: number 1\n\nsheet \"Bad\"\n\nA1: formula \"=A2+1\"\nA2: formula \"=A1+1\"\n",
+        )
+        effects.MockStdio.reset()
+        let bad_check = run_cli(["check", "bad_multi.hemo"])
+        assert bad_check == 1 && ct_exit() == 1
+        let bad_env = parse_json(ct_stdout_text())
+        assert_envelope(bad_env, "check", false)
+        let bad_diag_env = parse_json(ct_stderr_text())
+        assert_diag_envelope(bad_diag_env)
+        assert diag_has_code(bad_diag_env, "E_CIRCULAR_REF")
+        let bad_d = diag_for_code(bad_diag_env, "E_CIRCULAR_REF")
+        assert jget_str(bad_d, "file") == "bad_multi.hemo"
+        let bad_cell = jget_str(bad_d, "cell")
+        assert bad_cell == "A1" || bad_cell == "A2"
+    }
+}
+
+test "cli: mutate supports sheet commands, cross-sheet formulas and multi-sheet queries" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        effects.MockFs.seed("book.hemo", "hemo 1\nsheet \"Sheet1\"\n")
+
+        let cmds: Vec<str> = [
+            "sheet-rename Budget",
+            "set A1 10",
+            "set A2 20",
+            "set A3 30",
+            "sheet-new Summary",
+            "set A1 \"=SUM(Budget!A1:A3)\"",
+            "set A2 \"=Budget!A1*2\"",
+            "format A1 currency",
+            "sheet-prev",
+            "sheet-next",
+            "sheet Budget",
+            "sheet Summary",
+        ]
+        let args: Vec<str> = ["mutate", "book.hemo"]
+        for c in cmds {
+            args.push("--cmd")
+            args.push(c.clone())
+        }
+        let code = run_cli(args)
+        assert code == 0
+        assert ct_exit() == 0
+        assert ct_stderr_text() == ""
+        let env = parse_json(ct_stdout_text())
+        assert_envelope(env, "mutate", true)
+        let data = jget(env, "data")
+        assert jget_u64(data, "commands") == 12
+        assert jget_u64(data, "mutations_applied") == 8
+        let results = jget(data, "results")
+        assert jlen(results) == 12
+        assert jget_str(jat(results, 0), "active") == "Budget"
+        assert jget_u64(jat(results, 0), "active_index") == 0
+        assert jget_str(jat(results, 4), "active") == "Summary"
+        assert jlen(jget(jat(results, 4), "sheets")) == 2
+        assert jget_str(jat(results, 5), "display") == "60"
+        assert jget_u64(jat(results, 7), "formatted") == 1
+        assert jget_str(jat(results, 8), "active") == "Budget"
+        assert jget_str(jat(results, 9), "active") == "Summary"
+        assert jget_str(jat(results, 10), "active") == "Budget"
+        assert jget_str(jat(results, 11), "active") == "Summary"
+
+        let saved = effects.read_text("book.hemo")?
+        assert saved.starts_with("hemo 1\nsheet \"Budget\"\n\n")
+        assert saved.contains("sheet \"Summary\"")
+        assert saved.contains("A1: number 10")
+        assert saved.contains("A3: number 30")
+        assert saved.contains("A1: formula \"=SUM(Budget!A1:A3)\"")
+        assert saved.contains("A2: formula \"=Budget!A1*2\"")
+        assert saved.contains("format A1 currency")
+
+        // read --sheet Summary summary.
+        effects.MockStdio.reset()
+        let code_r = run_cli(["read", "book.hemo", "--sheet", "Summary"])
+        assert code_r == 0
+        let d_r = jget(parse_json(ct_stdout_text()), "data")
+        assert jget_str(d_r, "sheet") == "Summary"
+        assert jget_u64(d_r, "active_sheet") == 1
+        assert jget_u64(d_r, "sheets") == 2
+        assert jget_u64(d_r, "cells") == 2
+        let names = jget(d_r, "sheet_names")
+        assert jlen(names) == 2
+        assert jat_str(names, 0) == "Budget"
+        assert jat_str(names, 1) == "Summary"
+
+        // inspect --sheet Summary A1.
+        effects.MockStdio.reset()
+        let code_i = run_cli(["inspect", "book.hemo", "A1", "--sheet", "Summary"])
+        assert code_i == 0
+        let d_i = jget(parse_json(ct_stdout_text()), "data")
+        assert jget_str(d_i, "addr") == "A1"
+        assert jget_str(d_i, "display") == "$60.00"
+        assert jget_str(jget(d_i, "input"), "value") == "=SUM(Budget!A1:A3)"
+        assert instance_ok(jget_f64(jget(d_i, "value"), "value"), 60.0)
+
+        // check totals across both sheets.
+        effects.MockStdio.reset()
+        let code_c = run_cli(["check", "book.hemo"])
+        assert code_c == 0
+        let d_c = jget(parse_json(ct_stdout_text()), "data")
+        assert jget_u64(d_c, "sheets") == 2
+        assert jget_u64(d_c, "cells") == 5
+        assert jget_u64(d_c, "formulas") == 2
+        assert jlen(jget(d_c, "sheet_names")) == 2
+
+        // export --sheet Budget writes only Budget's values.
+        effects.MockStdio.reset()
+        let code_x = run_cli(["export", "book.hemo", "budget.csv", "--sheet", "Budget"])
+        assert code_x == 0
+        assert jget_u64(jget(parse_json(ct_stdout_text()), "data"), "cells") == 3
+        assert effects.read_text("budget.csv")? == "10\r\n20\r\n30\r\n"
+
+        // sheet-delete + undo in one mutate transaction restores identical bytes.
+        let before_del = effects.read_text("book.hemo")?
+        effects.MockStdio.reset()
+        let code_du = run_cli(["mutate", "book.hemo", "--cmd", "sheet-delete", "--cmd", "undo"])
+        assert code_du == 0
+        assert ct_stderr_text() == ""
+        assert jget_bool(parse_json(ct_stdout_text()), "ok")
+        let after_du = effects.read_text("book.hemo")?
+        assert after_du == before_del
+        effects.MockStdio.reset()
+        let code_ru = run_cli(["read", "book.hemo", "--sheet", "Summary", "--range", "A1:A2"])
+        assert code_ru == 0
+        let cells_ru = jget(jget(parse_json(ct_stdout_text()), "data"), "cells")
+        assert jlen(cells_ru) == 2
+        assert instance_ok(jget_f64(jget(jat(cells_ru, 0), "value"), "value"), 60.0)
+        assert instance_ok(jget_f64(jget(jat(cells_ru, 1), "value"), "value"), 20.0)
+
+        // Creating, populating and deleting a temporary sheet removes it on save.
+        effects.MockStdio.reset()
+        let code_t = run_cli([
+            "mutate",
+            "book.hemo",
+            "--cmd",
+            "sheet-new Temp",
+            "--cmd",
+            "set A1 99",
+            "--cmd",
+            "sheet-delete",
+        ])
+        assert code_t == 0
+        let after_t = effects.read_text("book.hemo")?
+        assert !after_t.contains("sheet \"Temp\"")
+        assert after_t == before_del
+
+        // Unknown sheet and duplicate names fail the mutate atomically with exit 1.
+        let before_err = effects.read_text("book.hemo")?
+        effects.MockStdio.reset()
+        let unknown = run_cli(["mutate", "book.hemo", "--cmd", "sheet Nope"])
+        assert unknown == 1 && ct_exit() == 1
+        let ue = parse_json(ct_stdout_text())
+        assert_envelope(ue, "mutate", false)
+        let uerr = parse_json(ct_stderr_text())
+        assert_diag_envelope(uerr)
+        assert diag_has_code(uerr, "E_SHEET_NOT_FOUND")
+        assert effects.read_text("book.hemo")? == before_err
+
+        effects.MockStdio.reset()
+        let dup = run_cli(["mutate", "book.hemo", "--cmd", "sheet-new Budget"])
+        assert dup == 1 && ct_exit() == 1
+        assert diag_has_code(parse_json(ct_stderr_text()), "E_DUPLICATE_SHEET")
+        assert effects.read_text("book.hemo")? == before_err
+
+        // Deleting the last remaining sheet fails with E_LAST_SHEET, exit 1, file untouched.
+        let single = "hemo 1\nsheet \"Only\"\n\nA1: number 1\n"
+        effects.MockFs.seed("single.hemo", single)
+        effects.MockStdio.reset()
+        let last = run_cli(["mutate", "single.hemo", "--cmd", "sheet-delete"])
+        assert last == 1 && ct_exit() == 1
+        let le = parse_json(ct_stdout_text())
+        assert_envelope(le, "mutate", false)
+        let lerr = parse_json(ct_stderr_text())
+        assert_diag_envelope(lerr)
+        assert diag_has_code(lerr, "E_LAST_SHEET")
+        assert effects.read_text("single.hemo")? == single
     }
 }

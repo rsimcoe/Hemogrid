@@ -15,7 +15,7 @@ help: open=false filter="" entries=0
 quit: false force_quit: false
 overlay: none
 external_prompt: kind=external_change path=book.hemo message="Detected external change on disk"
-status_line: NORMAL Z50000 external-prompt | ok
+status_line: [NORMAL] Sheet1!Z50000 external-prompt | ok
 status_level: info
 visible_cells: 1
   Z50000 | input=text "far" | display="far" | style=num=general,bold=false,fill=-,align=auto | error=-

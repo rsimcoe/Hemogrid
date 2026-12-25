@@ -15,7 +15,7 @@ help: open=true filter="UNDO" entries=1
 quit: false force_quit: false
 overlay: help
 external_prompt: none
-status_line: NORMAL A1 help=UNDO
+status_line: [NORMAL] Sheet1!A1 help=UNDO
 status_level: info
 visible_cells: 0
   help-entry: u / Ctrl+r = Undo / redo

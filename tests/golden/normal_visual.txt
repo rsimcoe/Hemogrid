@@ -15,7 +15,7 @@ help: open=false filter="" entries=0
 quit: false force_quit: false
 overlay: none
 external_prompt: none
-status_line: VISUAL C2 sel=B2:C2 dirty
+status_line: [VISUAL] Sheet1!C2 sel=B2:C2 dirty
 status_level: info
 visible_cells: 8
   A1 | input=text "Name" | display="Name" | style=num=general,bold=false,fill=-,align=auto | error=-

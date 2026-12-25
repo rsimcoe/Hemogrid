@@ -230,6 +230,21 @@ function Assert-WinAppReady {
         if ($buildText.Length -gt 0) {
             Write-Host $buildText
         }
+        $launcherScript = Join-Path $script:RepoRoot 'scripts\build-windows.ps1'
+        if (Test-Path -LiteralPath $launcherScript -PathType Leaf) {
+            $psExe = Join-Path $PSHOME 'powershell.exe'
+            if (-not (Test-Path -LiteralPath $psExe)) {
+                $psExe = 'powershell.exe'
+            }
+            $launcherResult = Invoke-ProcessCapture -FilePath $psExe -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launcherScript, '-SkipHemoBuild') -WorkingDirectory $script:RepoRoot
+            $launcherText = ($launcherResult.Stdout + $launcherResult.Stderr).Trim()
+            if ($launcherResult.ExitCode -ne 0) {
+                throw "scripts/build-windows.ps1 failed (exit $($launcherResult.ExitCode)): $launcherText"
+            }
+            if ($launcherText.Length -gt 0) {
+                Write-Host $launcherText
+            }
+        }
     }
 
     if (-not (Test-Path -LiteralPath $script:HemoExe)) {
@@ -533,10 +548,15 @@ function Invoke-HemoCli {
 function Read-HemoRange {
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
-        [Parameter(Mandatory = $true)][string]$Range
+        [Parameter(Mandatory = $true)][string]$Range,
+        [string]$Sheet = ''
     )
 
-    $result = Invoke-HemoCli -Arguments @('read', $FilePath, '--range', $Range)
+    $cliArgs = @('read', $FilePath, '--range', $Range)
+    if ($Sheet.Length -gt 0) {
+        $cliArgs += @('--sheet', $Sheet)
+    }
+    $result = Invoke-HemoCli -Arguments $cliArgs
     if ($result.ExitCode -ne 0 -or $null -eq $result.Json -or -not $result.Json.ok) {
         throw "hemo read failed for '$FilePath' range '$Range' (exit $($result.ExitCode)): $($result.Stdout.Trim()) $($result.Stderr.Trim())"
     }
@@ -609,12 +629,13 @@ function Assert-HemoCell {
         [string]$InputText,
         [object]$Value,
         [string]$Display,
-        [string]$ErrorCode
+        [string]$ErrorCode,
+        [string]$Sheet = ''
     )
 
     $bound = $PSBoundParameters
     $cell = $null
-    $cells = Read-HemoRange -FilePath $FilePath -Range $Addr.ToUpperInvariant()
+    $cells = Read-HemoRange -FilePath $FilePath -Range $Addr.ToUpperInvariant() -Sheet $Sheet
     $key = $Addr.ToUpperInvariant()
     if ($cells.ContainsKey($key)) {
         $cell = $cells[$key]

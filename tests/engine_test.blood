@@ -678,3 +678,356 @@ test "large sparse range subscription and row/column dimensions round-trip" {
         .None => false
     }
 }
+
+// ---------------------------------------------------------------------------
+// Multi-sheet & cross-sheet calculation engine tests (Task P9C)
+// ---------------------------------------------------------------------------
+
+priv fn sid(index: u32) -> model.SheetId {
+    match model.SheetId.check(index) {
+        .Some(v) => v
+        .None => {
+            let z: model.SheetId = 0
+            z
+        }
+    }
+}
+
+priv fn key_at(sheet: u32, at: str) -> model.CellKey {
+    model.CellKey { sheet: sid(sheet), addr: addr(at) }
+}
+
+priv fn use_sheet(mut e: Engine, index: u32) {
+    match e.select_sheet(sid(index)) {
+        .Ok(_) => {}
+        .Err(_) => assert false
+    }
+}
+
+priv fn two_sheet_workbook() -> model.Workbook {
+    let wb = model.Workbook.new()
+    wb.sheets.push(model.Sheet.new("Sheet2"))
+    wb
+}
+
+test "multi-sheet namespaces stay independent and cross-sheet formulas recalc incrementally" {
+    let e = Engine.new(two_sheet_workbook())
+
+    // Sheet1 is active: A1 belongs to Sheet1 only.
+    put_number(mut e, "A1", 10.0)
+    put_formula(mut e, "B1", "=Sheet2!A1*2")
+    put_formula(mut e, "B2", "=SUM(Sheet2!A1:A5)")
+    assert_number(e, "B1", 0.0)
+    assert_number(e, "B2", 0.0)
+    assert match e.values.get_cloned(key_at(0, "A1")) {
+        .Some(_) => false
+        .None => true
+    }
+
+    // Sheet2 has its own A1; editing it must recalc Sheet1 B1 and B2.
+    use_sheet(mut e, 1)
+    put_number(mut e, "A1", 20.0)
+    assert_number(e, "A1", 20.0)
+    assert_empty(e, "B1")
+    assert_empty(e, "B2")
+
+    use_sheet(mut e, 0)
+    assert_number(e, "A1", 10.0)
+    assert_number(e, "B1", 40.0)
+    assert_number(e, "B2", 20.0)
+
+    use_sheet(mut e, 1)
+    put_number(mut e, "A1", 7.0)
+    use_sheet(mut e, 0)
+    assert_number(e, "A1", 10.0)
+    assert_number(e, "B1", 14.0)
+    assert_number(e, "B2", 7.0)
+
+    // A range containing the edited cross-sheet cell updates dependencies too.
+    use_sheet(mut e, 1)
+    put_number(mut e, "A3", 5.0)
+    use_sheet(mut e, 0)
+    assert_number(e, "B2", 12.0)
+
+    let full = Engine.new(e.workbook.clone())
+    assert_same_state(e, full)
+    assert e.graph.direct_edge_count() == 1
+    assert e.graph.range_subscription_count() == 1
+}
+
+test "cross-sheet circular references compute #CIRC! and report E_CIRCULAR_REF" {
+    let wb = two_sheet_workbook()
+    wb.sheets[0].inputs.insert(addr("A1"), model.CellInput.Formula("=Sheet2!A1"))
+    wb.sheets[1].inputs.insert(addr("A1"), model.CellInput.Formula("=Sheet1!A1"))
+
+    let loaded = Engine.from_workbook(wb)
+    let e = loaded.0
+    let diags = loaded.1
+    assert diags.len() == 2
+    let circ_count: u64 = 0
+    for d in diags {
+        if d.code == "E_CIRCULAR_REF" {
+            circ_count += 1
+        }
+    }
+    assert circ_count == 2
+    assert_error(e, "A1", model.ErrorCode.Circ)
+    use_sheet(mut e, 1)
+    assert_error(e, "A1", model.ErrorCode.Circ)
+    use_sheet(mut e, 0)
+    assert_same_state(e, Engine.new(e.workbook.clone()))
+
+    // Incrementally creating the cross-sheet cycle reports the diagnostic.
+    let inc = Engine.new(two_sheet_workbook())
+    use_sheet(mut inc, 0)
+    put_formula(mut inc, "A1", "=Sheet2!A1")
+    use_sheet(mut inc, 1)
+    let res = inc.set_input(addr("A1"), model.CellInput.Formula("=Sheet1!A1"))
+    assert res.committed
+    assert res.diagnostics.len() == 2
+    assert res.diagnostics[0].code == "E_CIRCULAR_REF"
+    assert_error(inc, "A1", model.ErrorCode.Circ)
+    use_sheet(mut inc, 0)
+    assert_error(inc, "A1", model.ErrorCode.Circ)
+    assert_same_state(inc, Engine.new(inc.workbook.clone()))
+}
+
+test "add_sheet auto-names, activates, and undo/redo restore exact workbook state" {
+    let e = Engine.new(model.Workbook.new())
+    let initial_wb = e.workbook.clone()
+    let initial_values = e.values.clone()
+
+    let added = e.add_sheet(.None)
+    assert added.committed
+    assert added.mutations_applied == 1
+    assert e.workbook.sheets.len() == 2
+    assert e.workbook.sheets[1].name == "Sheet2"
+    assert e.active_sheet_id() == sid(1)
+    assert e.active_sheet_name() == "Sheet2"
+    let names = e.sheet_names()
+    assert names.len() == 2 && names[0] == "Sheet1" && names[1] == "Sheet2"
+
+    // Values can be entered on the new sheet; undo removes the sheet entirely.
+    put_number(mut e, "A1", 3.0)
+    assert_number(e, "A1", 3.0)
+    assert e.undo()
+    assert_empty(e, "A1")
+    assert e.undo()
+    assert e.workbook == initial_wb
+    assert_status_values(e, initial_values)
+    assert !e.can_undo()
+    assert e.can_redo()
+    assert e.redo()
+    assert e.workbook.sheets.len() == 2
+    assert e.workbook.sheets[1].name == "Sheet2"
+    assert e.active_sheet_id() == sid(1)
+    assert match e.workbook.sheets[1].inputs.len() {
+        0 => true
+        _ => false
+    }
+
+    // Auto-naming skips existing names case-insensitively.
+    let wb2 = model.Workbook.new()
+    wb2.sheets.push(model.Sheet.new("sheet2"))
+    let e2 = Engine.new(wb2)
+    let r2 = e2.add_sheet(.None)
+    assert r2.committed
+    assert e2.workbook.sheets[2].name == "Sheet3"
+    assert e2.add_sheet(.None).committed
+    assert e2.workbook.sheets[3].name == "Sheet4"
+}
+
+priv fn assert_status_values(e: Engine, want: Map<model.CellKey, model.Value>) {
+    assert maps_equal(e.values, want)
+}
+
+test "rename_sheet updates cross-sheet resolution and undo/redo restore values" {
+    let e = Engine.new(two_sheet_workbook())
+    put_number(mut e, "A1", 5.0)
+    put_formula(mut e, "B1", "=Sheet2!A1+1")
+    use_sheet(mut e, 1)
+    put_number(mut e, "A1", 4.0)
+    use_sheet(mut e, 0)
+    assert_number(e, "B1", 5.0)
+
+    let before_wb = e.workbook.clone()
+    let before_values = e.values.clone()
+    let renamed = e.rename_sheet(sid(1), "Budget")
+    assert renamed.committed
+    assert renamed.mutations_applied == 1
+    assert e.workbook.sheets[1].name == "Budget"
+    // Stale reference to old sheet name no longer resolves.
+    assert_error(e, "B1", model.ErrorCode.Ref)
+
+    assert e.undo()
+    assert e.workbook == before_wb
+    assert maps_equal(e.values, before_values)
+    assert_number(e, "B1", 5.0)
+
+    assert e.redo()
+    assert e.workbook.sheets[1].name == "Budget"
+    assert_error(e, "B1", model.ErrorCode.Ref)
+
+    // Renaming back makes the existing formula resolve again.
+    let back = e.rename_sheet(sid(1), "Sheet2")
+    assert back.committed
+    assert_number(e, "B1", 5.0)
+}
+
+test "delete_sheet turns dependent formulas into #REF! and undo restores sheet and values" {
+    let e = Engine.new(two_sheet_workbook())
+    put_formula(mut e, "A1", "=Sheet2!A1+1")
+    use_sheet(mut e, 1)
+    put_number(mut e, "A1", 9.0)
+    put_text(mut e, "B2", "keep")
+    let style_res = e.set_range_style(rng("A1", "B2"), style_bold())
+    assert style_res.committed
+    let col_a = a1(0, 0).col
+    let row_1 = a1(0, 0).row
+    assert e.set_col_width(col_a, .Some(20)).committed
+    assert e.set_row_height(row_1, .Some(25)).committed
+    use_sheet(mut e, 0)
+    assert_number(e, "A1", 10.0)
+
+    let before_wb = e.workbook.clone()
+    let before_values = e.values.clone()
+    let deleted = e.delete_sheet(sid(1))
+    assert deleted.committed
+    assert deleted.mutations_applied == 1
+    assert e.workbook.sheets.len() == 1
+    assert e.active_sheet_id() == sid(0)
+    assert_error(e, "A1", model.ErrorCode.Ref)
+
+    assert e.undo()
+    assert e.workbook == before_wb
+    assert maps_equal(e.values, before_values)
+    assert_number(e, "A1", 10.0)
+    assert e.workbook.sheets[1].name == "Sheet2"
+    assert e.workbook.sheets[1].inputs.len() == 2
+    assert e.workbook.sheets[1].styles.len() >= 4
+    assert match e.workbook.sheets[1].col_widths.lookup(col_a) {
+        .Some(w) => w == 20
+        .None => false
+    }
+    assert match e.workbook.sheets[1].row_heights.lookup(row_1) {
+        .Some(h) => h == 25
+        .None => false
+    }
+
+    assert e.redo()
+    assert e.workbook.sheets.len() == 1
+    assert_error(e, "A1", model.ErrorCode.Ref)
+    let full = Engine.new(e.workbook.clone())
+    assert_same_state(e, full)
+}
+
+test "deleting the active sheet clamps active and undo restores exact active sheet" {
+    let wb = model.Workbook.new()
+    wb.sheets.push(model.Sheet.new("Sheet2"))
+    wb.sheets.push(model.Sheet.new("Sheet3"))
+    wb.active_sheet = sid(2)
+    let e = Engine.new(wb)
+    put_number(mut e, "A1", 8.0)
+    let before_wb = e.workbook.clone()
+    let before_values = e.values.clone()
+
+    let deleted = e.delete_sheet(sid(2))
+    assert deleted.committed
+    assert e.workbook.sheets.len() == 2
+    assert e.active_sheet_id() == sid(1)
+    assert e.active_sheet_name() == "Sheet2"
+
+    assert e.undo()
+    assert e.workbook == before_wb
+    assert maps_equal(e.values, before_values)
+    assert e.active_sheet_id() == sid(2)
+    assert_number(e, "A1", 8.0)
+
+    assert e.redo()
+    assert e.workbook.sheets.len() == 2
+    assert e.active_sheet_id() == sid(1)
+}
+
+test "sheet lifecycle validation, errors, select_sheet and find_sheet" {
+    let one = Engine.new(model.Workbook.new())
+    let last = one.delete_sheet(sid(0))
+    assert !last.committed
+    assert last.mutations_applied == 0
+    assert last.diagnostics.len() == 1
+    assert last.diagnostics[0].code == "E_LAST_SHEET"
+
+    let wb = model.Workbook.new()
+    wb.sheets.push(model.Sheet.new("Budget 2026"))
+    let e = Engine.new(wb)
+
+    let dup1 = e.add_sheet(.Some("sheet1"))
+    assert !dup1.committed && dup1.mutations_applied == 0
+    assert dup1.diagnostics.len() == 1 && dup1.diagnostics[0].code == "E_DUPLICATE_SHEET"
+    let dup2 = e.add_sheet(.Some("BUDGET 2026"))
+    assert !dup2.committed && dup2.diagnostics[0].code == "E_DUPLICATE_SHEET"
+
+    let bad1 = e.add_sheet(.Some(""))
+    assert !bad1.committed && bad1.diagnostics[0].code == "E_INVALID_SHEET_NAME"
+    let bad2 = e.add_sheet(.Some(" bad"))
+    assert !bad2.committed && bad2.diagnostics[0].code == "E_INVALID_SHEET_NAME"
+    let bad3 = e.add_sheet(.Some("bad\nname"))
+    assert !bad3.committed && bad3.diagnostics[0].code == "E_INVALID_SHEET_NAME"
+
+    // Rejected additions did not change sheets, active sheet or undo stack.
+    assert e.workbook.sheets.len() == 2
+    assert e.active_sheet_id() == sid(0)
+    assert e.undo_stack.len() == 0
+
+    let missing_del = e.delete_sheet(sid(9))
+    assert !missing_del.committed && missing_del.diagnostics[0].code == "E_SHEET_NOT_FOUND"
+    let missing_ren = e.rename_sheet(sid(9), "Other")
+    assert !missing_ren.committed && missing_ren.diagnostics[0].code == "E_SHEET_NOT_FOUND"
+    let bad_ren = e.rename_sheet(sid(0), " trailing")
+    assert !bad_ren.committed && bad_ren.diagnostics[0].code == "E_INVALID_SHEET_NAME"
+    let dup_ren = e.rename_sheet(sid(0), "budget 2026")
+    assert !dup_ren.committed && dup_ren.diagnostics[0].code == "E_DUPLICATE_SHEET"
+    let same_ren = e.rename_sheet(sid(0), "Sheet1")
+    assert same_ren.committed && same_ren.mutations_applied == 0
+    assert e.undo_stack.len() == 0
+
+    match e.select_sheet(sid(7)) {
+        .Err(d) => assert d.code == "E_SHEET_NOT_FOUND"
+        .Ok(_) => assert false
+    }
+    assert e.active_sheet_id() == sid(0)
+
+    let depth = e.undo_stack.len()
+    match e.select_sheet(sid(1)) {
+        .Ok(id) => assert id == sid(1)
+        .Err(_) => assert false
+    }
+    assert e.active_sheet_id() == sid(1)
+    assert e.active_sheet_name() == "Budget 2026"
+    assert e.undo_stack.len() == depth
+    assert !e.can_undo()
+
+    match e.find_sheet("BUDGET 2026") {
+        .Some(id) => assert id == sid(1)
+        .None => assert false
+    }
+    match e.find_sheet("2") {
+        .Some(id) => assert id == sid(1)
+        .None => assert false
+    }
+    match e.find_sheet("1") {
+        .Some(id) => assert id == sid(0)
+        .None => assert false
+    }
+    match e.find_sheet("0") {
+        .None => {}
+        .Some(_) => assert false
+    }
+    match e.find_sheet("3") {
+        .None => {}
+        .Some(_) => assert false
+    }
+    match e.find_sheet("missing") {
+        .None => {}
+        .Some(_) => assert false
+    }
+}

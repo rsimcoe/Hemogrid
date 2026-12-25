@@ -297,6 +297,80 @@ impl std.Eq for Workbook {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Sheet-name helpers & multi-sheet queries
+// ---------------------------------------------------------------------------
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65 && b <= 90 {
+        b + 32
+    } else {
+        b
+    }
+}
+
+pub fn sheet_names_equal_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if ascii_lower_byte(a.byte(i)) != ascii_lower_byte(b.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// A sheet name must be non-empty, must not start or end with whitespace,
+/// and must not contain ASCII control characters (including newlines).
+pub fn is_valid_sheet_name(name: str) -> bool {
+    if name.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while i < name.len() {
+        let b = name.byte(i)
+        if b < 32 || b == 127 {
+            return false
+        }
+        i += 1
+    }
+    let first = name.byte(0)
+    let last = name.byte(name.len() - 1)
+    if first == ' ' || last == ' ' {
+        return false
+    }
+    true
+}
+
+pub fn Workbook.sheet_count(wb: Workbook) -> u64 {
+    wb.sheets.len()
+}
+
+/// Find a sheet by name using ASCII case-insensitive comparison.
+pub fn Workbook.find_sheet_index(wb: Workbook, name: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < wb.sheets.len() {
+        if sheet_names_equal_ci(wb.sheets[i].name, name) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn Workbook.sheet_names(wb: Workbook) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < wb.sheets.len() {
+        out.push(wb.sheets[i].name.clone())
+        i += 1
+    }
+    out
+}
+
 /// Intern a style into the workbook's style table.
 /// StyleId 0 is reserved for the default unstyled style.
 pub fn Workbook.intern_style(mut wb: Workbook, style: Style) -> StyleId {
@@ -332,6 +406,9 @@ pub enum PrimitiveMutation {
     SetCellStyle { sheet: SheetId, addr: CellAddr, style: StyleId }
     SetColWidth { sheet: SheetId, col: Col, width: Option<u16> }
     SetRowHeight { sheet: SheetId, row: Row, height: Option<u16> }
+    AddSheet { index: u64, sheet: Sheet }
+    RemoveSheet { index: u64 }
+    RenameSheet { sheet: SheetId, name: str }
 }
 
 // ---------------------------------------------------------------------------

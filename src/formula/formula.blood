@@ -15,6 +15,7 @@ pub enum TokenKind {
     Bool(bool)
     Error(model.ErrorCode)
     CellRef(model.CellRef)
+    SheetPrefix(str)
     Ident(str)
     Plus
     Minus
@@ -157,6 +158,39 @@ pub fn tokenize(source: str) -> Result<Vec<Token>, model.Diagnostic> {
             }
             let text = std.text.from_utf8_lossy(buf.view_of())
             tokens.push(Token { kind: TokenKind.Text(text), start: start, end: i })
+        } else if b == 39 {
+            // Single-quoted sheet prefix: 'name'! ; '' inside the name is an escaped quote.
+            i += 1
+            let buf = std.bytes.Bytes.new()
+            let closed = false
+            while i < n {
+                let c = source.byte(i)
+                if c == 39 {
+                    if i + 1 < n && source.byte(i + 1) == 39 {
+                        buf.push_byte(39)
+                        i += 2
+                    } else {
+                        i += 1
+                        closed = true
+                        break
+                    }
+                } else {
+                    buf.push_byte(c)
+                    i += 1
+                }
+            }
+            if !closed {
+                return .Err(syntax_error("E_FORMULA_SYNTAX", "Unterminated quoted sheet name", start, i))
+            }
+            let sheet_name = std.text.from_utf8_lossy(buf.view_of())
+            if sheet_name.len() == 0 {
+                return .Err(syntax_error("E_FORMULA_SYNTAX", "Empty quoted sheet name", start, i))
+            }
+            if i >= n || source.byte(i) != 33 {
+                return .Err(syntax_error("E_FORMULA_SYNTAX", "Expected '!' after quoted sheet name", start, i))
+            }
+            i += 1
+            tokens.push(Token { kind: TokenKind.SheetPrefix(sheet_name), start: start, end: i })
         } else if is_digit(b) || (b == 46 && i + 1 < n && is_digit(source.byte(i + 1))) {
             let seen_dot = false
             while i < n {
@@ -205,7 +239,11 @@ pub fn tokenize(source: str) -> Result<Vec<Token>, model.Diagnostic> {
             }
             let raw: str = source[start..i]
             let upper: str = uppercase(raw)
-            if !has_dollar && !has_dot && upper == "TRUE" {
+            let is_bang = i < n && source.byte(i) == 33
+            if is_bang && !has_dollar && !has_dot && (is_letter(source.byte(start)) || source.byte(start) == 95) {
+                i += 1
+                tokens.push(Token { kind: TokenKind.SheetPrefix(raw.clone()), start: start, end: i })
+            } else if !has_dollar && !has_dot && upper == "TRUE" {
                 tokens.push(Token { kind: TokenKind.Bool(true), start: start, end: i })
             } else if !has_dollar && !has_dot && upper == "FALSE" {
                 tokens.push(Token { kind: TokenKind.Bool(false), start: start, end: i })
@@ -530,6 +568,68 @@ priv fn parse_primary(mut p: ParserState, depth: u64) -> Result<model.Expr, mode
                 _ => .Ok(model.Expr.CellRef(r))
             }
         }
+        .SheetPrefix(sheet) => {
+            p.pos += 1
+            let next = peek_kind(p)
+            match next {
+                .CellRef(r) => {
+                    p.pos += 1
+                    let after = peek_kind(p)
+                    match after {
+                        .Colon => {
+                            p.pos += 1
+                            let end_kind = peek_kind(p)
+                            match end_kind {
+                                .CellRef(r2) => {
+                                    p.pos += 1
+                                    .Ok(model.Expr.SheetRangeRef { sheet: sheet.clone(), start: r, end: r2 })
+                                }
+                                .Error(e) => {
+                                    if e == model.ErrorCode.Ref {
+                                        p.pos += 1
+                                        .Ok(model.Expr.Error(model.ErrorCode.Ref))
+                                    } else {
+                                        .Err(error_here(p, "E_FORMULA_SYNTAX", "Expected cell reference after ':'"))
+                                    }
+                                }
+                                _ => .Err(error_here(p, "E_FORMULA_SYNTAX", "Expected cell reference after ':'"))
+                            }
+                        }
+                        _ => .Ok(model.Expr.SheetCellRef { sheet: sheet.clone(), cell: r })
+                    }
+                }
+                .Error(e) => {
+                    if e != model.ErrorCode.Ref {
+                        return .Err(error_here(p, "E_FORMULA_SYNTAX", "Expected cell reference after sheet name"))
+                    }
+                    p.pos += 1
+                    let after = peek_kind(p)
+                    match after {
+                        .Colon => {
+                            p.pos += 1
+                            let end_kind = peek_kind(p)
+                            match end_kind {
+                                .CellRef(_) => {
+                                    p.pos += 1
+                                    .Ok(model.Expr.Error(model.ErrorCode.Ref))
+                                }
+                                .Error(e2) => {
+                                    if e2 == model.ErrorCode.Ref {
+                                        p.pos += 1
+                                        .Ok(model.Expr.Error(model.ErrorCode.Ref))
+                                    } else {
+                                        .Err(error_here(p, "E_FORMULA_SYNTAX", "Expected cell reference after ':'"))
+                                    }
+                                }
+                                _ => .Err(error_here(p, "E_FORMULA_SYNTAX", "Expected cell reference after ':'"))
+                            }
+                        }
+                        _ => .Ok(model.Expr.Error(model.ErrorCode.Ref))
+                    }
+                }
+                _ => .Err(error_here(p, "E_FORMULA_SYNTAX", "Expected cell reference after sheet name"))
+            }
+        }
         .Ident(name) => {
             p.pos += 1
             let next = peek_kind(p)
@@ -592,14 +692,47 @@ priv fn parse_call_args(mut p: ParserState, depth: u64, name: str) -> Result<mod
 // Reference extraction
 // ---------------------------------------------------------------------------
 
-pub fn extract_refs(ast: model.Expr) -> (Vec<model.CellAddr>, Vec<model.Range>) {
-    let addrs: Vec<model.CellAddr> = []
-    let ranges: Vec<model.Range> = []
-    collect_refs(ast, mut addrs, mut ranges)
-    (addrs, ranges)
+@derive(Eq)
+pub struct SheetCellTarget {
+    pub sheet: str
+    pub addr: model.CellAddr
 }
 
-priv fn collect_refs(ast: model.Expr, mut addrs: Vec<model.CellAddr>, mut ranges: Vec<model.Range>) -> () {
+@derive(Eq)
+pub struct SheetRangeTarget {
+    pub sheet: str
+    pub range: model.Range
+}
+
+pub fn extract_refs(ast: model.Expr) -> (Vec<model.CellAddr>, Vec<model.Range>) {
+    let all = extract_all_refs(ast)
+    (all.0, all.1)
+}
+
+/// Extract every reference in the AST, split into local and cross-sheet lists.
+pub fn extract_all_refs(
+    ast: model.Expr,
+) -> (
+    Vec<model.CellAddr>,
+    Vec<model.Range>,
+    Vec<SheetCellTarget>,
+    Vec<SheetRangeTarget>,
+) {
+    let addrs: Vec<model.CellAddr> = []
+    let ranges: Vec<model.Range> = []
+    let sheet_cells: Vec<SheetCellTarget> = []
+    let sheet_ranges: Vec<SheetRangeTarget> = []
+    collect_refs(ast, mut addrs, mut ranges, mut sheet_cells, mut sheet_ranges)
+    (addrs, ranges, sheet_cells, sheet_ranges)
+}
+
+priv fn collect_refs(
+    ast: model.Expr,
+    mut addrs: Vec<model.CellAddr>,
+    mut ranges: Vec<model.Range>,
+    mut sheet_cells: Vec<SheetCellTarget>,
+    mut sheet_ranges: Vec<SheetRangeTarget>,
+) -> () {
     match ast {
         .Number(_) => {}
         .Text(_) => {}
@@ -611,16 +744,25 @@ priv fn collect_refs(ast: model.Expr, mut addrs: Vec<model.CellAddr>, mut ranges
         .RangeRef(a, b) => {
             ranges.push(model.Range.normalize(a.addr(), b.addr()))
         }
+        .SheetCellRef { sheet, cell } => {
+            sheet_cells.push(SheetCellTarget { sheet: sheet.clone(), addr: cell.addr() })
+        }
+        .SheetRangeRef { sheet, start, end } => {
+            sheet_ranges.push(SheetRangeTarget {
+                sheet: sheet.clone()
+                range: model.Range.normalize(start.addr(), end.addr())
+            })
+        }
         .UnaryOp { expr, .. } => {
-            collect_refs(expr, mut addrs, mut ranges)
+            collect_refs(expr, mut addrs, mut ranges, mut sheet_cells, mut sheet_ranges)
         }
         .BinaryOp { left, right, .. } => {
-            collect_refs(left, mut addrs, mut ranges)
-            collect_refs(right, mut addrs, mut ranges)
+            collect_refs(left, mut addrs, mut ranges, mut sheet_cells, mut sheet_ranges)
+            collect_refs(right, mut addrs, mut ranges, mut sheet_cells, mut sheet_ranges)
         }
         .FuncCall { args, .. } => {
             for arg in args {
-                collect_refs(arg, mut addrs, mut ranges)
+                collect_refs(arg, mut addrs, mut ranges, mut sheet_cells, mut sheet_ranges)
             }
         }
     }

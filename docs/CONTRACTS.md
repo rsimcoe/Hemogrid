@@ -33,6 +33,9 @@ All modules share these pure, data-only types (no closures, no host effects):
     - `SetCellStyle { sheet: SheetId, addr: CellAddr, style: StyleId }`
     - `SetColWidth { sheet: SheetId, col: Col, width: Option<u16> }`
     - `SetRowHeight { sheet: SheetId, row: Row, height: Option<u16> }`
+    - `AddSheet { index: u64, sheet: Sheet }`
+    - `RemoveSheet { index: u64 }`
+    - `RenameSheet { sheet: SheetId, name: String }`
 - **Diagnostics**
   - `Diagnostic { code: String, message: String, file: Option<String>, line: Option<usize>, cell: Option<CellAddr>, span: Option<(usize, usize)> }`
 - **Formula AST (Frozen in `src/model/` so `src/formula/` and `src/eval/` build in parallel)**
@@ -45,6 +48,8 @@ All modules share these pure, data-only types (no closures, no host effects):
     - `Error(ErrorCode)`
     - `CellRef(CellRef)`
     - `RangeRef(CellRef, CellRef)`
+    - `SheetCellRef { sheet: String, cell: CellRef }`
+    - `SheetRangeRef { sheet: String, start: CellRef, end: CellRef }`
     - `UnaryOp { op: UnaryOp, expr: Expr }`
     - `BinaryOp { op: BinaryOp, left: Expr, right: Expr }`
     - `FuncCall { name: String, args: List<Expr> }`
@@ -58,7 +63,7 @@ All modules share these pure, data-only types (no closures, no host effects):
 - **Blank lines & comments:** Blank lines are ignored. Lines starting with `#` are comments (not preserved on canonical save).
 - **String escaping:** Double-quoted strings (`"..."`) support `\\`, `\"`, `\n`, `\r`, `\t`. Unescaped quotes or newlines inside a quoted payload fail with `E_SYNTAX`.
 - **Declarations (one per line, order-independent for distinct declarations; duplicate declarations of the same target/property are last-wins):**
-  - `sheet "<name>"` — selects/declares the active sheet (MVP: single sheet).
+  - `sheet "<name>"` — declares/opens a sheet section. Multiple `sheet` declarations are allowed in one file; each opens a new sheet. All following cell, `format`, `width` and `height` declarations belong to the most recently declared sheet until the next `sheet` declaration. Single-sheet files remain valid and parse identically to previous versions.
   - `<A1>: text "<escaped>"`
   - `<A1>: number <f64>`
   - `<A1>: bool <true|false>`
@@ -66,15 +71,26 @@ All modules share these pure, data-only types (no closures, no host effects):
   - `format <A1|Range> <general|number|number:<u8>|currency|percent|bold|align:left|align:center|align:right|fill:#RRGGBB>` (`number` is shorthand for `number:0`; decimals are `0-255`)
   - `width <ColLetters> <u16>`
   - `height <RowNumber> <u16>`
+- **Multi-sheet rules:**
+  - Declarations before the first `sheet` line fail with `E_SYNTAX`.
+  - A missing `sheet` declaration fails with `E_SYNTAX`.
+  - An empty/invalid sheet name (invalid: empty, leading/trailing whitespace, or ASCII control characters, including newlines) fails with `E_INVALID_SHEET_NAME`.
+  - Duplicate sheet names (ASCII case-insensitive) fail with `E_DUPLICATE_SHEET`.
+  - Sheet names are matched ASCII case-insensitively; commands that target a missing sheet use `E_SHEET_NOT_FOUND`, and removing the last remaining sheet fails with `E_LAST_SHEET`.
+  - Styles are interned canonically into `wb.style_table` across all sheets in sheet order, then `(row, col)` order within each sheet.
+  - `wb.active_sheet` defaults to `0` on load and is not persisted in the file.
 - **Strictness:** Unknown declarations or trailing garbage fail loudly with `E_UNKNOWN_DECL` / `E_SYNTAX`; invalid addresses carry `E_INVALID_ADDRESS` / `E_INVALID_COL` / `E_INVALID_ROW`; CSV failures use `E_SYNTAX`. Computed values are NEVER written to disk.
 - **Canonical Save Order:**
   1. `hemo 1`
-  2. `sheet "<name>"`
-  3. Blank line
-  4. Cell inputs sorted by `(row, col)` ascending (sparse: omit `Empty`)
-  5. Format declarations sorted by `(row, col)` ascending
-  6. `width` declarations sorted by `col` ascending
-  7. `height` declarations sorted by `row` ascending
+  2. For each sheet in `wb.sheets` index order:
+     1. `sheet "<escaped name>"`
+     2. Blank line
+     3. Cell inputs sorted by `(row, col)` ascending (sparse: omit `Empty`)
+     4. Format declarations sorted by `(row, col)` ascending
+     5. `width` declarations sorted by `col` ascending
+     6. `height` declarations sorted by `row` ascending
+  3. Subsequent sheet sections are separated by a single blank line; there are no trailing extra blank lines at EOF.
+  4. A one-sheet workbook produces byte-for-byte identical output to the single-sheet canonical form.
 
 ---
 

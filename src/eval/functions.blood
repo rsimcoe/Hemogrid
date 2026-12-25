@@ -99,6 +99,13 @@ pub fn lookup_function(name: str) -> Option<FunctionId> {
 // Argument helpers
 // ---------------------------------------------------------------------------
 
+priv fn range_cell<L: ValueLookup>(ctx: EvalContext<L>, sheet: Option<str>, addr: model.CellAddr) -> model.Value {
+    match sheet {
+        .Some(s) => ctx.lookup.get_sheet_value(s, addr)
+        .None => ctx.lookup.get_value(addr)
+    }
+}
+
 priv fn arg_scalar(args: Vec<EvalArg>, idx: u64) -> Result<model.Value, model.ErrorCode> {
     if idx >= args.len() {
         return .Err(model.ErrorCode.Value)
@@ -107,16 +114,18 @@ priv fn arg_scalar(args: Vec<EvalArg>, idx: u64) -> Result<model.Value, model.Er
     match move arg {
         .Scalar(v) => .Ok(v)
         .Range(_) => .Err(model.ErrorCode.Value)
+        .SheetRange(_, _) => .Err(model.ErrorCode.Value)
     }
 }
 
-priv fn arg_range(args: Vec<EvalArg>, idx: u64) -> Result<model.Range, model.ErrorCode> {
+priv fn arg_range(args: Vec<EvalArg>, idx: u64) -> Result<(Option<str>, model.Range), model.ErrorCode> {
     if idx >= args.len() {
         return .Err(model.ErrorCode.Value)
     }
     let arg: EvalArg = args[idx].clone()
     match move arg {
-        .Range(r) => .Ok(r)
+        .Range(r) => .Ok((.None, r))
+        .SheetRange(sheet, r) => .Ok((.Some(sheet), r))
         .Scalar(_) => .Err(model.ErrorCode.Value)
     }
 }
@@ -177,6 +186,31 @@ priv fn stats_add(mut stats: NumStats, n: f64) {
 // Aggregate numeric arguments. Ranges count only Number cells (blank, text,
 // and booleans inside ranges are ignored). Scalar arguments are numeric-coerced;
 // scalar blanks are ignored. Any error value encountered propagates.
+priv fn accumulate_numbers_range<L: ValueLookup>(
+    ctx: EvalContext<L>,
+    sheet: Option<str>,
+    r: model.Range,
+    mut stats: NumStats,
+) -> Option<model.ErrorCode> {
+    let row: u32 = r.start.row
+    let row_end: u32 = r.end.row
+    let col_start: u32 = r.start.col
+    let col_end: u32 = r.end.col
+    while row <= row_end {
+        let col: u32 = col_start
+        while col <= col_end {
+            match range_cell(ctx, sheet, cell_addr_of(col, row)) {
+                model.Value.Error(e) => return .Some(e)
+                model.Value.Number(n) => stats_add(mut stats, n)
+                _ => {}
+            }
+            col += 1
+        }
+        row += 1
+    }
+    .None
+}
+
 priv fn accumulate_numbers<L: ValueLookup>(
     arg: EvalArg,
     ctx: EvalContext<L>,
@@ -193,25 +227,8 @@ priv fn accumulate_numbers<L: ValueLookup>(
                 .Err(e) => .Some(e)
             }
         }
-        .Range(r) => {
-            let row: u32 = r.start.row
-            let row_end: u32 = r.end.row
-            let col_start: u32 = r.start.col
-            let col_end: u32 = r.end.col
-            while row <= row_end {
-                let col: u32 = col_start
-                while col <= col_end {
-                    match ctx.lookup.get_value(cell_addr_of(col, row)) {
-                        model.Value.Error(e) => return .Some(e)
-                        model.Value.Number(n) => stats_add(mut stats, n)
-                        _ => {}
-                    }
-                    col += 1
-                }
-                row += 1
-            }
-            .None
-        }
+        .Range(r) => accumulate_numbers_range(ctx, .None, r, mut stats)
+        .SheetRange(sheet, r) => accumulate_numbers_range(ctx, .Some(sheet.clone()), r, mut stats)
     }
 }
 
@@ -281,6 +298,32 @@ priv fn fn_max<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> 
     }
 }
 
+priv fn count_range<L: ValueLookup>(
+    ctx: EvalContext<L>,
+    sheet: Option<str>,
+    r: model.Range,
+    count: u64,
+) -> Result<u64, model.ErrorCode> {
+    let total = count
+    let row: u32 = r.start.row
+    let row_end: u32 = r.end.row
+    let col_start: u32 = r.start.col
+    let col_end: u32 = r.end.col
+    while row <= row_end {
+        let col: u32 = col_start
+        while col <= col_end {
+            match range_cell(ctx, sheet, cell_addr_of(col, row)) {
+                model.Value.Error(e) => return .Err(e)
+                model.Value.Number(_) => total += 1
+                _ => {}
+            }
+            col += 1
+        }
+        row += 1
+    }
+    .Ok(total)
+}
+
 priv fn count_arg<L: ValueLookup>(arg: EvalArg, ctx: EvalContext<L>, count: u64) -> Result<u64, model.ErrorCode> {
     let total = count
     match arg {
@@ -294,25 +337,8 @@ priv fn count_arg<L: ValueLookup>(arg: EvalArg, ctx: EvalContext<L>, count: u64)
                 .Err(_) => .Ok(total)
             }
         }
-        .Range(r) => {
-            let row: u32 = r.start.row
-            let row_end: u32 = r.end.row
-            let col_start: u32 = r.start.col
-            let col_end: u32 = r.end.col
-            while row <= row_end {
-                let col: u32 = col_start
-                while col <= col_end {
-                    match ctx.lookup.get_value(cell_addr_of(col, row)) {
-                        model.Value.Error(e) => return .Err(e)
-                        model.Value.Number(_) => total += 1
-                        _ => {}
-                    }
-                    col += 1
-                }
-                row += 1
-            }
-            .Ok(total)
-        }
+        .Range(r) => count_range(ctx, .None, r, total)
+        .SheetRange(sheet, r) => count_range(ctx, .Some(sheet.clone()), r, total)
     }
 }
 
@@ -327,6 +353,32 @@ priv fn fn_count<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -
     model.Value.Number(count.to_f64())
 }
 
+priv fn counta_range<L: ValueLookup>(
+    ctx: EvalContext<L>,
+    sheet: Option<str>,
+    r: model.Range,
+    count: u64,
+) -> Result<u64, model.ErrorCode> {
+    let total = count
+    let row: u32 = r.start.row
+    let row_end: u32 = r.end.row
+    let col_start: u32 = r.start.col
+    let col_end: u32 = r.end.col
+    while row <= row_end {
+        let col: u32 = col_start
+        while col <= col_end {
+            match range_cell(ctx, sheet, cell_addr_of(col, row)) {
+                model.Value.Error(e) => return .Err(e)
+                model.Value.Empty => {}
+                _ => total += 1
+            }
+            col += 1
+        }
+        row += 1
+    }
+    .Ok(total)
+}
+
 priv fn counta_arg<L: ValueLookup>(arg: EvalArg, ctx: EvalContext<L>, count: u64) -> Result<u64, model.ErrorCode> {
     let total = count
     match arg {
@@ -335,25 +387,8 @@ priv fn counta_arg<L: ValueLookup>(arg: EvalArg, ctx: EvalContext<L>, count: u64
             model.Value.Empty => .Ok(total)
             _ => .Ok(total + 1)
         }
-        .Range(r) => {
-            let row: u32 = r.start.row
-            let row_end: u32 = r.end.row
-            let col_start: u32 = r.start.col
-            let col_end: u32 = r.end.col
-            while row <= row_end {
-                let col: u32 = col_start
-                while col <= col_end {
-                    match ctx.lookup.get_value(cell_addr_of(col, row)) {
-                        model.Value.Error(e) => return .Err(e)
-                        model.Value.Empty => {}
-                        _ => total += 1
-                    }
-                    col += 1
-                }
-                row += 1
-            }
-            .Ok(total)
-        }
+        .Range(r) => counta_range(ctx, .None, r, total)
+        .SheetRange(sheet, r) => counta_range(ctx, .Some(sheet.clone()), r, total)
     }
 }
 
@@ -552,10 +587,12 @@ priv fn matches_same_type(target: model.Value, candidate: model.Value) -> bool {
 }
 
 priv fn fn_countif<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
-    let r = match arg_range(args, 0) {
+    let crit_pair = match arg_range(args, 0) {
         .Ok(r) => r
         .Err(e) => return model.Value.Error(e)
     }
+    let crit_sheet: Option<str> = crit_pair.0
+    let r: model.Range = crit_pair.1
     let raw = match arg_scalar(args, 1) {
         .Ok(v) => v
         .Err(e) => return model.Value.Error(e)
@@ -572,7 +609,7 @@ priv fn fn_countif<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>)
     while row <= row_end {
         let col: u32 = col_start
         while col <= col_end {
-            let v = ctx.lookup.get_value(cell_addr_of(col, row))
+            let v = range_cell(ctx, crit_sheet, cell_addr_of(col, row))
             if v is .Error(_) {
                 return v
             }
@@ -587,10 +624,12 @@ priv fn fn_countif<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>)
 }
 
 priv fn fn_sumif<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
-    let r = match arg_range(args, 0) {
+    let crit_pair = match arg_range(args, 0) {
         .Ok(r) => r
         .Err(e) => return model.Value.Error(e)
     }
+    let crit_sheet: Option<str> = crit_pair.0
+    let r: model.Range = crit_pair.1
     let raw = match arg_scalar(args, 1) {
         .Ok(v) => v
         .Err(e) => return model.Value.Error(e)
@@ -600,14 +639,16 @@ priv fn fn_sumif<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -
     }
     let crit = parse_criterion(raw)
     let use_sum_range = args.len() >= 3
-    let sum_range = if use_sum_range {
+    let sum_pair: (Option<str>, model.Range) = if use_sum_range {
         match arg_range(args, 2) {
-            .Ok(r) => r
+            .Ok(x) => x
             .Err(e) => return model.Value.Error(e)
         }
     } else {
-        r
+        (crit_sheet.clone(), r)
     }
+    let sum_sheet: Option<str> = sum_pair.0
+    let sum_range: model.Range = sum_pair.1
     let sum_weight = range_width(sum_range)
     let sum_height = range_height(sum_range)
     let total: f64 = 0.0
@@ -620,7 +661,7 @@ priv fn fn_sumif<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -
         let off_c: u32 = 0
         let col: u32 = col_start
         while col <= col_end {
-            let v = ctx.lookup.get_value(cell_addr_of(col, row))
+            let v = range_cell(ctx, crit_sheet, cell_addr_of(col, row))
             if v is .Error(_) {
                 return v
             }
@@ -632,7 +673,7 @@ priv fn fn_sumif<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -
                     }
                 } else if off_c < sum_weight && off_r < sum_height {
                     let saddr = cell_addr_of((sum_range.start.col + off_c), (sum_range.start.row + off_r))
-                    let sv = ctx.lookup.get_value(saddr)
+                    let sv = range_cell(ctx, sum_sheet, saddr)
                     if sv is .Error(_) {
                         return sv
                     }
@@ -694,9 +735,63 @@ priv fn fn_iferror<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>)
     }
 }
 
+@derive(Copy)
+priv struct LogicState {
+    result: bool
+    seen: u64
+}
+
+priv fn logic_apply_range<L: ValueLookup>(
+    ctx: EvalContext<L>,
+    sheet: Option<str>,
+    r: model.Range,
+    is_and: bool,
+    mut st: LogicState,
+) -> Option<model.Value> {
+    let row: u32 = r.start.row
+    let row_end: u32 = r.end.row
+    let col_start: u32 = r.start.col
+    let col_end: u32 = r.end.col
+    while row <= row_end {
+        let col: u32 = col_start
+        while col <= col_end {
+            let v = range_cell(ctx, sheet, cell_addr_of(col, row))
+            if v is .Error(_) {
+                return .Some(v)
+            }
+            match v {
+                model.Value.Bool(b) => {
+                    if is_and {
+                        if !b {
+                            st.result = false
+                        }
+                    } else if b {
+                        st.result = true
+                    }
+                    st.seen += 1
+                }
+                model.Value.Number(n) => {
+                    let b = n != 0.0
+                    if is_and {
+                        if !b {
+                            st.result = false
+                        }
+                    } else if b {
+                        st.result = true
+                    }
+                    st.seen += 1
+                }
+                _ => {}
+            }
+            col += 1
+        }
+        row += 1
+    }
+    .None
+}
+
 priv fn logic_reduce<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>, is_and: bool) -> model.Value {
-    let result = is_and
-    let seen: u64 = 0
+    let st = LogicState { result: is_and, seen: 0 }
     for arg in move args {
         match arg {
             .Scalar(v) => {
@@ -709,64 +804,35 @@ priv fn logic_reduce<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L
                         .Ok(b) => {
                             if is_and {
                                 if !b {
-                                    result = false
+                                    st.result = false
                                 }
                             } else if b {
-                                result = true
+                                st.result = true
                             }
-                            seen += 1
+                            st.seen += 1
                         }
                         .Err(e) => return model.Value.Error(e)
                     }
                 }
             }
             .Range(r) => {
-                let row: u32 = r.start.row
-                let row_end: u32 = r.end.row
-                let col_start: u32 = r.start.col
-                let col_end: u32 = r.end.col
-                while row <= row_end {
-                    let col: u32 = col_start
-                    while col <= col_end {
-                        let v = ctx.lookup.get_value(cell_addr_of(col, row))
-                        if v is .Error(_) {
-                            return v
-                        }
-                        match v {
-                            model.Value.Bool(b) => {
-                                if is_and {
-                                    if !b {
-                                        result = false
-                                    }
-                                } else if b {
-                                    result = true
-                                }
-                                seen += 1
-                            }
-                            model.Value.Number(n) => {
-                                let b = n != 0.0
-                                if is_and {
-                                    if !b {
-                                        result = false
-                                    }
-                                } else if b {
-                                    result = true
-                                }
-                                seen += 1
-                            }
-                            _ => {}
-                        }
-                        col += 1
-                    }
-                    row += 1
+                match logic_apply_range(ctx, .None, r, is_and, mut st) {
+                    .Some(ev) => return ev
+                    .None => {}
+                }
+            }
+            .SheetRange(sheet, r) => {
+                match logic_apply_range(ctx, .Some(sheet.clone()), r, is_and, mut st) {
+                    .Some(ev) => return ev
+                    .None => {}
                 }
             }
         }
     }
-    if seen == 0 {
+    if st.seen == 0 {
         value_error_value()
     } else {
-        model.Value.Bool(result)
+        model.Value.Bool(st.result)
     }
 }
 
@@ -978,6 +1044,31 @@ priv fn fn_trim<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) ->
     model.Value.Text(trim_ascii_spaces(s))
 }
 
+priv fn concat_range<L: ValueLookup>(
+    ctx: EvalContext<L>,
+    sheet: Option<str>,
+    r: model.Range,
+    mut out: str,
+) -> Option<model.ErrorCode> {
+    let row: u32 = r.start.row
+    let row_end: u32 = r.end.row
+    let col_start: u32 = r.start.col
+    let col_end: u32 = r.end.col
+    while row <= row_end {
+        let col: u32 = col_start
+        while col <= col_end {
+            let v = range_cell(ctx, sheet, cell_addr_of(col, row))
+            match value_to_text(v) {
+                .Ok(t) => std.text.push(mut out, t)
+                .Err(e) => return .Some(e)
+            }
+            col += 1
+        }
+        row += 1
+    }
+    .None
+}
+
 priv fn fn_concat<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
     let out: str = ""
     for arg in move args {
@@ -987,21 +1078,15 @@ priv fn fn_concat<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) 
                 .Err(e) => return model.Value.Error(e)
             }
             .Range(r) => {
-                let row: u32 = r.start.row
-                let row_end: u32 = r.end.row
-                let col_start: u32 = r.start.col
-                let col_end: u32 = r.end.col
-                while row <= row_end {
-                    let col: u32 = col_start
-                    while col <= col_end {
-                        let v = ctx.lookup.get_value(cell_addr_of(col, row))
-                        match value_to_text(v) {
-                            .Ok(t) => std.text.push(mut out, t)
-                            .Err(e) => return model.Value.Error(e)
-                        }
-                        col += 1
-                    }
-                    row += 1
+                match concat_range(ctx, .None, r, mut out) {
+                    .Some(e) => return model.Value.Error(e)
+                    .None => {}
+                }
+            }
+            .SheetRange(sheet, r) => {
+                match concat_range(ctx, .Some(sheet.clone()), r, mut out) {
+                    .Some(e) => return model.Value.Error(e)
+                    .None => {}
                 }
             }
         }
@@ -1054,10 +1139,12 @@ priv fn fn_vlookup<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>)
     if lookup_val is .Error(_) {
         return lookup_val
     }
-    let table = match arg_range(args, 1) {
+    let table_pair = match arg_range(args, 1) {
         .Ok(r) => r
         .Err(e) => return model.Value.Error(e)
     }
+    let table_sheet: Option<str> = table_pair.0
+    let table: model.Range = table_pair.1
     let col_n = match arg_number(args, 2) {
         .Ok(x) => x
         .Err(e) => return model.Value.Error(e)
@@ -1087,13 +1174,13 @@ priv fn fn_vlookup<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>)
     let first_col: u32 = table.start.col
     let target_offset: u32 = col_index - 1
     while row <= row_end {
-        let cell = ctx.lookup.get_value(cell_addr_of(first_col, row))
+        let cell = range_cell(ctx, table_sheet, cell_addr_of(first_col, row))
         if cell is .Error(_) {
             return cell
         }
         if vlookup_equal(lookup_val, cell) {
             let target = cell_addr_of(first_col + target_offset, row)
-            return ctx.lookup.get_value(target)
+            return range_cell(ctx, table_sheet, target)
         }
         row += 1
     }

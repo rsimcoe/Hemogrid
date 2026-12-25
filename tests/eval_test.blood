@@ -64,6 +64,16 @@ priv fn t_eval_empty(expr: model.Expr) -> model.Value {
     eval_expr(expr, ctx)
 }
 
+priv fn t_parse(source: str) -> model.Expr {
+    match formula.parse_formula(source) {
+        .Ok(ast) => ast
+        .Err(_) => {
+            assert false
+            model.Expr.Number(0.0)
+        }
+    }
+}
+
 priv fn t_approx(v: model.Value, want: f64) -> bool {
     match v {
         model.Value.Number(n) => std.f64.abs(n - want) <= 0.000000001
@@ -91,6 +101,10 @@ impl ValueLookup for FixedLookup {
         } else {
             model.Value.Empty
         }
+    }
+
+    fn get_sheet_value(lookup: Self, _sheet: str, _addr: model.CellAddr) -> model.Value {
+        model.Value.Error(model.ErrorCode.Ref)
     }
 }
 
@@ -315,6 +329,45 @@ test "translated out-of-bounds formulas parse and evaluate to #REF!" {
         }
     }
     assert t_err(eval_expr(ast2, ctx), model.ErrorCode.Ref)
+}
+
+test "cross-sheet evaluation via MultiSheetMapLookup" {
+    let s1: Map<model.CellAddr, model.Value> = Map.new()
+    let s2: Map<model.CellAddr, model.Value> = Map.new()
+    s2.insert(t_addr(0, 0), model.Value.Number(10.0))
+    s2.insert(t_addr(1, 0), model.Value.Number(4.5))
+    s2.insert(t_addr(0, 1), model.Value.Number(-2.0))
+    s2.insert(t_addr(0, 2), model.Value.Error(model.ErrorCode.Div0))
+    let sheets: Map<str, Map<model.CellAddr, model.Value>> = Map.new()
+    sheets.insert("Sheet1", s1)
+    sheets.insert("Sheet2", s2)
+    let lookup = MultiSheetMapLookup { sheets: sheets, active_sheet: "Sheet1" }
+
+    // Sheet names match ASCII case-insensitively; missing cells read blank.
+    assert lookup.get_sheet_value("Sheet2", t_addr(0, 0)) == model.Value.Number(10.0)
+    assert lookup.get_sheet_value("sheet2", t_addr(0, 0)) == model.Value.Number(10.0)
+    assert lookup.get_sheet_value("SHEET2", t_addr(5, 5)) == model.Value.Empty
+    assert t_err(lookup.get_sheet_value("Missing", t_addr(0, 0)), model.ErrorCode.Ref)
+    assert lookup.get_value(t_addr(0, 0)) == model.Value.Empty
+    assert lookup.get_value(t_addr(0, 1)) == model.Value.Empty
+
+    let ctx = EvalContext.new(lookup)
+    assert eval_expr(t_parse("=Sheet2!A1+Sheet2!B1*2"), ctx) == model.Value.Number(19.0)
+    assert eval_expr(t_parse("=sheet2!A1-Sheet2!A2"), ctx) == model.Value.Number(12.0)
+    assert t_err(eval_expr(t_parse("=Sheet2!A3+1"), ctx), model.ErrorCode.Div0)
+    assert t_err(eval_expr(t_parse("=Missing!A1+1"), ctx), model.ErrorCode.Ref)
+    assert eval_expr(t_parse("=IFERROR(Missing!A1, 0)"), ctx) == model.Value.Number(0.0)
+    assert eval_expr(t_parse("=IFERROR(Missing!A1, Sheet2!A1)"), ctx) == model.Value.Number(10.0)
+    assert t_err(eval_expr(t_parse("=Missing!A1:B2"), ctx), model.ErrorCode.Value)
+    assert eval_expr(t_parse("=SUM(Sheet2!A1:B1)"), ctx) == model.Value.Number(14.5)
+    assert t_err(eval_expr(t_parse("=SUM(Missing!A1:A2)"), ctx), model.ErrorCode.Ref)
+
+    // MapLookup and custom lookups default cross-sheet reads to #REF!.
+    let map_ctx = EvalContext.new(MapLookup { cells: Map.new() })
+    assert t_err(map_ctx.lookup.get_sheet_value("Sheet2", t_addr(0, 0)), model.ErrorCode.Ref)
+    assert t_err(eval_expr(t_parse("=Sheet2!A1"), map_ctx), model.ErrorCode.Ref)
+    let fixed_ctx = EvalContext.new(FixedLookup { a1: model.Value.Number(3.0) })
+    assert t_err(fixed_ctx.lookup.get_sheet_value("Sheet2", t_addr(0, 0)), model.ErrorCode.Ref)
 }
 
 test "unknown functions with digits evaluate to #NAME?" {

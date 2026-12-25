@@ -21,6 +21,7 @@ pub const ROW_UNIT_PT: f32 = 1.0
 pub const MIN_ROW_PT: f32 = 18.0
 pub const ROW_HEADER_WIDTH_PT: f32 = 44.0
 pub const COL_HEADER_HEIGHT_PT: f32 = 24.0
+pub const SHEET_BAR_HEIGHT_PT: f32 = 24.0
 pub const STATUS_HEIGHT_PT: f32 = 24.0
 pub const FIELD_HEIGHT_PT: f32 = 32.0
 pub const BODY_PT: f32 = 13.0
@@ -28,6 +29,11 @@ pub const HEADER_PT: f32 = 12.0
 pub const HELP_ENTRY_PT: f32 = 12.0
 pub const HELP_MAX_VISIBLE_ENTRIES: u64 = 12u64
 pub const EXTERNAL_CHECK_MS: i64 = 500i64
+
+pub const FORMULA_BAR_KEY: str = "formula-bar"
+pub const FORMULA_BAR_HEIGHT_PT: f32 = 32.0
+pub const FORMULA_NAME_BOX_WIDTH_PT: f32 = 88.0
+pub const FORMULA_FX_WIDTH_PT: f32 = 32.0
 
 // Presentation palette (standalone dark tokens; no business state).
 pub fn color_bg() -> ui.Color { ui.Color.from_rgb(0x111113u32, 1.0) }
@@ -45,6 +51,8 @@ priv fn color_header_active_border() -> ui.Color { ui.Color.from_rgb(0x52525eu32
 pub fn color_accent() -> ui.Color { ui.Color.from_rgb(0xdc2626u32, 1.0) }
 priv fn color_selection_bg() -> ui.Color { ui.Color.from_rgb(0x2a1c2eu32, 1.0) }
 priv fn color_selection_edge() -> ui.Color { ui.Color.from_rgb(0x8b5cf6u32, 1.0) }
+priv fn color_formula_pick_bg() -> ui.Color { ui.Color.from_rgb(0x102a33u32, 1.0) }
+priv fn color_formula_pick_edge() -> ui.Color { ui.Color.from_rgb(0x06b6d4u32, 1.0) }
 priv fn color_warning() -> ui.Color { ui.Color.from_rgb(0xf59e0bu32, 1.0) }
 priv fn color_error() -> ui.Color { ui.Color.from_rgb(0xf87171u32, 1.0) }
 priv fn color_prompt_bg() -> ui.Color { ui.Color.from_rgb(0x3b2513u32, 1.0) }
@@ -70,6 +78,8 @@ pub enum HostKey {
     End
     PageUp
     PageDown
+    F2
+    F4
     F10
 }
 
@@ -129,7 +139,7 @@ pub fn viewport_for_window(w: f32, h: f32) -> (u16, u16) {
     let cols_raw = if usable_w > 0.0 && cell_w > 0.0 { (usable_w / cell_w).to_u32() } else { 1u32 }
     let cols = clamp_u32(cols_raw, 1u32, 16384u32)
 
-    let chrome_h = MENU_BAR_HEIGHT_PT + COL_HEADER_HEIGHT_PT + STATUS_HEIGHT_PT
+    let chrome_h = MENU_BAR_HEIGHT_PT + FORMULA_BAR_HEIGHT_PT + COL_HEADER_HEIGHT_PT + SHEET_BAR_HEIGHT_PT + STATUS_HEIGHT_PT
     let usable_h = if h > chrome_h { h - chrome_h } else { 0.0 }
     let row_h = row_height_pt(DEFAULT_ROW_HEIGHT)
     let rows_raw = if usable_h > 0.0 && row_h > 0.0 { (usable_h / row_h).to_u32() } else { 1u32 }
@@ -185,9 +195,14 @@ pub fn AppState.from_ui(move ui: hemo_ui.state.UiState) -> AppState {
     AppState { ui: move ui, menu: MenuState.closed() }
 }
 
-/// Focus identity of a text field rendered directly under the root column.
+/// Focus identity of a text field. The cell editor lives inside the dedicated
+/// top formula bar row; other fields render directly under the root column.
 pub fn field_id(key: str) -> ui.Id {
-    ui.key("root").child(key)
+    if key == EDITOR_FIELD_KEY {
+        ui.key("root").child(FORMULA_BAR_KEY).child(key)
+    } else {
+        ui.key("root").child(key)
+    }
 }
 
 fn active_field_key(state: hemo_ui.state.UiState) -> Option<str> {
@@ -228,6 +243,8 @@ fn key_in(key: HostKey) -> ui.KeyIn {
         .End => ui.KeyIn.End
         .PageUp => ui.KeyIn.PageUp
         .PageDown => ui.KeyIn.PageDown
+        .F2 => ui.KeyIn.F { n: 2u8 }
+        .F4 => ui.KeyIn.F { n: 4u8 }
         .F10 => ui.KeyIn.F { n: 10u8 }
     }
 }
@@ -249,6 +266,8 @@ fn key_code(key: HostKey) -> hemo_ui.state.KeyCode {
         .End => .End
         .PageUp => .PageUp
         .PageDown => .PageDown
+        .F2 => .F2
+        .F4 => .F4
         .F10 => .Esc
     }
 }
@@ -271,12 +290,12 @@ fn bind_navigation_and_normal(mut v: ui.View<AppMsg>) {
     let shift_mods = mods_shift()
     let primary = mods_primary()
 
-    let chars: [u32; 15] = ['h', 'j', 'k', 'l', 'i', 'v', 'd', 'y', 'p', 'u', 'g', 'n', ':', '/', '?']
+    let chars: [u32; 16] = ['h', 'j', 'k', 'l', 'i', 'v', 'd', 'y', 'p', 'u', 'g', 't', 'n', ':', '/', '?']
     for ch in chars {
         bind_char(mut v, ch, none, false, false, false)
         bind_char(mut v, ch, shift_mods, false, true, false)
     }
-    let caps: [u32; 2] = ['G', 'N']
+    let caps: [u32; 3] = ['G', 'N', 'T']
     for ch in caps {
         bind_char(mut v, ch, none, false, false, false)
         bind_char(mut v, ch, shift_mods, false, true, false)
@@ -303,7 +322,7 @@ fn bind_navigation_and_normal(mut v: ui.View<AppMsg>) {
     bind_key(mut v, .F10, none, false, false, false)
 }
 
-fn bind_insert_keys(mut v: ui.View<AppMsg>) {
+fn bind_insert_keys(frame: FrameView, mut v: ui.View<AppMsg>) {
     let none = mods_none()
     let shift_mods = mods_shift()
     let primary = mods_primary()
@@ -313,6 +332,15 @@ fn bind_insert_keys(mut v: ui.View<AppMsg>) {
     bind_key(mut v, .Tab, shift_mods, false, true, false)
     bind_key(mut v, .Escape, none, false, false, false)
     bind_char(mut v, 'c', primary, true, false, false)
+    bind_key(mut v, .F2, none, false, false, false)
+    bind_key(mut v, .F4, none, false, false, false)
+    if frame.formula_pointing || frame.formula_can_point {
+        let arrows: [HostKey; 6] = [.Left, .Right, .Up, .Down, .PageUp, .PageDown]
+        for key in arrows {
+            bind_key(mut v, key, none, false, false, false)
+            bind_key(mut v, key, shift_mods, false, true, false)
+        }
+    }
 }
 
 fn bind_command_keys(mut v: ui.View<AppMsg>) {
@@ -346,7 +374,7 @@ fn draw_shortcuts(frame: FrameView, mut v: ui.View<AppMsg>) {
     }
     match frame.mode {
         .Normal | .Visual => bind_navigation_and_normal(mut v)
-        .Insert => bind_insert_keys(mut v)
+        .Insert => bind_insert_keys(frame, mut v)
         .Command => bind_command_keys(mut v)
         .Search => bind_search_keys(mut v)
     }
@@ -458,10 +486,16 @@ priv fn cell_box_style_id(
     selected: bool,
     crosshair: bool,
     show_gridlines: bool,
-    visual: bool
+    visual: bool,
+    is_formula_ref: bool
 ) -> ui.StyleId {
     let fill_bg = parse_fill(fill)
-    let bg: ui.Color = if active {
+    let bg: ui.Color = if is_formula_ref {
+        match fill_bg {
+            .Some(c) => c
+            .None => color_formula_pick_bg()
+        }
+    } else if active {
         match fill_bg {
             .Some(c) => c
             .None => color_active_cell_bg()
@@ -477,7 +511,7 @@ priv fn cell_box_style_id(
             .None => if crosshair { color_crosshair() } else { color_bg() }
         }
     }
-    let border_w: f32 = if active {
+    let border_w: f32 = if active || is_formula_ref {
         2.0
     } else if selected {
         1.5
@@ -486,7 +520,9 @@ priv fn cell_box_style_id(
     } else {
         0.0
     }
-    let border_col: ui.Color = if active {
+    let border_col: ui.Color = if is_formula_ref {
+        color_formula_pick_edge()
+    } else if active {
         if visual { color_selection_edge() } else { color_accent() }
     } else if selected {
         color_selection_edge()
@@ -542,6 +578,83 @@ fn status_box_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
         bg: .Some(color_surface())
         border_w: 1.0
         border: .Some(color_border())
+    })
+}
+
+fn formula_bar_box_style_id(mut v: ui.View<AppMsg>, editing: bool, pointing: bool) -> ui.StyleId {
+    let border_col = if pointing {
+        color_formula_pick_edge()
+    } else if editing {
+        color_accent()
+    } else {
+        color_border()
+    }
+    let border_w: f32 = if pointing { 2.0 } else if editing { 1.5 } else { 1.0 }
+    v.style(ui.Style {
+        bg: .Some(color_surface())
+        border_w: border_w
+        border: .Some(border_col)
+    })
+}
+
+fn formula_name_box_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(color_header())
+        border_w: 1.0
+        border: .Some(color_border())
+    })
+}
+
+fn formula_name_text_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.aligned(HEADER_PT, ui.FACE_SEMIBOLD, .Center)
+        color: .Some(color_text())
+        pad: ui.Insets.xy(4.0, 2.0)
+        text_align: .Some(.Center)
+        text_trim: .Cap
+    })
+}
+
+fn formula_fx_box_style_id(mut v: ui.View<AppMsg>, editing: bool, pointing: bool) -> ui.StyleId {
+    let border_col = if pointing {
+        color_formula_pick_edge()
+    } else if editing {
+        color_accent()
+    } else {
+        color_border()
+    }
+    let border_w: f32 = if pointing { 2.0 } else { 1.0 }
+    v.style(ui.Style {
+        bg: .Some(color_surface())
+        border_w: border_w
+        border: .Some(border_col)
+    })
+}
+
+fn formula_fx_text_style_id(mut v: ui.View<AppMsg>, editing: bool, pointing: bool) -> ui.StyleId {
+    let fg = if pointing {
+        color_formula_pick_edge()
+    } else if editing {
+        color_accent()
+    } else {
+        color_muted()
+    }
+    v.style(ui.Style {
+        font: ui.Font.aligned(HEADER_PT, ui.FACE_SEMIBOLD, .Center)
+        color: .Some(fg)
+        pad: ui.Insets.xy(2.0, 2.0)
+        text_align: .Some(.Center)
+        text_trim: .Cap
+    })
+}
+
+fn formula_text_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.aligned(BODY_PT, ui.FACE_REGULAR, .Left)
+        color: .Some(color_text())
+        pad: ui.Insets.xy(8.0, 2.0)
+        text_align: .Some(.Left)
+        text_trim: .Cap
     })
 }
 
@@ -675,6 +788,10 @@ fn draw_grid_cells(frame: FrameView, mut v: ui.View<AppMsg>, grid_st: ui.StyleId
                 .Some(rng) => model.Range.contains(rng, addr)
                 .None => false
             }
+            let is_formula_ref = match frame.formula_ref_range {
+                .Some(rng) => model.Range.contains(rng, addr)
+                .None => false
+            }
             let display = ""
             let bold = false
             let align: model.Alignment = .Auto
@@ -698,7 +815,7 @@ fn draw_grid_cells(frame: FrameView, mut v: ui.View<AppMsg>, grid_st: ui.StyleId
             }
             let crosshair = !is_active && !is_selected
                 && (row_number == frame.active.row.to_u64() || col_number == frame.active.col.to_u64())
-            let box_st = cell_box_style_id(mut v, fill.clone(), is_active, is_selected, crosshair, frame.show_gridlines, visual_mode)
+            let box_st = cell_box_style_id(mut v, fill.clone(), is_active, is_selected, crosshair, frame.show_gridlines, visual_mode, is_formula_ref)
             let text_st = cell_text_style_id(mut v, bold, align, is_error)
             let key = index_key("cell-", rix * 256u64 + cj)
             v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: row_h }, style: box_st, align: .Center }, |mut v| {
@@ -717,24 +834,41 @@ fn field_spec() -> ui.FieldSpec {
     ui.FieldSpec { h: .Fixed { pt: FIELD_HEIGHT_PT } }
 }
 
-fn draw_editor_overlay(frame: FrameView, mut v: ui.View<AppMsg>) {
-    match frame.editor {
-        .Some(ed) => {
-            let title: str = "Editing "
-            let t = title
-            std.text.push(mut t, ed.addr)
-            let title_st = text_style_id(mut v, HEADER_PT, ui.FACE_MEDIUM, color_muted())
-            v.text_box("editor-title", t, .Fill, .Fixed { pt: 20.0 }, title_st)
-            v.field(
-                ed.field.key.clone(),
-                ed.field.label.clone(),
-                ed.field.value.clone(),
-                field_spec(),
-                |move next| AppMsg.EditorChanged { value: move next },
-            )
+fn draw_formula_bar(frame: FrameView, mut v: ui.View<AppMsg>) {
+    let editing = frame.formula_bar.editing
+    let pointing = frame.formula_bar.pointing
+    let bar_st = formula_bar_box_style_id(mut v, editing, pointing)
+    let name_box_st = formula_name_box_style_id(mut v)
+    let name_text_st = formula_name_text_style_id(mut v)
+    let fx_box_st = formula_fx_box_style_id(mut v, editing, pointing)
+    let fx_text_st = formula_fx_text_style_id(mut v, editing, pointing)
+    let input_st = formula_text_style_id(mut v)
+    v.row(FORMULA_BAR_KEY, ui.Box { w: .Fill, h: .Fixed { pt: FORMULA_BAR_HEIGHT_PT }, style: bar_st, align: .Center, gap: 0.0 }, |mut v| {
+        v.row("formula-name-box", ui.Box { w: .Fixed { pt: FORMULA_NAME_BOX_WIDTH_PT }, h: .Fill, style: name_box_st, align: .Center, justify: .Center }, |mut v| {
+            v.decorative()
+            v.text_box("formula-name", frame.formula_bar.addr.clone(), .Hug, .Hug, name_text_st)
+            v.decorative()
+        })
+        v.row("formula-fx-badge", ui.Box { w: .Fixed { pt: FORMULA_FX_WIDTH_PT }, h: .Fill, style: fx_box_st, align: .Center, justify: .Center }, |mut v| {
+            v.decorative()
+            v.text_box("formula-fx", "fx", .Hug, .Hug, fx_text_st)
+            v.decorative()
+        })
+        match frame.formula_bar.field {
+            .Some(f) => {
+                v.field(
+                    f.key.clone(),
+                    f.label.clone(),
+                    f.value.clone(),
+                    field_spec(),
+                    |move next| AppMsg.EditorChanged { value: move next },
+                )
+            }
+            .None => {
+                v.text_box("formula-bar-text", frame.formula_bar.text.clone(), .Fill, .Fill, input_st)
+            }
         }
-        .None => {}
-    }
+    })
 }
 
 fn draw_command_bar(frame: FrameView, mut v: ui.View<AppMsg>) {
@@ -861,6 +995,131 @@ fn draw_external_prompt(frame: FrameView, mut v: ui.View<AppMsg>) {
     }
 }
 
+fn sheet_bar_box_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(color_bg())
+        border_w: 1.0
+        border: .Some(color_border())
+    })
+}
+
+fn sheet_tab_box_style_id(mut v: ui.View<AppMsg>, active: bool) -> ui.StyleId {
+    let bg: ui.Color = if active { color_header_active_bg() } else { color_surface() }
+    let border_w: f32 = if active { 2.0 } else { 1.0 }
+    let border_col: ui.Color = if active { color_accent() } else { color_border() }
+    v.style(ui.Style {
+        bg: .Some(bg)
+        border_w: border_w
+        border: .Some(border_col)
+    })
+}
+
+fn sheet_tab_text_style_id(mut v: ui.View<AppMsg>, active: bool) -> ui.StyleId {
+    let face: u8 = if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+    let fg: ui.Color = if active { color_text() } else { color_muted() }
+    v.style(ui.Style {
+        font: ui.Font.aligned(HEADER_PT, face, .Center)
+        color: .Some(fg)
+        pad: ui.Insets.xy(10.0, 2.0)
+        text_align: .Some(.Center)
+        text_trim: .Cap
+    })
+}
+
+fn sheet_tab_width(name: str) -> f32 {
+    let w = name.len().to_f32() * 8.0 + 24.0
+    if w < 72.0 { 72.0 } else { w }
+}
+
+fn sheet_bar_window(sheets: Vec<hemo_ui.state.SheetTabSnapshot>, budget_pt: f32) -> (u64, u64) {
+    let n = sheets.len()
+    if n == 0 {
+        return (0u64, 0u64)
+    }
+    let active: u64 = 0
+    let idx: u64 = 0
+    while idx < n {
+        if sheets[idx].active {
+            active = idx
+            break
+        }
+        idx += 1
+    }
+    let start = active
+    let end = active
+    let used = sheet_tab_width(sheets[active].name)
+    while true {
+        let grew = false
+        if end + 1 < n {
+            let w_r = sheet_tab_width(sheets[end + 1].name)
+            if used + w_r <= budget_pt {
+                end += 1
+                used = used + w_r
+                grew = true
+            }
+        }
+        if start > 0 {
+            let w_l = sheet_tab_width(sheets[start - 1].name)
+            if used + w_l <= budget_pt {
+                start -= 1
+                used = used + w_l
+                grew = true
+            }
+        }
+        if !grew {
+            break
+        }
+    }
+    (start, end)
+}
+
+fn draw_sheet_bar(frame: FrameView, mut v: ui.View<AppMsg>) {
+    let bar_st = sheet_bar_box_style_id(mut v)
+    let active_box = sheet_tab_box_style_id(mut v, true)
+    let inactive_box = sheet_tab_box_style_id(mut v, false)
+    let active_text = sheet_tab_text_style_id(mut v, true)
+    let inactive_text = sheet_tab_text_style_id(mut v, false)
+    let win = sheet_bar_window(frame.sheets, WINDOW_WIDTH - 240.0)
+    let start = win.0
+    let end = win.1
+    v.row("sheet-bar", ui.Box { w: .Fill, h: .Fixed { pt: SHEET_BAR_HEIGHT_PT }, style: bar_st, align: .Center, gap: 0.0 }, |mut v| {
+        v.decorative()
+        if frame.sheets.len() > 0 && start > 0 {
+            v.row("sheet-overflow-left", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fill, style: inactive_box, align: .Center, justify: .Center }, |mut v| {
+                v.decorative()
+                v.text_box("text", "<", .Hug, .Hug, inactive_text)
+                v.decorative()
+            })
+        }
+        if frame.sheets.len() > 0 {
+            let i = start
+            while i <= end && i < frame.sheets.len() {
+                let s = frame.sheets[i]
+                let box_st = if s.active { active_box } else { inactive_box }
+                let text_st = if s.active { active_text } else { inactive_text }
+                let key = index_key("sheet-tab-", i)
+                v.row(key, ui.Box { w: .Fixed { pt: sheet_tab_width(s.name) }, h: .Fill, style: box_st, align: .Center, justify: .Center }, |mut v| {
+                    v.decorative()
+                    v.text_box("text", s.name.clone(), .Hug, .Hug, text_st)
+                    v.decorative()
+                })
+                i += 1
+            }
+        }
+        if frame.sheets.len() > 0 && end + 1 < frame.sheets.len() {
+            v.row("sheet-overflow-right", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fill, style: inactive_box, align: .Center, justify: .Center }, |mut v| {
+                v.decorative()
+                v.text_box("text", ">", .Hug, .Hug, inactive_text)
+                v.decorative()
+            })
+        }
+        v.spacer("sheet-bar-spacer", .Fill, .Fixed { pt: 1.0 })
+        v.decorative()
+        v.text_box("sheet-bar-hint", "gt / gT  |  :sheet-new", .Hug, .Hug, inactive_text)
+        v.decorative()
+    })
+}
+
 fn draw_status_line(frame: FrameView, mut v: ui.View<AppMsg>) {
     let box_st = status_box_style_id(mut v)
     let text_st = status_text_style_id(mut v, frame.status_level)
@@ -877,13 +1136,14 @@ pub fn draw(state: AppState, mut v: ui.View<AppMsg>) {
     let root_st = root_style_id(mut v)
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st, gap: 0.0 }, |mut v| {
         draw_menu_bar(state.menu, frame, mut v)
+        draw_formula_bar(frame, mut v)
         let grid_st = grid_style_id(mut v)
         draw_grid_cells(frame, mut v, grid_st)
         draw_help_overlay(frame, mut v)
-        draw_editor_overlay(frame, mut v)
         draw_command_bar(frame, mut v)
         draw_search_bar(frame, mut v)
         draw_external_prompt(frame, mut v)
+        draw_sheet_bar(frame, mut v)
         draw_status_line(frame, mut v)
     })
 }
@@ -913,6 +1173,9 @@ fn edit_cursor_for(old: str, new: str) -> u64 {
 fn apply_editor_change(mut state: AppState, move value: str) {
     if state.ui.mode != .Insert {
         return
+    }
+    if state.ui.formula_point.is_some() {
+        hemo_ui.state.clear_formula_point(mut state.ui)
     }
     let old = state.ui.editor_buffer.clone()
     let cursor = edit_cursor_for(old, value)

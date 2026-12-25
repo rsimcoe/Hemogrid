@@ -20,13 +20,13 @@ pub const E_COMMAND_REJECTED: str = "E_COMMAND_REJECTED"
 
 pub enum CliAction {
     Check { file: str }
-    Read { file: str, range: Option<model.Range> }
-    Inspect { file: str, addr: model.CellAddr }
-    Explain { file: str, addr: model.CellAddr }
+    Read { file: str, range: Option<model.Range>, sheet: Option<str> }
+    Inspect { file: str, addr: model.CellAddr, sheet: Option<str> }
+    Explain { file: str, addr: model.CellAddr, sheet: Option<str> }
     Mutate { file: str, cmds: Vec<str>, force: bool }
     Format { file: str }
     ImportCsv { csv: str, file: str }
-    ExportCsv { file: str, csv: str }
+    ExportCsv { file: str, csv: str, sheet: Option<str> }
 }
 
 pub struct Invocation {
@@ -228,6 +228,24 @@ priv fn failure_result(command: str, move diags: Vec<model.Diagnostic>) -> CliRe
 // Pure argv parsing (no effects)
 // ---------------------------------------------------------------------------
 
+priv fn sheet_option_value(args: Vec<str>, i: u64, has_sheet: bool, cmd: str) -> Result<str, model.Diagnostic> {
+    if has_sheet {
+        let msg: str = "Duplicate --sheet option for $cmd"
+        return .Err(usage_diag(msg))
+    }
+    if i + 1 >= args.len() {
+        return .Err(usage_diag("Missing sheet value after --sheet"))
+    }
+    let raw: str = args[i + 1].clone()
+    if raw.len() == 0 {
+        return .Err(usage_diag("Sheet value after --sheet must not be empty"))
+    }
+    if raw.starts_with("--") {
+        return .Err(usage_diag("Missing sheet value after --sheet"))
+    }
+    .Ok(raw)
+}
+
 pub fn parse_cli(args: Vec<str>) -> Result<Invocation, model.Diagnostic> {
     if args.len() == 0 {
         return .Err(usage_diag("Missing subcommand; expected check, read, inspect, explain, mutate, format, import or export"))
@@ -248,7 +266,9 @@ pub fn parse_cli(args: Vec<str>) -> Result<Invocation, model.Diagnostic> {
     if cmd == "read" {
         let file: Option<str> = .None
         let range: Option<model.Range> = .None
+        let sheet: Option<str> = .None
         let has_range = false
+        let has_sheet = false
         let i: u64 = 1
         while i < args.len() {
             let a: str = args[i].clone()
@@ -268,12 +288,20 @@ pub fn parse_cli(args: Vec<str>) -> Result<Invocation, model.Diagnostic> {
                     range = .Some(parsed)
                     has_range = true
                     i += 2
+                } else if a == "--sheet" {
+                    let raw: str = match sheet_option_value(args, i, has_sheet, cmd) {
+                        .Ok(v) => v
+                        .Err(d) => return .Err(d)
+                    }
+                    sheet = .Some(raw)
+                    has_sheet = true
+                    i += 2
                 } else {
                     return .Err(usage_diag("Unknown option for read: $a"))
                 }
             } else if file.is_none() {
                 if a.len() == 0 {
-                    return .Err(usage_diag("Usage: hemo read <file> [--range A1:D20]"))
+                    return .Err(usage_diag("Usage: hemo read <file> [--range A1:D20] [--sheet <name|index>]"))
                 }
                 file = .Some(a)
                 i += 1
@@ -283,29 +311,67 @@ pub fn parse_cli(args: Vec<str>) -> Result<Invocation, model.Diagnostic> {
         }
         let f: str = match file {
             .Some(v) => v
-            .None => return .Err(usage_diag("Missing <file>; usage: hemo read <file> [--range A1:D20]"))
+            .None => return .Err(usage_diag("Missing <file>; usage: hemo read <file> [--range A1:D20] [--sheet <name|index>]"))
         }
-        return .Ok(Invocation { command: cmd, action: .Read { file: f, range: range } })
+        return .Ok(Invocation { command: cmd, action: .Read { file: f, range: range, sheet: sheet } })
     }
 
     if cmd == "inspect" || cmd == "explain" {
-        let expect: str = if cmd == "inspect" { "Usage: hemo inspect <file> <A1>" } else { "Usage: hemo explain <file> <A1>" }
-        if args.len() != 3 {
-            return .Err(usage_diag(expect))
+        let expect: str = if cmd == "inspect" {
+            "Usage: hemo inspect <file> <A1> [--sheet <name|index>]"
+        } else {
+            "Usage: hemo explain <file> <A1> [--sheet <name|index>]"
         }
-        let file: str = args[1].clone()
-        let raw_addr: str = args[2].clone()
-        if file.len() == 0 {
-            return .Err(usage_diag(expect))
+        let file: Option<str> = .None
+        let raw_addr: Option<str> = .None
+        let sheet: Option<str> = .None
+        let has_sheet = false
+        let i: u64 = 1
+        while i < args.len() {
+            let a: str = args[i].clone()
+            if a.starts_with("--") {
+                if a == "--sheet" {
+                    let raw: str = match sheet_option_value(args, i, has_sheet, cmd) {
+                        .Ok(v) => v
+                        .Err(d) => return .Err(d)
+                    }
+                    sheet = .Some(raw)
+                    has_sheet = true
+                    i += 2
+                } else {
+                    let msg: str = "Unknown option for $cmd: $a"
+                    return .Err(usage_diag(msg))
+                }
+            } else if file.is_none() {
+                if a.len() == 0 {
+                    return .Err(usage_diag(expect))
+                }
+                file = .Some(a)
+                i += 1
+            } else if raw_addr.is_none() {
+                raw_addr = .Some(a)
+                i += 1
+            } else {
+                let msg: str = "Unexpected extra argument for $cmd: $a"
+                return .Err(usage_diag(msg))
+            }
         }
-        let addr: model.CellAddr = match model.parse_cell_addr(raw_addr) {
+        let f: str = match file {
+            .Some(v) => v
+            .None => return .Err(usage_diag(expect))
+        }
+        let raw: str = match raw_addr {
+            .Some(v) => v
+            .None => return .Err(usage_diag(expect))
+        }
+        let addr: model.CellAddr = match model.parse_cell_addr(raw) {
             .Ok(a) => a
-            .Err(d) => return .Err(usage_diag("Invalid cell address '$raw_addr': ${d.message}"))
+            .Err(d) => return .Err(usage_diag("Invalid cell address '$raw': ${d.message}"))
         }
         if cmd == "inspect" {
-            return .Ok(Invocation { command: cmd, action: .Inspect { file: file, addr: addr } })
+            return .Ok(Invocation { command: cmd, action: .Inspect { file: f, addr: addr, sheet: sheet } })
         }
-        return .Ok(Invocation { command: cmd, action: .Explain { file: file, addr: addr } })
+        return .Ok(Invocation { command: cmd, action: .Explain { file: f, addr: addr, sheet: sheet } })
     }
 
     if cmd == "mutate" {
@@ -371,15 +437,52 @@ pub fn parse_cli(args: Vec<str>) -> Result<Invocation, model.Diagnostic> {
     }
 
     if cmd == "export" {
-        if args.len() != 3 {
-            return .Err(usage_diag("Usage: hemo export <file> <csv>"))
+        let file: Option<str> = .None
+        let csv: Option<str> = .None
+        let sheet: Option<str> = .None
+        let has_sheet = false
+        let i: u64 = 1
+        while i < args.len() {
+            let a: str = args[i].clone()
+            if a.starts_with("--") {
+                if a == "--sheet" {
+                    let raw: str = match sheet_option_value(args, i, has_sheet, cmd) {
+                        .Ok(v) => v
+                        .Err(d) => return .Err(d)
+                    }
+                    sheet = .Some(raw)
+                    has_sheet = true
+                    i += 2
+                } else {
+                    let msg: str = "Unknown option for export: $a"
+                    return .Err(usage_diag(msg))
+                }
+            } else if file.is_none() {
+                if a.len() == 0 {
+                    return .Err(usage_diag("Usage: hemo export <file> <csv> [--sheet <name|index>] (paths must not be empty)"))
+                }
+                file = .Some(a)
+                i += 1
+            } else if csv.is_none() {
+                if a.len() == 0 {
+                    return .Err(usage_diag("Usage: hemo export <file> <csv> [--sheet <name|index>] (paths must not be empty)"))
+                }
+                csv = .Some(a)
+                i += 1
+            } else {
+                let msg: str = "Unexpected extra argument for export: $a"
+                return .Err(usage_diag(msg))
+            }
         }
-        let file: str = args[1].clone()
-        let csv: str = args[2].clone()
-        if file.len() == 0 || csv.len() == 0 {
-            return .Err(usage_diag("Usage: hemo export <file> <csv> (paths must not be empty)"))
+        let f: str = match file {
+            .Some(v) => v
+            .None => return .Err(usage_diag("Usage: hemo export <file> <csv> [--sheet <name|index>]"))
         }
-        return .Ok(Invocation { command: cmd, action: .ExportCsv { file: file, csv: csv } })
+        let c: str = match csv {
+            .Some(v) => v
+            .None => return .Err(usage_diag("Usage: hemo export <file> <csv> [--sheet <name|index>]"))
+        }
+        return .Ok(Invocation { command: cmd, action: .ExportCsv { file: f, csv: c, sheet: sheet } })
     }
 
     let msg: str = "Unknown subcommand: $cmd"
@@ -519,6 +622,39 @@ priv fn cell_json(e: engine.Engine, addr: model.CellAddr) -> std.json.Value {
 // Subcommand handlers
 // ---------------------------------------------------------------------------
 
+/// Resolve an optional `--sheet <name|index>` query through the engine and select it.
+priv fn apply_sheet_option(mut eng: engine.Engine, sheet: Option<str>, file: str) -> Result<(), Vec<model.Diagnostic>> {
+    let query: str = match sheet {
+        .None => return .Ok(())
+        .Some(q) => q
+    }
+    let id: model.SheetId = match engine.find_sheet(eng, query) {
+        .Some(v) => v
+        .None => {
+            let msg: str = "Sheet not found: $query"
+            let d: model.Diagnostic = model.Diagnostic {
+                code: commands.E_SHEET_NOT_FOUND.clone()
+                message: msg
+                file: .Some(file.clone())
+                line: .None
+                cell: .None
+                span: .None
+            }
+            let ds: Vec<model.Diagnostic> = []
+            ds.push(d)
+            return .Err(ds)
+        }
+    }
+    match engine.select_sheet(mut eng, id) {
+        .Ok(_) => .Ok(())
+        .Err(d) => {
+            let ds: Vec<model.Diagnostic> = []
+            ds.push(attach_file(d, file))
+            .Err(ds)
+        }
+    }
+}
+
 priv fn handle_check(command: str, file: str) -> CliResult needs { effects.FileSystem } {
     let out = match commands.load_outcome(file) {
         .Ok(o) => o
@@ -529,22 +665,34 @@ priv fn handle_check(command: str, file: str) -> CliResult needs { effects.FileS
         return failure_result(command, diags)
     }
     let idx = active_sheet_index(out.engine.workbook)
-    let sheet = out.engine.workbook.sheets[idx]
+    let sheet_name: str = out.engine.workbook.sheets[idx].name.clone()
+    let total_cells: u64 = 0
+    let total_formulas: u64 = 0
+    let sheets = out.engine.workbook.sheets
+    for s in sheets {
+        total_cells += non_empty_count(s)
+        total_formulas += formula_count(s)
+    }
     let o = std.json.object()
     o.push("file", jstr(file))
     o.push("valid", jbool(true))
-    o.push("sheet", jstr(sheet.name))
+    o.push("sheet", jstr(sheet_name))
     o.push("sheets", ju64(out.engine.workbook.sheets.len()))
-    o.push("cells", ju64(non_empty_count(sheet)))
-    o.push("formulas", ju64(formula_count(sheet)))
+    o.push("sheet_names", commands.sheet_names_json(out.engine))
+    o.push("cells", ju64(total_cells))
+    o.push("formulas", ju64(total_formulas))
     o.push("diagnostics", ju64(0))
     success_result(command, o.finish())
 }
 
-priv fn handle_read(command: str, file: str, range: Option<model.Range>) -> CliResult needs { effects.FileSystem } {
+priv fn handle_read(command: str, file: str, range: Option<model.Range>, sheet_opt: Option<str>) -> CliResult needs { effects.FileSystem } {
     let out = match commands.load_outcome(file) {
         .Ok(o) => o
         .Err(ds) => return failure_result(command, attach_all(ds, file))
+    }
+    match apply_sheet_option(mut out.engine, sheet_opt, file) {
+        .Err(ds) => return failure_result(command, ds),
+        .Ok(_) => {}
     }
     let diag_count: u64 = out.diagnostics.len()
     let idx = active_sheet_index(out.engine.workbook)
@@ -622,6 +770,7 @@ priv fn handle_read(command: str, file: str, range: Option<model.Range>) -> CliR
             o.push("sheet", jstr(sheet_name))
             o.push("active_sheet", ju64(idx))
             o.push("sheets", ju64(out.engine.workbook.sheets.len()))
+            o.push("sheet_names", commands.sheet_names_json(out.engine))
             o.push("cells", ju64(cells))
             o.push("dimensions", dims.finish())
             o.push("diagnostics", ju64(diag_count))
@@ -630,10 +779,14 @@ priv fn handle_read(command: str, file: str, range: Option<model.Range>) -> CliR
     }
 }
 
-priv fn handle_query(command: str, file: str, addr: model.CellAddr) -> CliResult needs { effects.FileSystem } {
+priv fn handle_query(command: str, file: str, addr: model.CellAddr, sheet_opt: Option<str>) -> CliResult needs { effects.FileSystem } {
     let session = match commands.open_session(file) {
         .Ok(s) => s
         .Err(ds) => return failure_result(command, attach_all(ds, file))
+    }
+    match apply_sheet_option(mut session.engine, sheet_opt, file) {
+        .Err(ds) => return failure_result(command, ds),
+        .Ok(_) => {}
     }
     let args: Vec<str> = [model.format_cell_addr(addr)]
     let res = commands.execute_parts(mut session, command, args)
@@ -648,6 +801,8 @@ priv fn handle_query(command: str, file: str, addr: model.CellAddr) -> CliResult
 priv fn mutate_command_allowed(name: str) -> bool {
     name == "set" || name == "clear" || name == "copy" || name == "paste" || name == "undo" || name == "redo"
         || name == "format" || name == "width" || name == "height" || name == "goto"
+        || name == "sheet" || name == "sheet-new" || name == "sheet-rename" || name == "sheet-delete"
+        || name == "sheet-next" || name == "sheet-prev"
 }
 
 /// Apply semantic commands to an already-loaded session and save atomically.
@@ -684,7 +839,7 @@ pub fn apply_mutations(mut session: commands.CommandSession, cmds: Vec<str>, for
             return failure_result(command, attach_all(one_diag(d), path))
         }
         if !mutate_command_allowed(name) {
-            let msg: str = "Command '$name' is not allowed inside mutate; allowed commands: set, clear, copy, paste, undo, redo, format, width, height, goto"
+            let msg: str = "Command '$name' is not allowed inside mutate; allowed commands: set, clear, copy, paste, undo, redo, format, width, height, goto, sheet, sheet-new, sheet-rename, sheet-delete, sheet-next, sheet-prev"
             let d: model.Diagnostic = model.Diagnostic {
                 code: E_COMMAND_REJECTED.clone()
                 message: msg
@@ -785,10 +940,14 @@ priv fn handle_import(command: str, csv_path: str, file: str) -> CliResult needs
     }
 }
 
-priv fn handle_export(command: str, file: str, csv_path: str) -> CliResult needs { effects.FileSystem } {
+priv fn handle_export(command: str, file: str, csv_path: str, sheet_opt: Option<str>) -> CliResult needs { effects.FileSystem } {
     let out = match commands.load_outcome(file) {
         .Ok(o) => o
         .Err(ds) => return failure_result(command, attach_all(ds, file))
+    }
+    match apply_sheet_option(mut out.engine, sheet_opt, file) {
+        .Err(ds) => return failure_result(command, ds),
+        .Ok(_) => {}
     }
     let exported = commands.export_csv_text(out.engine)
     let csv_text: str = exported.0
@@ -816,13 +975,13 @@ pub fn execute_invocation(move inv: Invocation) -> CliResult needs { effects.Fil
     let Invocation { command, action } = inv
     match action {
         .Check { file } => handle_check(command, file),
-        .Read { file, range } => handle_read(command, file, range),
-        .Inspect { file, addr } => handle_query(command, file, addr),
-        .Explain { file, addr } => handle_query(command, file, addr),
+        .Read { file, range, sheet } => handle_read(command, file, range, sheet),
+        .Inspect { file, addr, sheet } => handle_query(command, file, addr, sheet),
+        .Explain { file, addr, sheet } => handle_query(command, file, addr, sheet),
         .Mutate { file, cmds, force } => handle_mutate(command, file, cmds, force),
         .Format { file } => handle_format(command, file),
         .ImportCsv { csv, file } => handle_import(command, csv, file),
-        .ExportCsv { file, csv } => handle_export(command, file, csv),
+        .ExportCsv { file, csv, sheet } => handle_export(command, file, csv, sheet),
     }
 }
 

@@ -8,6 +8,7 @@
 *.obj
 /hemo
 /hemo.exe
+/Hemogrid.exe
 /cli
 /cli.exe
 tests/winapp/artifacts/

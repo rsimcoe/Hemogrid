@@ -188,9 +188,9 @@ test "commands: parser handles colon, quotes, escapes and rejects malformed synt
 
 test "commands: registry metadata is complete, unique and has every MVP command" {
     let all = registry()
-    assert all.len() == 22
+    assert all.len() == 28
     let names = command_names()
-    assert names.len() == 22
+    assert names.len() == 28
 
     // No duplicate names.
     for i in 0..names.len() {
@@ -214,6 +214,7 @@ test "commands: registry metadata is complete, unique and has every MVP command"
     let expected: Vec<str> = [
         "w", "w!", "e", "e!", "q", "q!", "import", "export", "goto", "set", "clear", "copy", "paste",
         "undo", "redo", "format", "width", "height", "inspect", "explain", "help", "gridlines",
+        "sheet", "sheet-new", "sheet-rename", "sheet-delete", "sheet-next", "sheet-prev",
     ]
     for name in expected {
         assert cs_has(names, name)
@@ -223,7 +224,7 @@ test "commands: registry metadata is complete, unique and has every MVP command"
 
 test "commands: help and help_text return structured command documentation" {
     let all = help(.None)?
-    assert all.len() == 22
+    assert all.len() == 28
 
     let one = help(.Some("format"))?
     assert one.len() == 1
@@ -248,9 +249,15 @@ test "commands: help and help_text return structured command documentation" {
 
 test "commands: complete offers command names and argument tokens" {
     let all = complete("")
-    assert all.len() == 22
+    assert all.len() == 28
     assert cs_has(all, "format")
     assert cs_has(all, "w!")
+    assert cs_has(all, "sheet")
+    assert cs_has(all, "sheet-new")
+    assert cs_has(all, "sheet-rename")
+    assert cs_has(all, "sheet-delete")
+    assert cs_has(all, "sheet-next")
+    assert cs_has(all, "sheet-prev")
 
     let fo = complete("fo")
     assert fo.len() == 1 && fo[0] == "format"
@@ -271,7 +278,7 @@ test "commands: complete offers command names and argument tokens" {
     assert !cs_has(help_go, "format")
 
     let help_all = complete("help ")
-    assert help_all.len() == 22
+    assert help_all.len() == 28
 
     let bold = complete("format A1 b")
     assert bold.len() == 1 && bold[0] == "bold"
@@ -306,7 +313,7 @@ test "commands: help command payload lists commands and single command details" 
         let res = execute(mut s, "help")
         assert res.diagnostics.len() == 0
         assert res.mutations_applied == 0
-        assert std.json.Value.len(jget(res.payload, "commands")) == 22
+        assert std.json.Value.len(jget(res.payload, "commands")) == 28
         assert jget_str(res.payload, "text").contains("format <A1|Range> <token>")
 
         let res2 = execute(mut s, "help set")
@@ -873,6 +880,7 @@ test "commands: open_session and e/e! load, reload and refuse to discard dirty w
         assert reload.diagnostics.len() == 0
         assert !s.dirty
         assert reload.hints.file_path == .Some("book.hemo")
+        assert reload.hints.sheet_changed
         assert jget_str(reload.payload, "path") == "book.hemo"
         assert jget_bool(reload.payload, "dirty") == false
         assert jget_u64(reload.payload, "cells") == 2
@@ -1099,5 +1107,203 @@ test "commands: import replaces the buffer and export writes evaluated CSV throu
         let err = execute(mut exp_session, "export generated.csv")
         assert err.diagnostics.len() == 0
         assert effects.read_text("generated.csv")? == "$12.50,25\r\nhi,TRUE\r\n"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Multi-sheet commands (Task P9D)
+// ---------------------------------------------------------------------------
+
+test "commands: sheet commands create, switch, list, rename, delete and undo" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+
+        // Listing with no argument returns sheet state without mutating or dirtying.
+        let list0 = execute(mut s, "sheet")
+        assert list0.diagnostics.len() == 0
+        assert list0.mutations_applied == 0
+        assert !list0.hints.sheet_changed
+        assert jget_str(list0.payload, "active") == "Sheet1"
+        assert jget_u64(list0.payload, "active_index") == 0
+        assert jlen(jget(list0.payload, "sheets")) == 1
+        assert jat_str(jget(list0.payload, "sheets"), 0) == "Sheet1"
+        assert !s.dirty
+
+        // sheet-new creates and switches to a new sheet.
+        let new_budget = execute(mut s, "sheet-new Budget")
+        assert new_budget.diagnostics.len() == 0
+        assert new_budget.mutations_applied == 1
+        assert new_budget.hints.sheet_changed
+        assert s.dirty
+        assert jget_str(new_budget.payload, "active") == "Budget"
+        assert jget_u64(new_budget.payload, "active_index") == 1
+        assert jlen(jget(new_budget.payload, "sheets")) == 2
+        assert engine.active_sheet_name(s.engine) == "Budget"
+
+        // Populate Budget.
+        assert execute(mut s, "set A1 10").diagnostics.len() == 0
+        assert execute(mut s, "set A2 20").diagnostics.len() == 0
+        assert execute(mut s, "set A3 30").diagnostics.len() == 0
+        cs_expect_number(s, "A1", 10.0)
+        cs_expect_number(s, "A3", 30.0)
+
+        // Second new sheet + cross-sheet formula.
+        let new_summary = execute(mut s, "sheet-new Summary")
+        assert new_summary.diagnostics.len() == 0
+        assert new_summary.hints.sheet_changed
+        assert engine.active_sheet_name(s.engine) == "Summary"
+        let cross = execute(mut s, "set A1 \"=SUM(Budget!A1:A3)\"")
+        assert cross.diagnostics.len() == 0
+        cs_expect_formula(s, "A1", "=SUM(Budget!A1:A3)")
+        cs_expect_number(s, "A1", 60.0)
+        assert jget_str(cross.payload, "display") == "60"
+
+        // Switch by case-insensitive name and 1-based index.
+        let by_name = execute(mut s, "sheet budget")
+        assert by_name.diagnostics.len() == 0
+        assert by_name.hints.sheet_changed
+        assert jget_str(by_name.payload, "active") == "Budget"
+        assert jget_u64(by_name.payload, "active_index") == 1
+        cs_expect_number(s, "A1", 10.0)
+
+        let by_index = execute(mut s, "sheet 3")
+        assert by_index.diagnostics.len() == 0
+        assert jget_str(by_index.payload, "active") == "Summary"
+        assert jget_u64(by_index.payload, "active_index") == 2
+        cs_expect_number(s, "A1", 60.0)
+
+        // Unknown sheet fails without changing the active sheet.
+        let missing = execute(mut s, "sheet Missing")
+        cs_check_diag_code(missing, E_SHEET_NOT_FOUND)
+        assert engine.active_sheet_name(s.engine) == "Summary"
+
+        // next/prev wrap around in index order.
+        let next1 = execute(mut s, "sheet-next")
+        assert next1.diagnostics.len() == 0 && next1.hints.sheet_changed
+        assert jget_str(next1.payload, "active") == "Sheet1"
+        let prev1 = execute(mut s, "sheet-prev")
+        assert prev1.diagnostics.len() == 0 && prev1.hints.sheet_changed
+        assert jget_str(prev1.payload, "active") == "Summary"
+
+        // Completion with a session offers actual sheet names.
+        let names_all = complete_with_session("sheet ", s)
+        assert names_all.len() == 3
+        assert cs_has(names_all, "Budget")
+        assert cs_has(names_all, "Summary")
+        let names_b = complete_with_session("sheet B", s)
+        assert names_b.len() == 1 && names_b[0] == "Budget"
+        let del_s = complete_with_session("sheet-delete S", s)
+        assert del_s.len() == 2
+        assert del_s[0] == "Sheet1" && del_s[1] == "Summary"
+        assert complete_with_session("sheet-delete ", s).len() == 3
+        assert complete("sheet ").len() == 0
+        assert cs_has(complete_with_session("she", s), "sheet-rename")
+
+        // Rename active Summary -> Totals; the cross-sheet formula still resolves.
+        let ren = execute(mut s, "sheet-rename Totals")
+        assert ren.diagnostics.len() == 0
+        assert ren.hints.sheet_changed
+        assert jget_str(ren.payload, "active") == "Totals"
+        cs_expect_number(s, "A1", 60.0)
+        assert engine.active_sheet_name(s.engine) == "Totals"
+
+        // Rename validation errors propagate without mutating.
+        let bad_ren = execute(mut s, "sheet-rename \" Bad\"")
+        cs_check_diag_code(bad_ren, "E_INVALID_SHEET_NAME")
+        let dup_ren = execute(mut s, "sheet-rename budget")
+        cs_check_diag_code(dup_ren, "E_DUPLICATE_SHEET")
+        assert engine.active_sheet_name(s.engine) == "Totals"
+
+        // Save and reload preserves sheets, values and the cross-sheet formula.
+        let saved = execute(mut s, "w multi.hemo")
+        assert saved.diagnostics.len() == 0
+        assert !s.dirty
+        let on_disk = effects.read_text("multi.hemo")?
+        assert on_disk.contains("sheet \"Sheet1\"")
+        assert on_disk.contains("sheet \"Budget\"")
+        assert on_disk.contains("sheet \"Totals\"")
+        assert on_disk.contains("formula \"=SUM(Budget!A1:A3)\"")
+
+        let reloaded = match open_session("multi.hemo") {
+            .Ok(sess) => sess
+            .Err(_) => {
+                assert false
+                CommandSession.empty()
+            }
+        }
+        let rnames = engine.sheet_names(reloaded.engine)
+        assert rnames.len() == 3
+        assert rnames[0] == "Sheet1" && rnames[1] == "Budget" && rnames[2] == "Totals"
+        // Loading resets the active sheet to index 0.
+        assert engine.active_sheet_name(reloaded.engine) == "Sheet1"
+        let s2 = reloaded
+        assert execute(mut s2, "sheet Totals").diagnostics.len() == 0
+        cs_expect_number(s2, "A1", 60.0)
+        assert execute(mut s2, "sheet Budget").diagnostics.len() == 0
+        cs_expect_number(s2, "A3", 30.0)
+
+        // Auto-naming skips existing names; duplicate names are rejected.
+        let auto = execute(mut s2, "sheet-new")
+        assert auto.diagnostics.len() == 0
+        assert jget_str(auto.payload, "active") == "Sheet2"
+        let dup_new = execute(mut s2, "sheet-new budget")
+        cs_check_diag_code(dup_new, "E_DUPLICATE_SHEET")
+
+        // Delete a sheet by name, then undo restores it with values and cross-sheet result.
+        let del = execute(mut s, "sheet-delete Budget")
+        assert del.diagnostics.len() == 0 && del.hints.sheet_changed
+        assert engine.sheet_names(s.engine).len() == 2
+        assert jlen(jget(del.payload, "sheets")) == 2
+        // The Totals formula now sees the missing sheet as #REF!.
+        match engine.cell_value(s.engine, cs_addr("A1")) {
+            .Error(e) => assert e == .Ref
+            _ => assert false
+        }
+        let undo_del = execute(mut s, "undo")
+        assert undo_del.diagnostics.len() == 0
+        assert undo_del.hints.sheet_changed
+        assert engine.sheet_names(s.engine).len() == 3
+        assert engine.active_sheet_name(s.engine) == "Totals"
+        cs_expect_number(s, "A1", 60.0)
+
+        // Delete the active sheet, then delete down to the last sheet; deleting the last fails.
+        assert execute(mut s, "sheet Totals").diagnostics.len() == 0
+        let del_active = execute(mut s, "sheet-delete")
+        assert del_active.diagnostics.len() == 0 && del_active.hints.sheet_changed
+        assert engine.sheet_names(s.engine).len() == 2
+        assert engine.active_sheet_name(s.engine) == "Budget"
+        let del_more = execute(mut s, "sheet-delete")
+        assert del_more.diagnostics.len() == 0
+        assert engine.sheet_names(s.engine).len() == 1
+        let del_last = execute(mut s, "sheet-delete")
+        cs_check_diag_code(del_last, E_LAST_SHEET)
+        assert engine.sheet_names(s.engine).len() == 1
+
+        // Rejected sheet commands report usage diagnostics.
+        cs_check_diag_code(execute(mut s, "sheet-rename"), E_USAGE)
+        cs_check_diag_code(execute(mut s, "sheet-delete Missing"), E_SHEET_NOT_FOUND)
+        cs_check_diag_code(execute(mut s, "sheet-next extra"), E_USAGE)
+        cs_check_diag_code(execute(mut s, "sheet-prev extra"), E_USAGE)
+
+        // Quoted completion for sheet names containing spaces, and no-op rename keeps dirty false.
+        let spaced = CommandSession.empty()
+        assert execute(mut spaced, "sheet-new \"Q1 Budget\"").diagnostics.len() == 0
+        assert execute(mut spaced, "w spaced.hemo").diagnostics.len() == 0
+        assert !spaced.dirty
+        let noop_ren = execute(mut spaced, "sheet-rename \"Q1 Budget\"")
+        assert noop_ren.diagnostics.len() == 0
+        assert noop_ren.mutations_applied == 0
+        assert !noop_ren.hints.sheet_changed
+        assert !spaced.dirty
+        let q_cands = complete_with_session("sheet Q", spaced)
+        assert q_cands.len() == 1 && q_cands[0] == "\"Q1 Budget\""
+        let q_quoted = complete_with_session("sheet \"Q", spaced)
+        assert q_quoted.len() == 1 && q_quoted[0] == "\"Q1 Budget\""
+        assert execute(mut spaced, "sheet Sheet1").diagnostics.len() == 0
+        let run_cmd: str = "sheet "
+        std.text.push(mut run_cmd, q_cands[0])
+        let switched = execute(mut spaced, run_cmd)
+        assert switched.diagnostics.len() == 0
+        assert engine.active_sheet_name(spaced.engine) == "Q1 Budget"
     }
 }

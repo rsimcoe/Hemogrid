@@ -264,12 +264,106 @@ test "codec: malformed addresses, literals and declarations fail loudly" {
     ct_expect_line(ds12, "E_INVALID_ROW", 3)
 }
 
-test "codec: sheet declaration is required and unique" {
+test "codec: sheet declaration is required and duplicates fail" {
     let ds = ct_parse_err("hemo 1\nA1: number 1\n")
-    ct_expect_line(ds, "E_SYNTAX", 1)
+    ct_expect_line(ds, "E_SYNTAX", 2)
 
-    let ds2 = ct_parse_err("hemo 1\nsheet \"A\"\nsheet \"B\"\n")
-    ct_expect_line(ds2, "E_SYNTAX", 3)
+    let ds_missing = ct_parse_err("hemo 1\n")
+    ct_expect_line(ds_missing, "E_SYNTAX", 1)
+
+    let ds2 = ct_parse_err("hemo 1\nsheet \"A\"\nsheet \"A\"\n")
+    ct_expect_line(ds2, "E_DUPLICATE_SHEET", 3)
+
+    let ds3 = ct_parse_err("hemo 1\nsheet \"Budget\"\nsheet \"budget\"\n")
+    ct_expect_line(ds3, "E_DUPLICATE_SHEET", 3)
+}
+
+test "codec: multi-sheet parse, canonical write and round trip" {
+    let wb = model.Workbook.new()
+    wb.sheets.clear()
+    let bold = model.Style { num_fmt: model.NumberFormat.General, bold: true, fill: .None, align: model.Alignment.Auto }
+    let currency = model.Style { num_fmt: model.NumberFormat.Currency, bold: false, fill: .None, align: model.Alignment.Auto }
+    let bold_id = wb.intern_style(bold)
+    let currency_id = wb.intern_style(currency)
+    let s0 = model.Sheet.new("Budget")
+    s0.inputs.insert(ct_addr("A1"), model.CellInput.Number(100.0))
+    s0.inputs.insert(ct_addr("A2"), model.CellInput.Formula("=A1*2"))
+    s0.styles.insert(ct_addr("A1"), bold_id)
+    s0.col_widths.insert(ct_addr("A1").col, 24)
+    let s1 = model.Sheet.new("Report")
+    s1.inputs.insert(ct_addr("B1"), model.CellInput.Formula("='Budget'!A1"))
+    s1.styles.insert(ct_addr("B1"), currency_id)
+    s1.col_widths.insert(ct_addr("B1").col, 20)
+    s1.row_heights.insert(ct_addr("B1").row, 24)
+    wb.sheets.push(s0)
+    wb.sheets.push(s1)
+
+    let expected = "hemo 1\nsheet \"Budget\"\n\nA1: number 100\nA2: formula \"=A1*2\"\nformat A1 bold\nwidth A 24\n\nsheet \"Report\"\n\nB1: formula \"='Budget'!A1\"\nformat B1 currency\nwidth B 20\nheight 1 24\n"
+    assert write_hemo(wb) == expected
+    let parsed = ct_parse_ok(expected)
+    assert parsed == wb
+    assert parsed.sheets.len() == 2
+    assert parsed.sheets[0].name == "Budget"
+    assert parsed.sheets[1].name == "Report"
+    assert parsed.active_sheet == 0
+    assert parsed.style_table.len() == 3
+    assert write_hemo(parsed) == expected
+}
+
+test "codec: three-sheet round trip with empty middle sheet" {
+    let wb = model.Workbook.new()
+    wb.sheets.clear()
+    let s0 = model.Sheet.new("Inputs")
+    s0.inputs.insert(ct_addr("A1"), model.CellInput.Number(10.0))
+    let s1 = model.Sheet.new("Notes")
+    let currency = model.Style { num_fmt: model.NumberFormat.Currency, bold: false, fill: .None, align: model.Alignment.Auto }
+    let currency_id = wb.intern_style(currency)
+    let s2 = model.Sheet.new("Summary")
+    s2.inputs.insert(ct_addr("B2"), model.CellInput.Formula("=Inputs!A1+1"))
+    s2.styles.insert(ct_addr("B2"), currency_id)
+    wb.sheets.push(s0)
+    wb.sheets.push(s1)
+    wb.sheets.push(s2)
+
+    let expected = "hemo 1\nsheet \"Inputs\"\n\nA1: number 10\n\nsheet \"Notes\"\n\nsheet \"Summary\"\n\nB2: formula \"=Inputs!A1+1\"\nformat B2 currency\n"
+    assert write_hemo(wb) == expected
+    let parsed = ct_parse_ok(expected)
+    assert parsed == wb
+    assert parsed.sheets.len() == 3
+    assert parsed.sheets[1].inputs.len() == 0
+    assert parsed.sheets[1].styles.len() == 0
+    assert write_hemo(parsed) == expected
+}
+
+test "codec: invalid and empty sheet names fail with E_INVALID_SHEET_NAME" {
+    let ds = ct_parse_err("hemo 1\nsheet \"\"\n")
+    ct_expect_line(ds, "E_INVALID_SHEET_NAME", 2)
+
+    let ds2 = ct_parse_err("hemo 1\nsheet \"   \"\n")
+    ct_expect_line(ds2, "E_INVALID_SHEET_NAME", 2)
+
+    let ds3 = ct_parse_err("hemo 1\nsheet \" lead\"\n")
+    ct_expect_line(ds3, "E_INVALID_SHEET_NAME", 2)
+
+    let ds4 = ct_parse_err("hemo 1\nsheet \"trail \"\n")
+    ct_expect_line(ds4, "E_INVALID_SHEET_NAME", 2)
+
+    let ds5 = ct_parse_err("hemo 1\nsheet \"a\\nb\"\n")
+    ct_expect_line(ds5, "E_INVALID_SHEET_NAME", 2)
+}
+
+test "codec: declarations before the first sheet declaration fail with E_SYNTAX" {
+    let ds = ct_parse_err("hemo 1\nA1: number 1\nsheet \"S\"\n")
+    ct_expect_line(ds, "E_SYNTAX", 2)
+
+    let ds2 = ct_parse_err("hemo 1\nformat A1 bold\nsheet \"S\"\n")
+    ct_expect_line(ds2, "E_SYNTAX", 2)
+
+    let ds3 = ct_parse_err("hemo 1\nwidth A 20\nsheet \"S\"\n")
+    ct_expect_line(ds3, "E_SYNTAX", 2)
+
+    let ds4 = ct_parse_err("hemo 1\nheight 1 20\nsheet \"S\"\n")
+    ct_expect_line(ds4, "E_SYNTAX", 2)
 }
 
 // ---------------------------------------------------------------------------

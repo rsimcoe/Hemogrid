@@ -298,7 +298,7 @@ Property-based tests, seeded generation and bounded model checking are preferred
 
 ### Included
 
-- One local workbook with a single active sheet; data structures are designed for multiple sheets later.
+- One local workbook with multiple sheets, an active sheet index and cross-sheet formula references (`Sheet2!A1`, `'Q1 Budget'!B2:B10`).
 - A sparse grid with keyboard-controlled, two-dimensional virtualization.
 - Text, number, boolean and formula cells.
 - The documented Excel-compatible formula subset, incremental recalculation, errors and circular-reference reporting.
@@ -315,7 +315,6 @@ Property-based tests, seeded generation and bounded model checking are preferred
 ### Deferred
 
 - Mouse or pointer interaction.
-- Multiple sheets and cross-sheet references.
 - Merged cells, tables, named ranges and dynamic arrays.
 - Row or column insertion and deletion with reference rewriting.
 - Cut with reference updates and autofill.

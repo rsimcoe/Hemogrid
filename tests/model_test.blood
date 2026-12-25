@@ -274,6 +274,65 @@ test "formula AST and mutation types" {
     assert located.span == .Some((0, 4))
 }
 
+test "sheet name validation and workbook sheet queries" {
+    let valid: Vec<str> = ["Sheet1", "Budget", "Q1 Budget", "A", "a b c"]
+    for s in valid {
+        assert is_valid_sheet_name(s)
+    }
+    let invalid: Vec<str> = ["", " ", "   ", " leading", "trailing ", "a\nb", "a\rb", "a\tb"]
+    for s in invalid {
+        assert !is_valid_sheet_name(s)
+    }
+
+    let wb = Workbook.new()
+    wb.sheets.clear()
+    let budget = Sheet.new("Budget")
+    let data = Sheet.new("Data")
+    let q1 = Sheet.new("Q1 Budget")
+    wb.sheets.push(budget)
+    wb.sheets.push(data)
+    wb.sheets.push(q1)
+    assert Workbook.sheet_count(wb) == 3
+    assert Workbook.find_sheet_index(wb, "Budget") == .Some(0)
+    assert Workbook.find_sheet_index(wb, "budget") == .Some(0)
+    assert Workbook.find_sheet_index(wb, "DATA") == .Some(1)
+    assert Workbook.find_sheet_index(wb, "q1 budget") == .Some(2)
+    assert Workbook.find_sheet_index(wb, "Missing") == .None
+    assert sheet_names_equal_ci("Budget", "bUdGeT")
+    assert !sheet_names_equal_ci("Budget", "Budgets")
+    let names = Workbook.sheet_names(wb)
+    assert names.len() == 3
+    assert names[0] == "Budget"
+    assert names[1] == "Data"
+    assert names[2] == "Q1 Budget"
+}
+
+test "cross-sheet formula AST and sheet primitive mutations" {
+    let ref_a = CellRef { col: 0, row: 0, abs_col: false, abs_row: false }
+    let ref_b = CellRef { col: 1, row: 1, abs_col: true, abs_row: false }
+    let a = Expr.SheetCellRef { sheet: "Data", cell: ref_a }
+    let b = Expr.SheetCellRef { sheet: "Data", cell: ref_a }
+    let c = Expr.SheetCellRef { sheet: "Budget", cell: ref_a }
+    assert a == b
+    assert a != c
+    let r1 = Expr.SheetRangeRef { sheet: "Q1 Budget", start: ref_a, end: ref_b }
+    let r2 = Expr.SheetRangeRef { sheet: "Q1 Budget", start: ref_a, end: ref_b }
+    let r3 = Expr.SheetRangeRef { sheet: "Other", start: ref_a, end: ref_b }
+    assert r1 == r2
+    assert r1 != r3
+    assert a != r1
+
+    let sheet = Sheet.new("Added")
+    let add = PrimitiveMutation.AddSheet { index: 1, sheet: sheet }
+    let add2 = PrimitiveMutation.AddSheet { index: 1, sheet: Sheet.new("Added") }
+    assert add == add2
+    let remove = PrimitiveMutation.RemoveSheet { index: 1 }
+    let rename = PrimitiveMutation.RenameSheet { sheet: 1, name: "Renamed" }
+    assert add != remove
+    assert remove != rename
+    assert rename != add
+}
+
 test "workbook and sheet equality" {
     let a = Workbook.new()
     let b = Workbook.new()
