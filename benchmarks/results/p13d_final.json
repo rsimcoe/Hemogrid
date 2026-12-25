@@ -1,0 +1,1426 @@
+{
+    "schema_version":  1,
+    "timestamp":  "2026-12-25T06:18:08.1703293Z",
+    "label":  "p13d_final",
+    "build_mode":  "release (opt=3, lto=thin)",
+    "hardware":  {
+                     "cpu_name":  "AMD Ryzen 7 3700X 8-Core Processor",
+                     "logical_cores":  16,
+                     "os_caption":  "Microsoft Windows 10 Home",
+                     "os_version":  "10.0.19045",
+                     "os_architecture":  "AMD64",
+                     "total_ram_mb":  16295
+                 },
+    "config":  {
+                   "exe_path":  "C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\hemo.exe",
+                   "iterations":  5,
+                   "warmup_runs":  1,
+                   "timeout_seconds":  120,
+                   "workbooks_dir":  "C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks",
+                   "workbooks_filter":  [
+
+                                        ]
+               },
+    "workbooks":  [
+                      {
+                          "name":  "w1_small_model",
+                          "key":  "w1",
+                          "description":  "Small 12-month multi-sheet model (~1,000 cells, ~350 formulas, 3 sheets)",
+                          "path":  "C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks\\w1_small_model.hemo",
+                          "status":  "ok",
+                          "file_bytes":  31284,
+                          "gzip_bytes":  5935,
+                          "line_count":  1054,
+                          "file_kb":  30.55,
+                          "gzip_kb":  5.8,
+                          "ops":  {
+                                      "check":  {
+                                                    "command":  "check C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks\\w1_small_model.hemo",
+                                                    "iterations":  5,
+                                                    "warmup_runs":  1,
+                                                    "timeout_seconds":  120,
+                                                    "all_ok":  true,
+                                                    "any_timed_out":  false,
+                                                    "exit_codes":  [
+                                                                       0,
+                                                                       0,
+                                                                       0,
+                                                                       0,
+                                                                       0
+                                                                   ],
+                                                    "wall_ms_median":  30.68,
+                                                    "wall_ms_min":  28.38,
+                                                    "wall_ms_max":  45.87,
+                                                    "cpu_ms_median":  15.62,
+                                                    "cpu_ms_min":  15.62,
+                                                    "peak_ram_mb_median":  7.55,
+                                                    "peak_ram_mb_max":  7.56,
+                                                    "warmup":  {
+                                                                   "wall_ms":  75.49,
+                                                                   "cpu_ms":  15.62,
+                                                                   "peak_ram_mb":  7.54,
+                                                                   "timed_out":  false,
+                                                                   "exit_code":  0,
+                                                                   "stdout_bytes":  302,
+                                                                   "stderr_bytes":  0,
+                                                                   "stderr_preview":  ""
+                                                               },
+                                                    "runs":  [
+                                                                 {
+                                                                     "wall_ms":  45.87,
+                                                                     "cpu_ms":  46.88,
+                                                                     "peak_ram_mb":  7.55,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  302,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 },
+                                                                 {
+                                                                     "wall_ms":  28.38,
+                                                                     "cpu_ms":  15.62,
+                                                                     "peak_ram_mb":  7.56,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  302,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 },
+                                                                 {
+                                                                     "wall_ms":  31.56,
+                                                                     "cpu_ms":  15.62,
+                                                                     "peak_ram_mb":  7.54,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  302,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 },
+                                                                 {
+                                                                     "wall_ms":  30.68,
+                                                                     "cpu_ms":  15.62,
+                                                                     "peak_ram_mb":  7.55,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  302,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 },
+                                                                 {
+                                                                     "wall_ms":  30.6,
+                                                                     "cpu_ms":  15.62,
+                                                                     "peak_ram_mb":  7.56,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  302,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 }
+                                                             ]
+                                                },
+                                      "read":  {
+                                                   "command":  "read C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks\\w1_small_model.hemo",
+                                                   "iterations":  5,
+                                                   "warmup_runs":  1,
+                                                   "timeout_seconds":  120,
+                                                   "all_ok":  true,
+                                                   "any_timed_out":  false,
+                                                   "exit_codes":  [
+                                                                      0,
+                                                                      0,
+                                                                      0,
+                                                                      0,
+                                                                      0
+                                                                  ],
+                                                   "wall_ms_median":  31.23,
+                                                   "wall_ms_min":  30.5,
+                                                   "wall_ms_max":  31.58,
+                                                   "cpu_ms_median":  15.62,
+                                                   "cpu_ms_min":  15.62,
+                                                   "peak_ram_mb_median":  7.57,
+                                                   "peak_ram_mb_max":  7.58,
+                                                   "warmup":  {
+                                                                  "wall_ms":  40.32,
+                                                                  "cpu_ms":  0,
+                                                                  "peak_ram_mb":  7.56,
+                                                                  "timed_out":  false,
+                                                                  "exit_code":  0,
+                                                                  "stdout_bytes":  350,
+                                                                  "stderr_bytes":  0,
+                                                                  "stderr_preview":  ""
+                                                              },
+                                                   "runs":  [
+                                                                {
+                                                                    "wall_ms":  30.5,
+                                                                    "cpu_ms":  15.62,
+                                                                    "peak_ram_mb":  7.57,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  350,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                                {
+                                                                    "wall_ms":  31.23,
+                                                                    "cpu_ms":  15.62,
+                                                                    "peak_ram_mb":  7.58,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  350,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                                {
+                                                                    "wall_ms":  31.58,
+                                                                    "cpu_ms":  15.62,
+                                                                    "peak_ram_mb":  7.58,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  350,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                                {
+                                                                    "wall_ms":  30.72,
+                                                                    "cpu_ms":  15.62,
+                                                                    "peak_ram_mb":  7.57,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  350,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                                {
+                                                                    "wall_ms":  31.26,
+                                                                    "cpu_ms":  15.62,
+                                                                    "peak_ram_mb":  7.57,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  350,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                }
+                                                            ]
+                                               },
+                                      "read_range":  {
+                                                         "command":  "read C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks\\w1_small_model.hemo --range A1:D50",
+                                                         "iterations":  5,
+                                                         "warmup_runs":  1,
+                                                         "timeout_seconds":  120,
+                                                         "all_ok":  true,
+                                                         "any_timed_out":  false,
+                                                         "exit_codes":  [
+                                                                            0,
+                                                                            0,
+                                                                            0,
+                                                                            0,
+                                                                            0
+                                                                        ],
+                                                         "wall_ms_median":  30.14,
+                                                         "wall_ms_min":  29.52,
+                                                         "wall_ms_max":  40.95,
+                                                         "cpu_ms_median":  15.62,
+                                                         "cpu_ms_min":  0,
+                                                         "peak_ram_mb_median":  7.79,
+                                                         "peak_ram_mb_max":  7.79,
+                                                         "warmup":  {
+                                                                        "wall_ms":  29.36,
+                                                                        "cpu_ms":  31.25,
+                                                                        "peak_ram_mb":  7.79,
+                                                                        "timed_out":  false,
+                                                                        "exit_code":  0,
+                                                                        "stdout_bytes":  31788,
+                                                                        "stderr_bytes":  0,
+                                                                        "stderr_preview":  ""
+                                                                    },
+                                                         "runs":  [
+                                                                      {
+                                                                          "wall_ms":  29.52,
+                                                                          "cpu_ms":  31.25,
+                                                                          "peak_ram_mb":  7.79,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  31788,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      },
+                                                                      {
+                                                                          "wall_ms":  30.14,
+                                                                          "cpu_ms":  15.62,
+                                                                          "peak_ram_mb":  7.79,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  31788,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      },
+                                                                      {
+                                                                          "wall_ms":  31.69,
+                                                                          "cpu_ms":  15.62,
+                                                                          "peak_ram_mb":  7.79,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  31788,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      },
+                                                                      {
+                                                                          "wall_ms":  30.1,
+                                                                          "cpu_ms":  15.62,
+                                                                          "peak_ram_mb":  7.78,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  31788,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      },
+                                                                      {
+                                                                          "wall_ms":  40.95,
+                                                                          "cpu_ms":  0,
+                                                                          "peak_ram_mb":  7.78,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  31788,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      }
+                                                                  ]
+                                                     },
+                                      "mutate":  {
+                                                     "command":  "mutate C:\\Users\\rober\\AppData\\Local\\Temp\\hemogrid_perf_8e572c59f5c24bd49a9e34e17aeb9f98\\w1_small_model.mutate.hemo --cmd \"set A1 999\"",
+                                                     "iterations":  5,
+                                                     "warmup_runs":  1,
+                                                     "timeout_seconds":  120,
+                                                     "all_ok":  true,
+                                                     "any_timed_out":  false,
+                                                     "exit_codes":  [
+                                                                        0,
+                                                                        0,
+                                                                        0,
+                                                                        0,
+                                                                        0
+                                                                    ],
+                                                     "wall_ms_median":  45.3,
+                                                     "wall_ms_min":  44.47,
+                                                     "wall_ms_max":  46,
+                                                     "cpu_ms_median":  0,
+                                                     "cpu_ms_min":  0,
+                                                     "peak_ram_mb_median":  7.79,
+                                                     "peak_ram_mb_max":  7.79,
+                                                     "warmup":  {
+                                                                    "wall_ms":  46.2,
+                                                                    "cpu_ms":  31.25,
+                                                                    "peak_ram_mb":  7.73,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  448,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                     "runs":  [
+                                                                  {
+                                                                      "wall_ms":  44.71,
+                                                                      "cpu_ms":  31.25,
+                                                                      "peak_ram_mb":  7.79,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  448,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  },
+                                                                  {
+                                                                      "wall_ms":  44.47,
+                                                                      "cpu_ms":  0,
+                                                                      "peak_ram_mb":  7.79,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  448,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  },
+                                                                  {
+                                                                      "wall_ms":  45.42,
+                                                                      "cpu_ms":  0,
+                                                                      "peak_ram_mb":  7.79,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  448,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  },
+                                                                  {
+                                                                      "wall_ms":  46,
+                                                                      "cpu_ms":  0,
+                                                                      "peak_ram_mb":  7.74,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  448,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  },
+                                                                  {
+                                                                      "wall_ms":  45.3,
+                                                                      "cpu_ms":  0,
+                                                                      "peak_ram_mb":  7.79,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  448,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  }
+                                                              ]
+                                                 }
+                                  }
+                      },
+                      {
+                          "name":  "w2_medium_model",
+                          "key":  "w2",
+                          "description":  "Medium 4-sheet model (~10,000 cells, ~2,500 formulas, 500+ range formulas)",
+                          "path":  "C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks\\w2_medium_model.hemo",
+                          "status":  "ok",
+                          "file_bytes":  297118,
+                          "gzip_bytes":  52195,
+                          "line_count":  10972,
+                          "file_kb":  290.15,
+                          "gzip_kb":  50.97,
+                          "ops":  {
+                                      "check":  {
+                                                    "command":  "check C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks\\w2_medium_model.hemo",
+                                                    "iterations":  5,
+                                                    "warmup_runs":  1,
+                                                    "timeout_seconds":  120,
+                                                    "all_ok":  true,
+                                                    "any_timed_out":  false,
+                                                    "exit_codes":  [
+                                                                       0,
+                                                                       0,
+                                                                       0,
+                                                                       0,
+                                                                       0
+                                                                   ],
+                                                    "wall_ms_median":  62.7,
+                                                    "wall_ms_min":  61.74,
+                                                    "wall_ms_max":  62.9,
+                                                    "cpu_ms_median":  46.88,
+                                                    "cpu_ms_min":  31.25,
+                                                    "peak_ram_mb_median":  14.08,
+                                                    "peak_ram_mb_max":  14.19,
+                                                    "warmup":  {
+                                                                   "wall_ms":  62.99,
+                                                                   "cpu_ms":  46.88,
+                                                                   "peak_ram_mb":  14.04,
+                                                                   "timed_out":  false,
+                                                                   "exit_code":  0,
+                                                                   "stdout_bytes":  310,
+                                                                   "stderr_bytes":  0,
+                                                                   "stderr_preview":  ""
+                                                               },
+                                                    "runs":  [
+                                                                 {
+                                                                     "wall_ms":  61.74,
+                                                                     "cpu_ms":  46.88,
+                                                                     "peak_ram_mb":  14.16,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  310,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 },
+                                                                 {
+                                                                     "wall_ms":  62.34,
+                                                                     "cpu_ms":  46.88,
+                                                                     "peak_ram_mb":  14.04,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  310,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 },
+                                                                 {
+                                                                     "wall_ms":  62.74,
+                                                                     "cpu_ms":  31.25,
+                                                                     "peak_ram_mb":  14.02,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  310,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 },
+                                                                 {
+                                                                     "wall_ms":  62.9,
+                                                                     "cpu_ms":  46.88,
+                                                                     "peak_ram_mb":  14.08,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  310,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 },
+                                                                 {
+                                                                     "wall_ms":  62.7,
+                                                                     "cpu_ms":  46.88,
+                                                                     "peak_ram_mb":  14.19,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  310,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 }
+                                                             ]
+                                                },
+                                      "read":  {
+                                                   "command":  "read C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks\\w2_medium_model.hemo",
+                                                   "iterations":  5,
+                                                   "warmup_runs":  1,
+                                                   "timeout_seconds":  120,
+                                                   "all_ok":  true,
+                                                   "any_timed_out":  false,
+                                                   "exit_codes":  [
+                                                                      0,
+                                                                      0,
+                                                                      0,
+                                                                      0,
+                                                                      0
+                                                                  ],
+                                                   "wall_ms_median":  61.66,
+                                                   "wall_ms_min":  60.51,
+                                                   "wall_ms_max":  63.1,
+                                                   "cpu_ms_median":  46.88,
+                                                   "cpu_ms_min":  46.88,
+                                                   "peak_ram_mb_median":  14.13,
+                                                   "peak_ram_mb_max":  14.14,
+                                                   "warmup":  {
+                                                                  "wall_ms":  61.65,
+                                                                  "cpu_ms":  109.38,
+                                                                  "peak_ram_mb":  14.19,
+                                                                  "timed_out":  false,
+                                                                  "exit_code":  0,
+                                                                  "stdout_bytes":  357,
+                                                                  "stderr_bytes":  0,
+                                                                  "stderr_preview":  ""
+                                                              },
+                                                   "runs":  [
+                                                                {
+                                                                    "wall_ms":  61.58,
+                                                                    "cpu_ms":  46.88,
+                                                                    "peak_ram_mb":  14.12,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  357,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                                {
+                                                                    "wall_ms":  60.51,
+                                                                    "cpu_ms":  46.88,
+                                                                    "peak_ram_mb":  14.13,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  357,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                                {
+                                                                    "wall_ms":  62.18,
+                                                                    "cpu_ms":  46.88,
+                                                                    "peak_ram_mb":  13.97,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  357,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                                {
+                                                                    "wall_ms":  63.1,
+                                                                    "cpu_ms":  46.88,
+                                                                    "peak_ram_mb":  14.14,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  357,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                                {
+                                                                    "wall_ms":  61.66,
+                                                                    "cpu_ms":  46.88,
+                                                                    "peak_ram_mb":  14.14,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  357,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                }
+                                                            ]
+                                               },
+                                      "read_range":  {
+                                                         "command":  "read C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks\\w2_medium_model.hemo --range A1:D50",
+                                                         "iterations":  5,
+                                                         "warmup_runs":  1,
+                                                         "timeout_seconds":  120,
+                                                         "all_ok":  true,
+                                                         "any_timed_out":  false,
+                                                         "exit_codes":  [
+                                                                            0,
+                                                                            0,
+                                                                            0,
+                                                                            0,
+                                                                            0
+                                                                        ],
+                                                         "wall_ms_median":  61.84,
+                                                         "wall_ms_min":  60.79,
+                                                         "wall_ms_max":  62.88,
+                                                         "cpu_ms_median":  46.88,
+                                                         "cpu_ms_min":  46.88,
+                                                         "peak_ram_mb_median":  14.25,
+                                                         "peak_ram_mb_max":  14.36,
+                                                         "warmup":  {
+                                                                        "wall_ms":  61.17,
+                                                                        "cpu_ms":  109.38,
+                                                                        "peak_ram_mb":  14.14,
+                                                                        "timed_out":  false,
+                                                                        "exit_code":  0,
+                                                                        "stdout_bytes":  40569,
+                                                                        "stderr_bytes":  0,
+                                                                        "stderr_preview":  ""
+                                                                    },
+                                                         "runs":  [
+                                                                      {
+                                                                          "wall_ms":  61.84,
+                                                                          "cpu_ms":  46.88,
+                                                                          "peak_ram_mb":  14.16,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  40569,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      },
+                                                                      {
+                                                                          "wall_ms":  62.88,
+                                                                          "cpu_ms":  46.88,
+                                                                          "peak_ram_mb":  14.33,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  40569,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      },
+                                                                      {
+                                                                          "wall_ms":  61.13,
+                                                                          "cpu_ms":  62.5,
+                                                                          "peak_ram_mb":  14.17,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  40569,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      },
+                                                                      {
+                                                                          "wall_ms":  62.78,
+                                                                          "cpu_ms":  46.88,
+                                                                          "peak_ram_mb":  14.36,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  40569,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      },
+                                                                      {
+                                                                          "wall_ms":  60.79,
+                                                                          "cpu_ms":  46.88,
+                                                                          "peak_ram_mb":  14.25,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  40569,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      }
+                                                                  ]
+                                                     },
+                                      "mutate":  {
+                                                     "command":  "mutate C:\\Users\\rober\\AppData\\Local\\Temp\\hemogrid_perf_8e572c59f5c24bd49a9e34e17aeb9f98\\w2_medium_model.mutate.hemo --cmd \"set A1 999\"",
+                                                     "iterations":  5,
+                                                     "warmup_runs":  1,
+                                                     "timeout_seconds":  120,
+                                                     "all_ok":  true,
+                                                     "any_timed_out":  false,
+                                                     "exit_codes":  [
+                                                                        0,
+                                                                        0,
+                                                                        0,
+                                                                        0,
+                                                                        0
+                                                                    ],
+                                                     "wall_ms_median":  76.09,
+                                                     "wall_ms_min":  75.22,
+                                                     "wall_ms_max":  76.49,
+                                                     "cpu_ms_median":  31.25,
+                                                     "cpu_ms_min":  31.25,
+                                                     "peak_ram_mb_median":  14.74,
+                                                     "peak_ram_mb_max":  14.83,
+                                                     "warmup":  {
+                                                                    "wall_ms":  74.5,
+                                                                    "cpu_ms":  31.25,
+                                                                    "peak_ram_mb":  14.88,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  450,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                     "runs":  [
+                                                                  {
+                                                                      "wall_ms":  75.22,
+                                                                      "cpu_ms":  46.88,
+                                                                      "peak_ram_mb":  14.74,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  450,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  },
+                                                                  {
+                                                                      "wall_ms":  76.09,
+                                                                      "cpu_ms":  31.25,
+                                                                      "peak_ram_mb":  14.83,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  450,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  },
+                                                                  {
+                                                                      "wall_ms":  75.5,
+                                                                      "cpu_ms":  31.25,
+                                                                      "peak_ram_mb":  14.73,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  450,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  },
+                                                                  {
+                                                                      "wall_ms":  76.33,
+                                                                      "cpu_ms":  46.88,
+                                                                      "peak_ram_mb":  14.8,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  450,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  },
+                                                                  {
+                                                                      "wall_ms":  76.49,
+                                                                      "cpu_ms":  31.25,
+                                                                      "peak_ram_mb":  14.73,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  450,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  }
+                                                              ]
+                                                 }
+                                  }
+                      },
+                      {
+                          "name":  "w3_large_dataset",
+                          "key":  "w3",
+                          "description":  "Large 25k-row dataset (~100,000 cells + 250 rollup formulas, 2 sheets)",
+                          "path":  "C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks\\w3_large_dataset.hemo",
+                          "status":  "ok",
+                          "file_bytes":  2198825,
+                          "gzip_bytes":  425028,
+                          "line_count":  100517,
+                          "file_kb":  2147.29,
+                          "gzip_kb":  415.07,
+                          "ops":  {
+                                      "check":  {
+                                                    "command":  "check C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks\\w3_large_dataset.hemo",
+                                                    "iterations":  5,
+                                                    "warmup_runs":  1,
+                                                    "timeout_seconds":  120,
+                                                    "all_ok":  true,
+                                                    "any_timed_out":  false,
+                                                    "exit_codes":  [
+                                                                       0,
+                                                                       0,
+                                                                       0,
+                                                                       0,
+                                                                       0
+                                                                   ],
+                                                    "wall_ms_median":  575.12,
+                                                    "wall_ms_min":  561.03,
+                                                    "wall_ms_max":  591.29,
+                                                    "cpu_ms_median":  562.5,
+                                                    "cpu_ms_min":  546.88,
+                                                    "peak_ram_mb_median":  129.98,
+                                                    "peak_ram_mb_max":  130.05,
+                                                    "warmup":  {
+                                                                   "wall_ms":  602.21,
+                                                                   "cpu_ms":  562.5,
+                                                                   "peak_ram_mb":  130.16,
+                                                                   "timed_out":  false,
+                                                                   "exit_code":  0,
+                                                                   "stdout_bytes":  284,
+                                                                   "stderr_bytes":  0,
+                                                                   "stderr_preview":  ""
+                                                               },
+                                                    "runs":  [
+                                                                 {
+                                                                     "wall_ms":  561.03,
+                                                                     "cpu_ms":  546.88,
+                                                                     "peak_ram_mb":  130.05,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  284,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 },
+                                                                 {
+                                                                     "wall_ms":  576.33,
+                                                                     "cpu_ms":  562.5,
+                                                                     "peak_ram_mb":  129.91,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  284,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 },
+                                                                 {
+                                                                     "wall_ms":  562.46,
+                                                                     "cpu_ms":  546.88,
+                                                                     "peak_ram_mb":  129.98,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  284,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 },
+                                                                 {
+                                                                     "wall_ms":  575.12,
+                                                                     "cpu_ms":  562.5,
+                                                                     "peak_ram_mb":  129.98,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  284,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 },
+                                                                 {
+                                                                     "wall_ms":  591.29,
+                                                                     "cpu_ms":  562.5,
+                                                                     "peak_ram_mb":  129.58,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  284,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 }
+                                                             ]
+                                                },
+                                      "read":  {
+                                                   "command":  "read C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks\\w3_large_dataset.hemo",
+                                                   "iterations":  5,
+                                                   "warmup_runs":  1,
+                                                   "timeout_seconds":  120,
+                                                   "all_ok":  true,
+                                                   "any_timed_out":  false,
+                                                   "exit_codes":  [
+                                                                      0,
+                                                                      0,
+                                                                      0,
+                                                                      0,
+                                                                      0
+                                                                  ],
+                                                   "wall_ms_median":  576.19,
+                                                   "wall_ms_min":  562.6,
+                                                   "wall_ms_max":  580.17,
+                                                   "cpu_ms_median":  562.5,
+                                                   "cpu_ms_min":  546.88,
+                                                   "peak_ram_mb_median":  129.82,
+                                                   "peak_ram_mb_max":  130.25,
+                                                   "warmup":  {
+                                                                  "wall_ms":  574.29,
+                                                                  "cpu_ms":  546.88,
+                                                                  "peak_ram_mb":  130.07,
+                                                                  "timed_out":  false,
+                                                                  "exit_code":  0,
+                                                                  "stdout_bytes":  335,
+                                                                  "stderr_bytes":  0,
+                                                                  "stderr_preview":  ""
+                                                              },
+                                                   "runs":  [
+                                                                {
+                                                                    "wall_ms":  576.19,
+                                                                    "cpu_ms":  562.5,
+                                                                    "peak_ram_mb":  129.62,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  335,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                                {
+                                                                    "wall_ms":  562.6,
+                                                                    "cpu_ms":  546.88,
+                                                                    "peak_ram_mb":  129.99,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  335,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                                {
+                                                                    "wall_ms":  578.57,
+                                                                    "cpu_ms":  578.12,
+                                                                    "peak_ram_mb":  129.82,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  335,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                                {
+                                                                    "wall_ms":  580.17,
+                                                                    "cpu_ms":  578.12,
+                                                                    "peak_ram_mb":  130.25,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  335,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                                {
+                                                                    "wall_ms":  575.08,
+                                                                    "cpu_ms":  546.88,
+                                                                    "peak_ram_mb":  129.52,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  335,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                }
+                                                            ]
+                                               },
+                                      "read_range":  {
+                                                         "command":  "read C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks\\w3_large_dataset.hemo --range A1:D50",
+                                                         "iterations":  5,
+                                                         "warmup_runs":  1,
+                                                         "timeout_seconds":  120,
+                                                         "all_ok":  true,
+                                                         "any_timed_out":  false,
+                                                         "exit_codes":  [
+                                                                            0,
+                                                                            0,
+                                                                            0,
+                                                                            0,
+                                                                            0
+                                                                        ],
+                                                         "wall_ms_median":  575.64,
+                                                         "wall_ms_min":  561.5,
+                                                         "wall_ms_max":  588.6,
+                                                         "cpu_ms_median":  546.88,
+                                                         "cpu_ms_min":  546.88,
+                                                         "peak_ram_mb_median":  129.77,
+                                                         "peak_ram_mb_max":  129.95,
+                                                         "warmup":  {
+                                                                        "wall_ms":  569.53,
+                                                                        "cpu_ms":  531.25,
+                                                                        "peak_ram_mb":  129.79,
+                                                                        "timed_out":  false,
+                                                                        "exit_code":  0,
+                                                                        "stdout_bytes":  39148,
+                                                                        "stderr_bytes":  0,
+                                                                        "stderr_preview":  ""
+                                                                    },
+                                                         "runs":  [
+                                                                      {
+                                                                          "wall_ms":  575.64,
+                                                                          "cpu_ms":  546.88,
+                                                                          "peak_ram_mb":  129.77,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  39148,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      },
+                                                                      {
+                                                                          "wall_ms":  575.3,
+                                                                          "cpu_ms":  546.88,
+                                                                          "peak_ram_mb":  129.88,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  39148,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      },
+                                                                      {
+                                                                          "wall_ms":  577.67,
+                                                                          "cpu_ms":  546.88,
+                                                                          "peak_ram_mb":  129.58,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  39148,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      },
+                                                                      {
+                                                                          "wall_ms":  588.6,
+                                                                          "cpu_ms":  562.5,
+                                                                          "peak_ram_mb":  129.61,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  39148,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      },
+                                                                      {
+                                                                          "wall_ms":  561.5,
+                                                                          "cpu_ms":  593.75,
+                                                                          "peak_ram_mb":  129.95,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  39148,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      }
+                                                                  ]
+                                                     },
+                                      "mutate":  {
+                                                     "command":  "mutate C:\\Users\\rober\\AppData\\Local\\Temp\\hemogrid_perf_8e572c59f5c24bd49a9e34e17aeb9f98\\w3_large_dataset.mutate.hemo --cmd \"set A1 999\"",
+                                                     "iterations":  5,
+                                                     "warmup_runs":  1,
+                                                     "timeout_seconds":  120,
+                                                     "all_ok":  true,
+                                                     "any_timed_out":  false,
+                                                     "exit_codes":  [
+                                                                        0,
+                                                                        0,
+                                                                        0,
+                                                                        0,
+                                                                        0
+                                                                    ],
+                                                     "wall_ms_median":  607.52,
+                                                     "wall_ms_min":  604.77,
+                                                     "wall_ms_max":  620.07,
+                                                     "cpu_ms_median":  578.12,
+                                                     "cpu_ms_min":  562.5,
+                                                     "peak_ram_mb_median":  129.73,
+                                                     "peak_ram_mb_max":  129.98,
+                                                     "warmup":  {
+                                                                    "wall_ms":  618.6,
+                                                                    "cpu_ms":  562.5,
+                                                                    "peak_ram_mb":  130.23,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  452,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                     "runs":  [
+                                                                  {
+                                                                      "wall_ms":  604.77,
+                                                                      "cpu_ms":  656.25,
+                                                                      "peak_ram_mb":  129.73,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  452,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  },
+                                                                  {
+                                                                      "wall_ms":  605.49,
+                                                                      "cpu_ms":  578.12,
+                                                                      "peak_ram_mb":  129.65,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  452,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  },
+                                                                  {
+                                                                      "wall_ms":  620.07,
+                                                                      "cpu_ms":  562.5,
+                                                                      "peak_ram_mb":  129.55,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  452,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  },
+                                                                  {
+                                                                      "wall_ms":  619.05,
+                                                                      "cpu_ms":  593.75,
+                                                                      "peak_ram_mb":  129.95,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  452,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  },
+                                                                  {
+                                                                      "wall_ms":  607.52,
+                                                                      "cpu_ms":  578.12,
+                                                                      "peak_ram_mb":  129.98,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  452,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  }
+                                                              ]
+                                                 }
+                                  }
+                      },
+                      {
+                          "name":  "w4_deep_chain",
+                          "key":  "w4",
+                          "description":  "Deep 5,000-formula dependency chain + 200 range subscriptions",
+                          "path":  "C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks\\w4_deep_chain.hemo",
+                          "status":  "ok",
+                          "file_bytes":  133939,
+                          "gzip_bytes":  25859,
+                          "line_count":  5206,
+                          "file_kb":  130.8,
+                          "gzip_kb":  25.25,
+                          "ops":  {
+                                      "check":  {
+                                                    "command":  "check C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks\\w4_deep_chain.hemo",
+                                                    "iterations":  5,
+                                                    "warmup_runs":  1,
+                                                    "timeout_seconds":  120,
+                                                    "all_ok":  true,
+                                                    "any_timed_out":  false,
+                                                    "exit_codes":  [
+                                                                       0,
+                                                                       0,
+                                                                       0,
+                                                                       0,
+                                                                       0
+                                                                   ],
+                                                    "wall_ms_median":  109.67,
+                                                    "wall_ms_min":  108.43,
+                                                    "wall_ms_max":  110.33,
+                                                    "cpu_ms_median":  93.75,
+                                                    "cpu_ms_min":  78.12,
+                                                    "peak_ram_mb_median":  37.73,
+                                                    "peak_ram_mb_max":  37.84,
+                                                    "warmup":  {
+                                                                   "wall_ms":  117.14,
+                                                                   "cpu_ms":  93.75,
+                                                                   "peak_ram_mb":  37.8,
+                                                                   "timed_out":  false,
+                                                                   "exit_code":  0,
+                                                                   "stdout_bytes":  272,
+                                                                   "stderr_bytes":  0,
+                                                                   "stderr_preview":  ""
+                                                               },
+                                                    "runs":  [
+                                                                 {
+                                                                     "wall_ms":  109.41,
+                                                                     "cpu_ms":  78.12,
+                                                                     "peak_ram_mb":  37.73,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  272,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 },
+                                                                 {
+                                                                     "wall_ms":  109.74,
+                                                                     "cpu_ms":  93.75,
+                                                                     "peak_ram_mb":  37.84,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  272,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 },
+                                                                 {
+                                                                     "wall_ms":  109.67,
+                                                                     "cpu_ms":  93.75,
+                                                                     "peak_ram_mb":  37.8,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  272,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 },
+                                                                 {
+                                                                     "wall_ms":  110.33,
+                                                                     "cpu_ms":  93.75,
+                                                                     "peak_ram_mb":  37.72,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  272,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 },
+                                                                 {
+                                                                     "wall_ms":  108.43,
+                                                                     "cpu_ms":  93.75,
+                                                                     "peak_ram_mb":  37.68,
+                                                                     "timed_out":  false,
+                                                                     "exit_code":  0,
+                                                                     "stdout_bytes":  272,
+                                                                     "stderr_bytes":  0,
+                                                                     "stderr_preview":  ""
+                                                                 }
+                                                             ]
+                                                },
+                                      "read":  {
+                                                   "command":  "read C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks\\w4_deep_chain.hemo",
+                                                   "iterations":  5,
+                                                   "warmup_runs":  1,
+                                                   "timeout_seconds":  120,
+                                                   "all_ok":  true,
+                                                   "any_timed_out":  false,
+                                                   "exit_codes":  [
+                                                                      0,
+                                                                      0,
+                                                                      0,
+                                                                      0,
+                                                                      0
+                                                                  ],
+                                                   "wall_ms_median":  110.28,
+                                                   "wall_ms_min":  107.72,
+                                                   "wall_ms_max":  123.92,
+                                                   "cpu_ms_median":  93.75,
+                                                   "cpu_ms_min":  78.12,
+                                                   "peak_ram_mb_median":  37.81,
+                                                   "peak_ram_mb_max":  37.83,
+                                                   "warmup":  {
+                                                                  "wall_ms":  121.81,
+                                                                  "cpu_ms":  93.75,
+                                                                  "peak_ram_mb":  37.72,
+                                                                  "timed_out":  false,
+                                                                  "exit_code":  0,
+                                                                  "stdout_bytes":  322,
+                                                                  "stderr_bytes":  0,
+                                                                  "stderr_preview":  ""
+                                                              },
+                                                   "runs":  [
+                                                                {
+                                                                    "wall_ms":  107.72,
+                                                                    "cpu_ms":  78.12,
+                                                                    "peak_ram_mb":  37.83,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  322,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                                {
+                                                                    "wall_ms":  110.28,
+                                                                    "cpu_ms":  93.75,
+                                                                    "peak_ram_mb":  37.81,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  322,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                                {
+                                                                    "wall_ms":  120.97,
+                                                                    "cpu_ms":  93.75,
+                                                                    "peak_ram_mb":  37.78,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  322,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                                {
+                                                                    "wall_ms":  123.92,
+                                                                    "cpu_ms":  109.38,
+                                                                    "peak_ram_mb":  37.82,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  322,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                                {
+                                                                    "wall_ms":  110,
+                                                                    "cpu_ms":  140.62,
+                                                                    "peak_ram_mb":  37.7,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  322,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                }
+                                                            ]
+                                               },
+                                      "read_range":  {
+                                                         "command":  "read C:\\Users\\rober\\OneDrive\\Documents\\blood_excel\\benchmarks\\workbooks\\w4_deep_chain.hemo --range A1:D50",
+                                                         "iterations":  5,
+                                                         "warmup_runs":  1,
+                                                         "timeout_seconds":  120,
+                                                         "all_ok":  true,
+                                                         "any_timed_out":  false,
+                                                         "exit_codes":  [
+                                                                            0,
+                                                                            0,
+                                                                            0,
+                                                                            0,
+                                                                            0
+                                                                        ],
+                                                         "wall_ms_median":  111.12,
+                                                         "wall_ms_min":  109.19,
+                                                         "wall_ms_max":  121.25,
+                                                         "cpu_ms_median":  93.75,
+                                                         "cpu_ms_min":  78.12,
+                                                         "peak_ram_mb_median":  37.76,
+                                                         "peak_ram_mb_max":  37.85,
+                                                         "warmup":  {
+                                                                        "wall_ms":  123.65,
+                                                                        "cpu_ms":  93.75,
+                                                                        "peak_ram_mb":  37.75,
+                                                                        "timed_out":  false,
+                                                                        "exit_code":  0,
+                                                                        "stdout_bytes":  20781,
+                                                                        "stderr_bytes":  0,
+                                                                        "stderr_preview":  ""
+                                                                    },
+                                                         "runs":  [
+                                                                      {
+                                                                          "wall_ms":  109.19,
+                                                                          "cpu_ms":  78.12,
+                                                                          "peak_ram_mb":  37.69,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  20781,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      },
+                                                                      {
+                                                                          "wall_ms":  120.99,
+                                                                          "cpu_ms":  78.12,
+                                                                          "peak_ram_mb":  37.82,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  20781,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      },
+                                                                      {
+                                                                          "wall_ms":  111.12,
+                                                                          "cpu_ms":  93.75,
+                                                                          "peak_ram_mb":  37.72,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  20781,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      },
+                                                                      {
+                                                                          "wall_ms":  109.56,
+                                                                          "cpu_ms":  156.25,
+                                                                          "peak_ram_mb":  37.85,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  20781,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      },
+                                                                      {
+                                                                          "wall_ms":  121.25,
+                                                                          "cpu_ms":  140.62,
+                                                                          "peak_ram_mb":  37.76,
+                                                                          "timed_out":  false,
+                                                                          "exit_code":  0,
+                                                                          "stdout_bytes":  20781,
+                                                                          "stderr_bytes":  0,
+                                                                          "stderr_preview":  ""
+                                                                      }
+                                                                  ]
+                                                     },
+                                      "mutate":  {
+                                                     "command":  "mutate C:\\Users\\rober\\AppData\\Local\\Temp\\hemogrid_perf_8e572c59f5c24bd49a9e34e17aeb9f98\\w4_deep_chain.mutate.hemo --cmd \"set A1 999\"",
+                                                     "iterations":  5,
+                                                     "warmup_runs":  1,
+                                                     "timeout_seconds":  120,
+                                                     "all_ok":  true,
+                                                     "any_timed_out":  false,
+                                                     "exit_codes":  [
+                                                                        0,
+                                                                        0,
+                                                                        0,
+                                                                        0,
+                                                                        0
+                                                                    ],
+                                                     "wall_ms_median":  201.27,
+                                                     "wall_ms_min":  200.33,
+                                                     "wall_ms_max":  203.19,
+                                                     "cpu_ms_median":  187.5,
+                                                     "cpu_ms_min":  156.25,
+                                                     "peak_ram_mb_median":  37.95,
+                                                     "peak_ram_mb_max":  37.99,
+                                                     "warmup":  {
+                                                                    "wall_ms":  196.75,
+                                                                    "cpu_ms":  171.88,
+                                                                    "peak_ram_mb":  37.95,
+                                                                    "timed_out":  false,
+                                                                    "exit_code":  0,
+                                                                    "stdout_bytes":  448,
+                                                                    "stderr_bytes":  0,
+                                                                    "stderr_preview":  ""
+                                                                },
+                                                     "runs":  [
+                                                                  {
+                                                                      "wall_ms":  202.38,
+                                                                      "cpu_ms":  171.88,
+                                                                      "peak_ram_mb":  37.86,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  448,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  },
+                                                                  {
+                                                                      "wall_ms":  203.19,
+                                                                      "cpu_ms":  156.25,
+                                                                      "peak_ram_mb":  37.96,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  448,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  },
+                                                                  {
+                                                                      "wall_ms":  201.27,
+                                                                      "cpu_ms":  203.12,
+                                                                      "peak_ram_mb":  37.99,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  448,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  },
+                                                                  {
+                                                                      "wall_ms":  200.33,
+                                                                      "cpu_ms":  187.5,
+                                                                      "peak_ram_mb":  37.93,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  448,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  },
+                                                                  {
+                                                                      "wall_ms":  200.63,
+                                                                      "cpu_ms":  187.5,
+                                                                      "peak_ram_mb":  37.95,
+                                                                      "timed_out":  false,
+                                                                      "exit_code":  0,
+                                                                      "stdout_bytes":  448,
+                                                                      "stderr_bytes":  0,
+                                                                      "stderr_preview":  ""
+                                                                  }
+                                                              ]
+                                                 }
+                                  }
+                      }
+                  ]
+}

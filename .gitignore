@@ -12,3 +12,8 @@
 /cli
 /cli.exe
 tests/winapp/artifacts/
+
+# Benchmark generated artifacts
+benchmarks/workbooks/
+benchmarks/results/*.tmp
+/hemo.exe.buildmode

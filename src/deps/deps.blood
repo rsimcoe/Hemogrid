@@ -3,6 +3,13 @@ namespace deps
 // Dependency graph, sparse range subscriptions, dirty propagation and cycle detection.
 // Pure data and deterministic algorithms: no host effects, no recursion.
 
+/// Coarse spatial bucket size along columns (in cells).
+pub const COL_BUCKET_SIZE: u32 = 16
+/// Coarse spatial bucket size along rows (in cells).
+pub const ROW_BUCKET_SIZE: u32 = 256
+/// Ranges spanning more buckets than this use the per-sheet large-range list.
+pub const MAX_BUCKETS_PER_SUB: u64 = 64
+
 /// One range subscription: `subscriber` depends on every cell in `range` on `sheet`.
 @derive(Copy, Eq)
 pub struct RangeSub {
@@ -11,27 +18,54 @@ pub struct RangeSub {
     pub subscriber: model.CellKey
 }
 
+/// Deterministic spatial bucket address for range-subscription lookups.
+@derive(Copy, Eq, Hash)
+pub struct BucketKey {
+    pub sheet: model.SheetId
+    pub col_bucket: u32
+    pub row_bucket: u32
+}
+
 pub struct DepGraph {
     // Direct precedents per cell (cell -> direct referenced cells).
     priv precedents: Map<model.CellKey, Set<model.CellKey>>
     // Reverse direct edges (precedent -> cells that reference it directly).
     priv dependents: Map<model.CellKey, Set<model.CellKey>>
-    // Range subscriptions are stored once per (range, subscriber), never expanded.
-    priv range_subs: Vec<RangeSub>
+    // Slot table of active range subscriptions with reusable free slots.
+    priv subs: Vec<Option<RangeSub>>
+    priv free_slots: Vec<u64>
+    priv active_sub_count: u64
+    // Owner index: subscriber cell -> its active SubIds (0-2 typical).
+    priv owner_subs: Map<model.CellKey, Vec<u64>>
+    // Spatial bucket index: bucket -> SubIds whose range overlaps the bucket.
+    priv buckets: Map<BucketKey, Vec<u64>>
+    // Per-sheet overflow list for ranges spanning too many buckets.
+    priv large_subs: Map<model.SheetId, Vec<u64>>
 }
 
 pub fn DepGraph.new() -> DepGraph {
+    let slots: Vec<Option<RangeSub>> = []
     DepGraph {
         precedents: Map.new()
         dependents: Map.new()
-        range_subs: []
+        subs: slots
+        free_slots: []
+        active_sub_count: 0
+        owner_subs: Map.new()
+        buckets: Map.new()
+        large_subs: Map.new()
     }
 }
 
 pub fn DepGraph.clear(mut g: DepGraph) {
     g.precedents.clear()
     g.dependents.clear()
-    g.range_subs.clear()
+    g.subs.clear()
+    g.free_slots.clear()
+    g.active_sub_count = 0
+    g.owner_subs.clear()
+    g.buckets.clear()
+    g.large_subs.clear()
 }
 
 /// Replace every direct edge and range subscription owned by `cell` on its own sheet.
@@ -60,6 +94,29 @@ pub fn DepGraph.set_sheet_dependencies(
     range_subs: Vec<(model.SheetId, model.Range)>,
 ) {
     // 1. Remove old direct edges for this cell.
+    remove_direct_edges(mut g, cell)
+
+    // 2. Remove old range subscriptions via the owner index (O(owned subs)).
+    remove_owner_subs(mut g, cell)
+
+    // 3. Register new direct and range dependencies.
+    register_direct_edges(mut g, cell, direct_keys)
+    register_range_subs(mut g, cell, range_subs)
+}
+
+/// Bulk-load fast path: register dependencies for a cell that has no prior
+/// entries in the graph (for example right after `clear()` during full recalc).
+pub fn DepGraph.add_sheet_dependencies_unchecked(
+    mut g: DepGraph,
+    cell: model.CellKey,
+    direct_keys: Vec<model.CellKey>,
+    range_subs: Vec<(model.SheetId, model.Range)>,
+) {
+    register_direct_edges(mut g, cell, direct_keys)
+    register_range_subs(mut g, cell, range_subs)
+}
+
+priv fn remove_direct_edges(mut g: DepGraph, cell: model.CellKey) {
     let old_precedents: Vec<model.CellKey> = match g.precedents.get_cloned(cell) {
         .Some(set) => set.items()
         .None => []
@@ -79,17 +136,9 @@ pub fn DepGraph.set_sheet_dependencies(
             .None => {}
         }
     }
+}
 
-    // 2. Remove old range subscriptions for this cell.
-    let kept_subs: Vec<RangeSub> = []
-    for sub in g.range_subs {
-        if sub.subscriber != cell {
-            kept_subs.push(sub)
-        }
-    }
-    g.range_subs = kept_subs
-
-    // 3. Register new direct CellKey edges across arbitrary sheets.
+priv fn register_direct_edges(mut g: DepGraph, cell: model.CellKey, direct_keys: Vec<model.CellKey>) {
     let direct_set: Set<model.CellKey> = Set.new()
     for key in direct_keys {
         direct_set.insert(key)
@@ -106,15 +155,20 @@ pub fn DepGraph.set_sheet_dependencies(
         }
         g.precedents.insert(cell, direct_set)
     }
+}
 
-    // 4. Register new cross-sheet range subscriptions without expanding them.
+priv fn register_range_subs(
+    mut g: DepGraph,
+    cell: model.CellKey,
+    range_subs: Vec<(model.SheetId, model.Range)>,
+) {
     let seen_pairs: Vec<(model.SheetId, model.Range)> = []
     for entry in range_subs {
         let sheet = entry.0
         let range = model.Range.normalize(entry.1.start, entry.1.end)
         if !sheet_range_seen(seen_pairs, sheet, range) {
             seen_pairs.push((sheet, range))
-            g.range_subs.push(RangeSub { sheet: sheet, range: range, subscriber: cell })
+            add_subscription(mut g, cell, sheet, range)
         }
     }
 }
@@ -126,6 +180,260 @@ priv fn sheet_range_seen(seen: Vec<(model.SheetId, model.Range)>, sheet: model.S
         }
     }
     false
+}
+
+priv fn bucket_col_of(addr: model.CellAddr) -> u32 {
+    let c: u32 = addr.col
+    c / COL_BUCKET_SIZE
+}
+
+priv fn bucket_row_of(addr: model.CellAddr) -> u32 {
+    let r: u32 = addr.row
+    r / ROW_BUCKET_SIZE
+}
+
+priv fn bucket_span_for_range(range: model.Range) -> (u32, u32, u32, u32) {
+    let c0: u32 = range.start.col
+    let c1: u32 = range.end.col
+    let r0: u32 = range.start.row
+    let r1: u32 = range.end.row
+    (c0 / COL_BUCKET_SIZE, c1 / COL_BUCKET_SIZE, r0 / ROW_BUCKET_SIZE, r1 / ROW_BUCKET_SIZE)
+}
+
+priv fn bucket_count_for_range(range: model.Range) -> u64 {
+    let span = bucket_span_for_range(range)
+    let cols: u64 = (span.1 - span.0 + 1).to_u64()
+    let rows: u64 = (span.3 - span.2 + 1).to_u64()
+    cols * rows
+}
+
+priv fn add_subscription(
+    mut g: DepGraph,
+    cell: model.CellKey,
+    sheet: model.SheetId,
+    range: model.Range,
+) {
+    // Reuse a freed slot when available; otherwise append a fresh slot.
+    let slot: u64 = 0
+    if g.free_slots.len() > 0 {
+        slot = g.free_slots.pop() ?? 0
+    } else {
+        slot = g.subs.len()
+        g.subs.push(.None)
+    }
+    g.subs[slot] = .Some(RangeSub { sheet: sheet, range: range, subscriber: cell })
+    g.active_sub_count += 1
+
+    let owner_list: Vec<u64> = match g.owner_subs.get_cloned(cell) {
+        .Some(existing) => existing
+        .None => []
+    }
+    owner_list.push(slot)
+    g.owner_subs.insert(cell, owner_list)
+
+    if bucket_count_for_range(range) > MAX_BUCKETS_PER_SUB {
+        let large_list: Vec<u64> = match g.large_subs.get_cloned(sheet) {
+            .Some(existing) => existing
+            .None => []
+        }
+        large_list.push(slot)
+        let _prev_large = g.large_subs.insert(sheet, large_list)
+    } else {
+        let span = bucket_span_for_range(range)
+        let cb: u32 = span.0
+        while cb <= span.1 {
+            let rb: u32 = span.2
+            while rb <= span.3 {
+                let key = BucketKey { sheet: sheet, col_bucket: cb, row_bucket: rb }
+                let bucket_list: Vec<u64> = match g.buckets.get_cloned(key) {
+                    .Some(existing) => existing
+                    .None => []
+                }
+                bucket_list.push(slot)
+                let _prev_bucket = g.buckets.insert(key, bucket_list)
+                rb += 1
+            }
+            cb += 1
+        }
+    }
+}
+
+priv fn remove_list_id(list: Vec<u64>, sub_id: u64) -> Vec<u64> {
+    let kept: Vec<u64> = []
+    for id in list {
+        if id != sub_id {
+            kept.push(id)
+        }
+    }
+    kept
+}
+
+priv fn remove_owner_subs(mut g: DepGraph, cell: model.CellKey) {
+    let ids: Vec<u64> = match g.owner_subs.get_cloned(cell) {
+        .Some(existing) => existing
+        .None => []
+    }
+    for id in ids {
+        remove_subscription(mut g, id)
+    }
+    let _removed_owner = g.owner_subs.remove(cell)
+}
+
+priv fn remove_subscription(mut g: DepGraph, sub_id: u64) {
+    let slot_value: Option<RangeSub> = match g.subs.get_cloned(sub_id) {
+        .Some(slot) => slot
+        .None => .None
+    }
+    match slot_value {
+        .None => {}
+        .Some(sub) => {
+            g.subs[sub_id] = .None
+            g.free_slots.push(sub_id)
+            g.active_sub_count -= 1
+            if bucket_count_for_range(sub.range) > MAX_BUCKETS_PER_SUB {
+                let existing: Vec<u64> = match g.large_subs.get_cloned(sub.sheet) {
+                    .Some(list) => list
+                    .None => []
+                }
+                let kept = remove_list_id(existing, sub_id)
+                if kept.len() == 0 {
+                    let _removed_large = g.large_subs.remove(sub.sheet)
+                } else {
+                    let _prev_large = g.large_subs.insert(sub.sheet, kept)
+                }
+            } else {
+                let span = bucket_span_for_range(sub.range)
+                let cb: u32 = span.0
+                while cb <= span.1 {
+                    let rb: u32 = span.2
+                    while rb <= span.3 {
+                        let key = BucketKey { sheet: sub.sheet, col_bucket: cb, row_bucket: rb }
+                        let existing: Vec<u64> = match g.buckets.get_cloned(key) {
+                            .Some(list) => list
+                            .None => []
+                        }
+                        let kept = remove_list_id(existing, sub_id)
+                        if kept.len() == 0 {
+                            let _removed_bucket = g.buckets.remove(key)
+                        } else {
+                            let _prev_bucket = g.buckets.insert(key, kept)
+                        }
+                        rb += 1
+                    }
+                    cb += 1
+                }
+            }
+        }
+    }
+}
+
+priv fn add_matching_buckets(g: DepGraph, cell: model.CellKey, mut found: Set<model.CellKey>) {
+    if g.buckets.is_empty() {
+        return
+    }
+    let key = BucketKey {
+        sheet: cell.sheet
+        col_bucket: bucket_col_of(cell.addr)
+        row_bucket: bucket_row_of(cell.addr)
+    }
+    match g.buckets.get_view(key) {
+        .Some(ids) => {
+            let idx: u64 = 0
+            while idx < ids.len() {
+                let id = ids[idx]
+                match g.subs.get_view(id) {
+                    .Some(slot) => match slot {
+                        .Some(sub) => {
+                            if sub.sheet == cell.sheet && sub.range.contains(cell.addr) {
+                                let _inserted = found.insert(sub.subscriber)
+                            }
+                        }
+                        .None => {}
+                    }
+                    .None => {}
+                }
+                idx += 1
+            }
+        }
+        .None => {}
+    }
+}
+
+priv fn add_matching_subscriptions(g: DepGraph, cell: model.CellKey, mut found: Set<model.CellKey>) {
+    add_matching_buckets(g, cell, mut found)
+    if !g.large_subs.is_empty() {
+        match g.large_subs.get_view(cell.sheet) {
+            .Some(ids) => {
+                let idx: u64 = 0
+                while idx < ids.len() {
+                    let id = ids[idx]
+                    match g.subs.get_view(id) {
+                        .Some(slot) => match slot {
+                            .Some(sub) => {
+                                if sub.sheet == cell.sheet && sub.range.contains(cell.addr) {
+                                    let _inserted = found.insert(sub.subscriber)
+                                }
+                            }
+                            .None => {}
+                        }
+                        .None => {}
+                    }
+                    idx += 1
+                }
+            }
+            .None => {}
+        }
+    }
+}
+
+// Resolve overflowing per-sheet subscriptions once per recalc pass so BFS
+// expansions scan contiguous RangeSub values instead of slot indirections.
+priv fn resolve_large_sub_cache(g: DepGraph) -> Map<model.SheetId, Vec<RangeSub>> {
+    let cache: Map<model.SheetId, Vec<RangeSub>> = Map.new()
+    for sid in g.large_subs.keys_view() {
+        match g.large_subs.get_view(sid) {
+            .Some(ids) => {
+                let resolved: Vec<RangeSub> = []
+                let idx: u64 = 0
+                while idx < ids.len() {
+                    let id = ids[idx]
+                    match g.subs.get_view(id) {
+                        .Some(slot) => match slot {
+                            .Some(sub) => resolved.push(sub)
+                            .None => {}
+                        }
+                        .None => {}
+                    }
+                    idx += 1
+                }
+                let _prev_cache = cache.insert(sid, resolved)
+            }
+            .None => {}
+        }
+    }
+    cache
+}
+
+priv fn add_matching_subscriptions_cached(
+    g: DepGraph,
+    large_cache: Map<model.SheetId, Vec<RangeSub>>,
+    cell: model.CellKey,
+    mut found: Set<model.CellKey>,
+) {
+    add_matching_buckets(g, cell, mut found)
+    match large_cache.get_view(cell.sheet) {
+        .Some(subs) => {
+            let idx: u64 = 0
+            while idx < subs.len() {
+                let sub = subs[idx]
+                if sub.sheet == cell.sheet && sub.range.contains(cell.addr) {
+                    let _inserted = found.insert(sub.subscriber)
+                }
+                idx += 1
+            }
+        }
+        .None => {}
+    }
 }
 
 /// Direct precedents and subscribed ranges for one cell on its own sheet.
@@ -143,9 +451,22 @@ pub fn DepGraph.precedents(g: DepGraph, cell: model.CellKey) -> (Vec<model.CellA
     }
     addrs.sort_by { a, b => cmp_addr(a, b) }
     let ranges: Vec<model.Range> = []
-    for sub in g.range_subs {
-        if sub.subscriber == cell && sub.sheet == cell.sheet {
-            ranges.push(sub.range)
+    let owned_ids: Vec<u64> = match g.owner_subs.get_cloned(cell) {
+        .Some(existing) => existing
+        .None => []
+    }
+    for id in owned_ids {
+        let slot_value: Option<RangeSub> = match g.subs.get_cloned(id) {
+            .Some(slot) => slot
+            .None => .None
+        }
+        match slot_value {
+            .Some(sub) => {
+                if sub.subscriber == cell && sub.sheet == cell.sheet {
+                    ranges.push(sub.range)
+                }
+            }
+            .None => {}
         }
     }
     ranges.sort_by { a, b => cmp_range(a, b) }
@@ -168,9 +489,22 @@ pub fn DepGraph.precedent_keys(
     }
     keys.sort_by { a, b => cmp_cell_key(a, b) }
     let ranges: Vec<(model.SheetId, model.Range)> = []
-    for sub in g.range_subs {
-        if sub.subscriber == cell {
-            ranges.push((sub.sheet, sub.range))
+    let owned_ids: Vec<u64> = match g.owner_subs.get_cloned(cell) {
+        .Some(existing) => existing
+        .None => []
+    }
+    for id in owned_ids {
+        let slot_value: Option<RangeSub> = match g.subs.get_cloned(id) {
+            .Some(slot) => slot
+            .None => .None
+        }
+        match slot_value {
+            .Some(sub) => {
+                if sub.subscriber == cell {
+                    ranges.push((sub.sheet, sub.range))
+                }
+            }
+            .None => {}
         }
     }
     ranges.sort_by { a, b => cmp_sheet_range(a, b) }
@@ -195,11 +529,7 @@ pub fn DepGraph.dependents(g: DepGraph, cell: model.CellKey) -> Vec<model.CellKe
         }
         .None => {}
     }
-    for sub in g.range_subs {
-        if sub.sheet == cell.sheet && sub.range.contains(cell.addr) {
-            found.insert(sub.subscriber)
-        }
-    }
+    add_matching_subscriptions(g, cell, mut found)
     let out = found.items()
     out.sort_by { a, b => cmp_cell_key(a, b) }
     out
@@ -219,7 +549,12 @@ pub fn DepGraph.direct_edge_count(g: DepGraph) -> u64 {
 }
 
 pub fn DepGraph.range_subscription_count(g: DepGraph) -> u64 {
-    g.range_subs.len()
+    g.active_sub_count
+}
+
+/// Number of allocated subscription slots (active + free). Diagnostic helper.
+pub fn DepGraph.sub_slot_count(g: DepGraph) -> u64 {
+    g.subs.len()
 }
 
 /// Compute the affected downstream subgraph for `changed`, then return
@@ -227,6 +562,23 @@ pub fn DepGraph.range_subscription_count(g: DepGraph) -> u64 {
 /// non-circular nodes (including downstream dependents of cycles) are topologically
 /// ordered with Kahn's algorithm.
 pub fn DepGraph.recalc_plan(g: DepGraph, changed: Vec<model.CellKey>) -> (Vec<model.CellKey>, Set<model.CellKey>) {
+    let leveled = g.recalc_levels(changed)
+    let eval_order: Vec<model.CellKey> = []
+    for level in leveled.0 {
+        for key in level {
+            eval_order.push(key)
+        }
+    }
+    (eval_order, leveled.1)
+}
+
+/// Compute the affected downstream subgraph for `changed`, grouped into
+/// topological depth levels. Each level is sorted deterministically by
+/// `cmp_cell_key`. Returns `(levels, circular_cells)`.
+pub fn DepGraph.recalc_levels(
+    g: DepGraph,
+    changed: Vec<model.CellKey>,
+) -> (Vec<Vec<model.CellKey>>, Set<model.CellKey>) {
     // Build the affected subgraph iteratively, starting from the changed cells.
     let nodes: Vec<model.CellKey> = []
     let node_index: Map<model.CellKey, u64> = Map.new()
@@ -243,6 +595,7 @@ pub fn DepGraph.recalc_plan(g: DepGraph, changed: Vec<model.CellKey>) -> (Vec<mo
         }
     }
 
+    let large_cache = resolve_large_sub_cache(g)
     let head: u64 = 0
     while head < nodes.len() {
         let p = nodes[head]
@@ -256,11 +609,7 @@ pub fn DepGraph.recalc_plan(g: DepGraph, changed: Vec<model.CellKey>) -> (Vec<mo
             }
             .None => {}
         }
-        for sub in g.range_subs {
-            if sub.sheet == p.sheet && sub.range.contains(p.addr) {
-                next_set.insert(sub.subscriber)
-            }
-        }
+        add_matching_subscriptions_cached(g, large_cache, p, mut next_set)
         let next_nodes = next_set.items()
         next_nodes.sort_by { a, b => cmp_cell_key(a, b) }
         for d in next_nodes {
@@ -355,7 +704,7 @@ pub fn DepGraph.recalc_plan(g: DepGraph, changed: Vec<model.CellKey>) -> (Vec<mo
         }
     }
 
-    // Kahn topological order over non-circular nodes only.
+    // Kahn topological levels over non-circular nodes only.
     let indeg: Vec<u64> = Vec.filled<u64>(n, 0)
     for v in 0..n {
         if circular[v] != 0 {
@@ -369,26 +718,40 @@ pub fn DepGraph.recalc_plan(g: DepGraph, changed: Vec<model.CellKey>) -> (Vec<mo
         }
         indeg[v] = count
     }
-    let queue: Vec<u64> = []
+    let current: Vec<u64> = []
     for v in 0..n {
         if circular[v] == 0 && indeg[v] == 0 {
-            queue.push(v)
+            current.push(v)
         }
     }
-    let eval_order: Vec<model.CellKey> = []
-    let qi: u64 = 0
-    while qi < queue.len() {
-        let u = queue[qi]
-        qi += 1
-        eval_order.push(nodes[u])
-        for v in adj[u] {
-            if circular[v] == 0 {
-                indeg[v] -= 1
-                if indeg[v] == 0 {
-                    queue.push(v)
+    let levels: Vec<Vec<model.CellKey>> = []
+    while current.len() > 0 {
+        let needs_sort: bool = false
+        let sort_i: u64 = 1
+        while sort_i < current.len() {
+            if cmp_cell_key(nodes[current[sort_i - 1]], nodes[current[sort_i]]) == .Greater {
+                needs_sort = true
+            }
+            sort_i += 1
+        }
+        if needs_sort {
+            current.sort_by { a, b => cmp_cell_key(nodes[a], nodes[b]) }
+        }
+        let level_keys: Vec<model.CellKey> = []
+        let next: Vec<u64> = []
+        for u in current {
+            level_keys.push(nodes[u])
+            for v in adj[u] {
+                if circular[v] == 0 {
+                    indeg[v] -= 1
+                    if indeg[v] == 0 {
+                        next.push(v)
+                    }
                 }
             }
         }
+        levels.push(level_keys)
+        current = next
     }
 
     let circular_cells: Set<model.CellKey> = Set.new()
@@ -397,11 +760,11 @@ pub fn DepGraph.recalc_plan(g: DepGraph, changed: Vec<model.CellKey>) -> (Vec<mo
             circular_cells.insert(nodes[v])
         }
     }
-    (eval_order, circular_cells)
+    (levels, circular_cells)
 }
 
 pub fn DepGraph.is_empty(g: DepGraph) -> bool {
-    g.precedents.is_empty() && g.range_subs.is_empty()
+    g.precedents.is_empty() && g.active_sub_count == 0
 }
 
 priv fn cmp_addr(a: model.CellAddr, b: model.CellAddr) -> Ordering {

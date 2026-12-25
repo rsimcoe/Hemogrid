@@ -106,6 +106,78 @@ impl ValueLookup for FixedLookup {
     fn get_sheet_value(lookup: Self, _sheet: str, _addr: model.CellAddr) -> model.Value {
         model.Value.Error(model.ErrorCode.Ref)
     }
+
+    fn range_populated(
+        lookup: Self,
+        sheet: Option<str>,
+        range: model.Range,
+    ) -> Result<Vec<RangeCell>, model.ErrorCode> {
+        match sheet {
+            .Some(_) => return .Err(model.ErrorCode.Ref)
+            .None => {}
+        }
+        let out: Vec<RangeCell> = []
+        let row: u32 = range.start.row
+        let row_end: u32 = range.end.row
+        let col_start: u32 = range.start.col
+        let col_end: u32 = range.end.col
+        while row <= row_end {
+            let col: u32 = col_start
+            while col <= col_end {
+                let addr = t_addr(col, row)
+                let v = lookup.get_value(addr)
+                if !(v is .Empty) {
+                    out.push(RangeCell { addr: addr, value: v })
+                }
+                col += 1
+            }
+            row += 1
+        }
+        .Ok(out)
+    }
+
+    fn numeric_range_stats(
+        lookup: Self,
+        sheet: Option<str>,
+        range: model.Range,
+    ) -> Result<NumericRangeStats, model.ErrorCode> {
+        let cells = match lookup.range_populated(sheet, range) {
+            .Ok(c) => c
+            .Err(e) => return .Err(e)
+        }
+        let st = NumericRangeStats {
+            count: 0
+            sum: 0.0
+            min: 0.0
+            max: 0.0
+            has_error: .None
+        }
+        for cell in cells {
+            match cell.value {
+                .Number(n) => {
+                    if st.count == 0 {
+                        st.min = n
+                        st.max = n
+                    } else {
+                        if n < st.min {
+                            st.min = n
+                        }
+                        if n > st.max {
+                            st.max = n
+                        }
+                    }
+                    st.sum += n
+                    st.count += 1
+                }
+                .Error(e) => {
+                    st.has_error = .Some(e)
+                    return .Ok(st)
+                }
+                _ => {}
+            }
+        }
+        .Ok(st)
+    }
 }
 
 test "ValueLookup trait and map lookup blanks" {
@@ -390,4 +462,150 @@ test "unknown functions with digits evaluate to #NAME?" {
         }
     }
     assert t_err(eval_expr(ast2, ctx), model.ErrorCode.Name)
+}
+
+test "sparse ValueLookup range_populated is row-major and omits Empty" {
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    cells.insert(t_addr(0, 0), model.Value.Number(1.0))
+    cells.insert(t_addr(1, 0), model.Value.Empty)
+    cells.insert(t_addr(0, 1), model.Value.Number(3.0))
+    cells.insert(t_addr(1, 1), model.Value.Text("b2"))
+    cells.insert(t_addr(2, 2), model.Value.Number(5.0))
+    let lookup = MapLookup { cells: cells }
+    let range = model.Range.normalize(t_addr(0, 0), t_addr(2, 2))
+
+    let cells_out = match lookup.range_populated(.None, range) {
+        .Ok(c) => c
+        .Err(_) => {
+            assert false
+            Vec.new<RangeCell>()
+        }
+    }
+    assert cells_out.len() == 4
+    assert cells_out[0].addr == t_addr(0, 0) && cells_out[0].value == model.Value.Number(1.0)
+    assert cells_out[1].addr == t_addr(0, 1) && cells_out[1].value == model.Value.Number(3.0)
+    assert cells_out[2].addr == t_addr(1, 1) && cells_out[2].value == model.Value.Text("b2")
+    assert cells_out[3].addr == t_addr(2, 2) && cells_out[3].value == model.Value.Number(5.0)
+
+    let stats = match lookup.numeric_range_stats(.None, range) {
+        .Ok(s) => s
+        .Err(_) => {
+            assert false
+            NumericRangeStats { count: 0, sum: 0.0, min: 0.0, max: 0.0, has_error: .Some(model.ErrorCode.Value) }
+        }
+    }
+    assert stats.count == 3
+    assert stats.sum == 9.0
+    assert stats.min == 1.0
+    assert stats.max == 5.0
+    assert stats.has_error.is_none()
+
+    match lookup.range_populated(.Some("Missing"), range) {
+        .Err(e) => assert e == model.ErrorCode.Ref
+        .Ok(_) => assert false
+    }
+    match lookup.numeric_range_stats(.Some("Missing"), range) {
+        .Err(e) => assert e == model.ErrorCode.Ref
+        .Ok(_) => assert false
+    }
+}
+
+test "sparse range error order is row-major across columns" {
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    cells.insert(t_addr(0, 0), model.Value.Number(1.0))
+    cells.insert(t_addr(1, 0), model.Value.Error(model.ErrorCode.Div0))
+    cells.insert(t_addr(0, 1), model.Value.Error(model.ErrorCode.Value))
+    cells.insert(t_addr(1, 1), model.Value.Number(4.0))
+    let lookup = MapLookup { cells: cells }
+    let range = model.Range.normalize(t_addr(0, 0), t_addr(1, 1))
+
+    let cells_out = match lookup.range_populated(.None, range) {
+        .Ok(c) => c
+        .Err(_) => {
+            assert false
+            Vec.new<RangeCell>()
+        }
+    }
+    assert cells_out.len() == 4
+    assert cells_out[0].addr == t_addr(0, 0)
+    assert cells_out[1].addr == t_addr(1, 0)
+    assert cells_out[2].addr == t_addr(0, 1)
+    assert cells_out[3].addr == t_addr(1, 1)
+
+    let stats = match lookup.numeric_range_stats(.None, range) {
+        .Ok(s) => s
+        .Err(_) => {
+            assert false
+            NumericRangeStats { count: 0, sum: 0.0, min: 0.0, max: 0.0, has_error: .None }
+        }
+    }
+    // B1 (#DIV/0!) precedes A2 (#VALUE!) in row-major order.
+    match stats.has_error {
+        .Some(e) => assert e == model.ErrorCode.Div0
+        .None => assert false
+    }
+
+    let ctx = EvalContext.new(lookup)
+    assert t_err(eval_expr(t_parse("=SUM(A1:B2)"), ctx), model.ErrorCode.Div0)
+    assert t_err(eval_expr(t_parse("=AVERAGE(A1:B2)"), ctx), model.ErrorCode.Div0)
+    assert t_err(eval_expr(t_parse("=COUNT(A1:B2)"), ctx), model.ErrorCode.Div0)
+    assert t_err(eval_expr(t_parse("=COUNTA(A1:B2)"), ctx), model.ErrorCode.Div0)
+    assert t_err(eval_expr(t_parse("=AND(A1:B2)"), ctx), model.ErrorCode.Div0)
+    assert t_err(eval_expr(t_parse("=CONCAT(A1:B2)"), ctx), model.ErrorCode.Div0)
+    assert t_err(eval_expr(t_parse("=COUNTIF(A1:B2,\">0\")"), ctx), model.ErrorCode.Div0)
+}
+
+test "MultiSheetMapLookup sparse range traversal and active-sheet blanks" {
+    let s1: Map<model.CellAddr, model.Value> = Map.new()
+    s1.insert(t_addr(0, 1), model.Value.Number(7.0))
+    s1.insert(t_addr(1, 0), model.Value.Number(2.0))
+    let s2: Map<model.CellAddr, model.Value> = Map.new()
+    s2.insert(t_addr(0, 0), model.Value.Number(10.0))
+    s2.insert(t_addr(0, 2), model.Value.Number(3.0))
+    let sheets: Map<str, Map<model.CellAddr, model.Value>> = Map.new()
+    sheets.insert("Sheet1", s1)
+    sheets.insert("Sheet2", s2)
+    let lookup = MultiSheetMapLookup { sheets: sheets.clone(), active_sheet: "Sheet1" }
+    let range = model.Range.normalize(t_addr(0, 0), t_addr(1, 2))
+
+    let local = match lookup.range_populated(.None, range) {
+        .Ok(c) => c
+        .Err(_) => {
+            assert false
+            Vec.new<RangeCell>()
+        }
+    }
+    assert local.len() == 2
+    assert local[0].addr == t_addr(1, 0)
+    assert local[1].addr == t_addr(0, 1)
+
+    let remote = match lookup.range_populated(.Some("sheet2"), range) {
+        .Ok(c) => c
+        .Err(_) => {
+            assert false
+            Vec.new<RangeCell>()
+        }
+    }
+    assert remote.len() == 2
+    assert remote[0].addr == t_addr(0, 0)
+    assert remote[1].addr == t_addr(0, 2)
+
+    let stats = match lookup.numeric_range_stats(.Some("SHEET2"), range) {
+        .Ok(s) => s
+        .Err(_) => {
+            assert false
+            NumericRangeStats { count: 0, sum: 0.0, min: 0.0, max: 0.0, has_error: .None }
+        }
+    }
+    assert stats.count == 2 && stats.sum == 13.0 && stats.min == 3.0 && stats.max == 10.0
+
+    match lookup.range_populated(.Some("Missing"), range) {
+        .Err(e) => assert e == model.ErrorCode.Ref
+        .Ok(_) => assert false
+    }
+    let missing_active = MultiSheetMapLookup { sheets: sheets, active_sheet: "Missing" }
+    match missing_active.range_populated(.None, range) {
+        .Err(e) => assert e == model.ErrorCode.Ref
+        .Ok(_) => assert false
+    }
 }

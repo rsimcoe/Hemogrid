@@ -1,10 +1,13 @@
 param(
     [switch]$SkipHemoBuild,
+    [switch]$Release,
     [switch]$ForceIcon
 )
 
 # One-command Windows build for Hemogrid (Windows PowerShell 5.1):
-#   1. Builds hemo.exe from Blood (unless -SkipHemoBuild).
+#   1. Builds hemo.exe from Blood (unless -SkipHemoBuild):
+#      - default: dev build (`build cli.main -o hemo.exe`)
+#      - -Release: optimized build (`build cli.main -o hemo.exe --release --opt 3 --lto thin`)
 #   2. Generates assets/hemogrid.png and assets/hemogrid.ico from the source icon.
 #   3. Compiles the native GUI launcher Hemogrid.exe with the embedded icon.
 
@@ -54,10 +57,25 @@ try {
     try {
         if (-not $SkipHemoBuild) {
             $blood = Find-Blood
-            Write-Host "Building hemo.exe with $blood ..."
-            & $blood build cli.main -o hemo.exe
+            if ($Release) {
+                $buildMode = 'release (opt=3, lto=thin)'
+                Write-Host "Building hemo.exe in $buildMode mode with $blood ..."
+                & $blood build cli.main -o hemo.exe --release --opt 3 --lto thin
+            }
+            else {
+                $buildMode = 'dev'
+                Write-Host "Building hemo.exe in $buildMode mode with $blood ..."
+                & $blood build cli.main -o hemo.exe
+            }
             if ($LASTEXITCODE -ne 0) { Fail "blood build failed with exit code $LASTEXITCODE" }
             if (-not (Test-Path -LiteralPath $hemoExe -PathType Leaf)) { Fail "Expected output not found: $hemoExe" }
+            Write-Host "hemo.exe built in $buildMode mode."
+            try {
+                Set-Content -LiteralPath ($hemoExe + '.buildmode') -Value $buildMode -Encoding Ascii
+            }
+            catch {
+                Write-Warning ("Could not write build-mode marker: " + $_.Exception.Message)
+            }
         }
         else {
             Write-Host "Skipping hemo.exe build (-SkipHemoBuild)."

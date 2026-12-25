@@ -720,8 +720,8 @@ test "multi-sheet namespaces stay independent and cross-sheet formulas recalc in
     assert_number(e, "B1", 0.0)
     assert_number(e, "B2", 0.0)
     assert match e.values.get_cloned(key_at(0, "A1")) {
-        .Some(_) => false
-        .None => true
+        .Some(model.Value.Number(n)) => n == 10.0
+        _ => false
     }
 
     // Sheet2 has its own A1; editing it must recalc Sheet1 B1 and B2.
@@ -1030,4 +1030,207 @@ test "sheet lifecycle validation, errors, select_sheet and find_sheet" {
         .None => {}
         .Some(_) => assert false
     }
+}
+
+test "sheet name index stays in sync across sheet lifecycle operations and undo/redo" {
+    let e = Engine.new(model.Workbook.new())
+    let added = e.add_sheet(.Some("Data"))
+    assert added.committed
+    assert match e.sheet_name_index.lookup_str("data") {
+        .Some(id) => id == sid(1)
+        .None => false
+    }
+    assert match e.find_sheet("dAtA") {
+        .Some(id) => id == sid(1)
+        .None => false
+    }
+    put_number(mut e, "A1", 10.0)
+    use_sheet(mut e, 0)
+    put_formula(mut e, "B1", "=dAtA!A1*2")
+    assert_number(e, "B1", 20.0)
+
+    assert e.rename_sheet(sid(1), "Totals").committed
+    assert match e.sheet_name_index.lookup_str("data") {
+        .Some(_) => false
+        .None => true
+    }
+    assert match e.sheet_name_index.lookup_str("totals") {
+        .Some(id) => id == sid(1)
+        .None => false
+    }
+    assert match e.find_sheet("TOTALS") {
+        .Some(id) => id == sid(1)
+        .None => false
+    }
+    assert_error(e, "B1", model.ErrorCode.Ref)
+    put_formula(mut e, "B2", "=totals!A1+1")
+    assert_number(e, "B2", 11.0)
+
+    assert e.delete_sheet(sid(1)).committed
+    assert match e.sheet_name_index.lookup_str("totals") {
+        .Some(_) => false
+        .None => true
+    }
+    assert_error(e, "B2", model.ErrorCode.Ref)
+
+    // Undo delete restores the sheet and its index entry; redo removes both.
+    assert e.undo()
+    assert match e.sheet_name_index.lookup_str("totals") {
+        .Some(id) => id == sid(1)
+        .None => false
+    }
+    assert_number(e, "B2", 11.0)
+    assert e.redo()
+    assert match e.sheet_name_index.lookup_str("totals") {
+        .Some(_) => false
+        .None => true
+    }
+    assert_error(e, "B2", model.ErrorCode.Ref)
+
+    // Undo delete, B2 edit and rename: original Data index and formula return.
+    assert e.undo()
+    assert e.undo()
+    assert e.undo()
+    assert match e.sheet_name_index.lookup_str("data") {
+        .Some(id) => id == sid(1)
+        .None => false
+    }
+    assert match e.sheet_name_index.lookup_str("totals") {
+        .Some(_) => false
+        .None => true
+    }
+    assert_number(e, "B1", 20.0)
+}
+
+// Verify the sparse column index mirrors exactly the non-empty input cells:
+// sorted rows, parallel cached values equal to the live value map, and no
+// empty columns or stale rows left behind.
+priv fn assert_col_index_matches(e: Engine) {
+    let expected: u64 = 0
+    let si: u64 = 0
+    while si < e.workbook.sheets.len() {
+        let sid = sid(si.to_u32())
+        for addr in e.workbook.sheets[si].inputs.keys_view() {
+            let non_empty = match e.workbook.sheets[si].inputs.get_cloned(addr) {
+                .Some(inp) => !(inp is .Empty)
+                .None => false
+            }
+            if non_empty {
+                expected += 1
+                let key = model.CellKey { sheet: sid, addr: addr }
+                let live = match e.values.get_cloned(key) {
+                    .Some(v) => v
+                    .None => {
+                        assert false
+                        model.Value.Empty
+                    }
+                }
+                let cached = match e.col_index.value_for(sid, addr) {
+                    .Some(v) => v
+                    .None => {
+                        assert false
+                        model.Value.Empty
+                    }
+                }
+                assert cached == live
+                let rows = e.col_index.rows_for(sid, addr.col)
+                assert rows.contains(addr.row)
+            }
+        }
+        si += 1
+    }
+    let indexed: u64 = 0
+    for col_key in e.col_index.cells.keys_view() {
+        match e.col_index.cells.get_view(col_key) {
+            .Some(cc) => {
+                assert cc.rows.len() == cc.vals.len()
+                assert cc.rows.len() > 0
+                let i: u64 = 1
+                while i < cc.rows.len() {
+                    assert cc.rows[i - 1] < cc.rows[i]
+                    i += 1
+                }
+                indexed += cc.rows.len()
+            }
+            .None => assert false
+        }
+    }
+    assert indexed == expected
+}
+
+test "column index stays in sync across sparse edits, transitions, undo and redo" {
+    let e = Engine.new(model.Workbook.new())
+    put_number(mut e, "A100000", 7.0)
+    put_number(mut e, "A1", 2.0)
+    put_formula(mut e, "B1", "=SUM(A1:A100000)")
+    assert_number(e, "B1", 9.0)
+    assert e.col_index.rows_for(sid(0), a1(0, 0).col) == [0, 99999]
+    assert_col_index_matches(e)
+
+    // Insert in the middle: binary-searched into the sorted column.
+    put_number(mut e, "A50000", 5.0)
+    assert e.col_index.rows_for(sid(0), a1(0, 0).col) == [0, 49999, 99999]
+    assert_number(e, "B1", 14.0)
+    assert_col_index_matches(e)
+
+    // Overwrite an existing populated cell: row membership is unchanged.
+    put_number(mut e, "A50000", 6.0)
+    assert e.col_index.rows_for(sid(0), a1(0, 0).col) == [0, 49999, 99999]
+    assert_number(e, "B1", 15.0)
+    assert_col_index_matches(e)
+
+    // Clear a cell: row removed; clearing the last populated row drops the column.
+    let rm = e.set_input(addr("A1"), model.CellInput.Empty)
+    assert rm.committed
+    assert e.col_index.rows_for(sid(0), a1(0, 0).col) == [49999, 99999]
+    assert_number(e, "B1", 13.0)
+    assert_col_index_matches(e)
+
+    // Empty -> formula transition re-adds the row, evaluates and caches the value.
+    put_formula(mut e, "A1", "=A50000+1")
+    assert_number(e, "A1", 7.0)
+    assert_number(e, "B1", 20.0)
+    assert e.col_index.rows_for(sid(0), a1(0, 0).col) == [0, 49999, 99999]
+    assert match e.col_index.value_for(sid(0), addr("A1")) {
+        .Some(model.Value.Number(n)) => n == 7.0
+        _ => false
+    }
+    assert_col_index_matches(e)
+
+    // Undo/redo of a formula insertion toggles membership and cached values.
+    assert e.undo()
+    assert e.col_index.rows_for(sid(0), a1(0, 0).col) == [49999, 99999]
+    assert_number(e, "B1", 13.0)
+    assert_col_index_matches(e)
+    assert e.redo()
+    assert e.col_index.rows_for(sid(0), a1(0, 0).col) == [0, 49999, 99999]
+    assert_number(e, "B1", 20.0)
+    assert_col_index_matches(e)
+
+    // Multi-cell clear removes every row; undo restores exact column membership.
+    let clear_res = e.clear_range(rng("A1", "A100000"))
+    assert clear_res.committed
+    assert e.col_index.rows_for(sid(0), a1(0, 0).col).len() == 0
+    assert_number(e, "B1", 0.0)
+    assert_col_index_matches(e)
+    assert e.undo()
+    assert e.col_index.rows_for(sid(0), a1(0, 0).col) == [0, 49999, 99999]
+    assert_number(e, "B1", 20.0)
+    assert_col_index_matches(e)
+
+    // Structural edits (add/delete sheet + recalc/undo) rebuild per-sheet columns.
+    assert e.add_sheet(.Some("Data")).committed
+    put_number(mut e, "A100000", 10.0)
+    put_formula(mut e, "B1", "=SUM(A2:A100000)")
+    assert_number(e, "B1", 10.0)
+    assert e.col_index.rows_for(sid(1), a1(0, 0).col) == [99999]
+    assert_col_index_matches(e)
+    assert e.delete_sheet(sid(1)).committed
+    assert_col_index_matches(e)
+    assert e.undo()
+    assert e.workbook.sheets.len() == 2
+    assert e.col_index.rows_for(sid(1), a1(0, 0).col) == [99999]
+    assert_col_index_matches(e)
+    let _ = recalc_all(mut e)
+    assert_col_index_matches(e)
 }

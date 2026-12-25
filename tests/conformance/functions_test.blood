@@ -600,3 +600,118 @@ test "conformance direct EvalArg.SheetRange call" {
     let abs_ctx = EvalContext.new(f_ms_lookup())
     assert f_err(call_function(abs_id, abs_args, abs_ctx), model.ErrorCode.Value)
 }
+
+test "conformance sparse huge ranges match dense semantics" {
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    cells.insert(f_addr(0, 0), model.Value.Text("x"))
+    cells.insert(f_addr(1, 0), model.Value.Number(10.0))
+    cells.insert(f_addr(0, 2499), model.Value.Text("x"))
+    cells.insert(f_addr(1, 2499), model.Value.Number(20.0))
+    cells.insert(f_addr(0, 4999), model.Value.Text("k"))
+    cells.insert(f_addr(1, 4999), model.Value.Number(42.0))
+    cells.insert(f_addr(0, 99997), model.Value.Number(3.0))
+    cells.insert(f_addr(0, 99998), model.Value.Number(7.0))
+
+    assert f_eval_cells(f_parse("=SUM(A1:A100000)"), cells) == model.Value.Number(10.0)
+    assert f_eval_cells(f_parse("=AVERAGE(A1:A100000)"), cells) == model.Value.Number(5.0)
+    assert f_eval_cells(f_parse("=COUNT(A1:A100000)"), cells) == model.Value.Number(2.0)
+    assert f_eval_cells(f_parse("=COUNTA(A1:A100000)"), cells) == model.Value.Number(5.0)
+    assert f_eval_cells(f_parse("=SUMIF(A1:A100000, \"x\", B1:B100000)"), cells) == model.Value.Number(30.0)
+    assert f_eval_cells(f_parse("=VLOOKUP(\"k\", A1:B100000, 2, FALSE)"), cells) == model.Value.Number(42.0)
+    // Current Hemogrid criteria text "" matches Text(""), not Empty: blank cells
+    // are not counted; the sparse empty-cell accounting must preserve that.
+    assert f_eval_cells(f_parse("=COUNTIF(A1:A100000, \"\")"), cells) == model.Value.Number(0.0)
+    // "<>x" matches blanks as well as non-x values: 99995 blanks + "k" + 2 numbers.
+    assert f_eval_cells(f_parse("=COUNTIF(A1:A100000, \"<>x\")"), cells) == model.Value.Number(99998.0)
+    // Raw blank criterion matches blank cells by equality (A2:A10 are blank).
+    assert f_eval_cells(f_parse("=COUNTIF(A1:A10, Z1)"), cells) == model.Value.Number(9.0)
+    assert f_err(f_eval_cells(f_parse("=SUM(Missing!A1:A100000)"), cells), model.ErrorCode.Ref)
+}
+
+test "conformance multi-column sparse error propagation is row-major" {
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    cells.insert(f_addr(0, 0), model.Value.Number(1.0))
+    cells.insert(f_addr(1, 0), model.Value.Error(model.ErrorCode.Div0))
+    cells.insert(f_addr(0, 1), model.Value.Error(model.ErrorCode.Value))
+    cells.insert(f_addr(1, 1), model.Value.Number(4.0))
+
+    // B1 (#DIV/0!) precedes A2 (#VALUE!) in row-major order.
+    assert f_err(f_eval_cells(f_parse("=SUM(A1:B2)"), cells), model.ErrorCode.Div0)
+    assert f_err(f_eval_cells(f_parse("=AVERAGE(A1:B2)"), cells), model.ErrorCode.Div0)
+    assert f_err(f_eval_cells(f_parse("=MIN(A1:B2)"), cells), model.ErrorCode.Div0)
+    assert f_err(f_eval_cells(f_parse("=MAX(A1:B2)"), cells), model.ErrorCode.Div0)
+    assert f_err(f_eval_cells(f_parse("=COUNT(A1:B2)"), cells), model.ErrorCode.Div0)
+    assert f_err(f_eval_cells(f_parse("=COUNTA(A1:B2)"), cells), model.ErrorCode.Div0)
+    assert f_err(f_eval_cells(f_parse("=AND(A1:B2)"), cells), model.ErrorCode.Div0)
+    assert f_err(f_eval_cells(f_parse("=OR(A1:B2)"), cells), model.ErrorCode.Div0)
+    assert f_err(f_eval_cells(f_parse("=CONCAT(A1:B2)"), cells), model.ErrorCode.Div0)
+    assert f_err(f_eval_cells(f_parse("=COUNTIF(A1:B2, \">0\")"), cells), model.ErrorCode.Div0)
+    assert f_err(f_eval_cells(f_parse("=SUMIF(A1:B2, \">0\")"), cells), model.ErrorCode.Div0)
+
+    // If the first error in row-major order is in A1, it wins over B1.
+    let cells2: Map<model.CellAddr, model.Value> = Map.new()
+    cells2.insert(f_addr(0, 0), model.Value.Error(model.ErrorCode.Value))
+    cells2.insert(f_addr(1, 0), model.Value.Error(model.ErrorCode.Div0))
+    assert f_err(f_eval_cells(f_parse("=SUM(A1:B1)"), cells2), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=COUNTA(A1:B1)"), cells2), model.ErrorCode.Value)
+
+    // SUMIF interleaves criteria errors and sum_range errors in row-major
+    // criteria order: row 1 matches and its sum cell error precedes the row 2
+    // criteria error.
+    let cells3: Map<model.CellAddr, model.Value> = Map.new()
+    cells3.insert(f_addr(0, 0), model.Value.Number(1.0))
+    cells3.insert(f_addr(1, 0), model.Value.Error(model.ErrorCode.Value))
+    cells3.insert(f_addr(0, 1), model.Value.Error(model.ErrorCode.Div0))
+    assert f_err(f_eval_cells(f_parse("=SUMIF(A1:A2, \">0\", B1:B2)"), cells3), model.ErrorCode.Value)
+}
+
+test "conformance SUMIF and COUNTIF blank criteria edge cases stay exact" {
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    cells.insert(f_addr(0, 0), model.Value.Text("x"))
+    cells.insert(f_addr(1, 0), model.Value.Number(10.0))
+    // A2 blank, B2 = 20
+    cells.insert(f_addr(1, 1), model.Value.Number(20.0))
+    cells.insert(f_addr(0, 2), model.Value.Text("y"))
+    cells.insert(f_addr(1, 2), model.Value.Number(30.0))
+    // A4 blank, B4 = 40
+    cells.insert(f_addr(1, 3), model.Value.Number(40.0))
+
+    // Blanks match "<>x" and map to populated sum_range cells: 20 + 30 + 40.
+    assert f_approx(f_eval_cells(f_parse("=SUMIF(A1:A4, \"<>x\", B1:B4)"), cells), 90.0)
+    // Blank matching with no sum_range contributes only Numbers from criteria.
+    assert f_approx(f_eval_cells(f_parse("=SUMIF(A1:A4, \"<>x\")"), cells), 0.0)
+    assert f_eval_cells(f_parse("=COUNTIF(A1:A4, \"<>x\")"), cells) == model.Value.Number(3.0)
+    assert f_eval_cells(f_parse("=COUNTIF(A1:A4, \"\")"), cells) == model.Value.Number(0.0)
+    assert f_eval_cells(f_parse("=COUNTIF(A1:A4, \"=\")"), cells) == model.Value.Number(0.0)
+    // Raw blank criterion matches the two blank criteria cells.
+    assert f_eval_cells(f_parse("=COUNTIF(A1:A4, Z1)"), cells) == model.Value.Number(2.0)
+
+    // A sum_range error at a blank-matched criteria position propagates.
+    let cells2: Map<model.CellAddr, model.Value> = Map.new()
+    cells2.insert(f_addr(0, 0), model.Value.Text("x"))
+    cells2.insert(f_addr(1, 0), model.Value.Number(10.0))
+    cells2.insert(f_addr(1, 1), model.Value.Error(model.ErrorCode.Div0))
+    assert f_err(f_eval_cells(f_parse("=SUMIF(A1:A2, \"<>x\", B1:B2)"), cells2), model.ErrorCode.Div0)
+}
+
+test "conformance VLOOKUP sparse blank-match and error-order semantics" {
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    // First column row 0 populated, rows 1..3 blank, row 4 populated error.
+    cells.insert(f_addr(0, 0), model.Value.Text("x"))
+    cells.insert(f_addr(1, 0), model.Value.Number(10.0))
+    cells.insert(f_addr(1, 1), model.Value.Number(40.0))
+    cells.insert(f_addr(0, 4), model.Value.Error(model.ErrorCode.Div0))
+
+    // A match at row 0 returns before the later error cell is scanned.
+    assert f_eval_cells(f_parse("=VLOOKUP(\"x\", A1:B5, 2, FALSE)"), cells) == model.Value.Number(10.0)
+    // A miss scans the later error cell and propagates it instead of #N/A.
+    assert f_err(f_eval_cells(f_parse("=VLOOKUP(\"missing\", A1:B5, 2, FALSE)"), cells), model.ErrorCode.Div0)
+    // Empty lookup value (Z1 blank) matches the first blank first-column row (row 1).
+    assert f_eval_cells(f_parse("=VLOOKUP(Z1, A1:B5, 2, FALSE)"), cells) == model.Value.Number(40.0)
+
+    // Error at row 1 occurs before any blank row, so it propagates for blank lookup.
+    let cells2: Map<model.CellAddr, model.Value> = Map.new()
+    cells2.insert(f_addr(0, 0), model.Value.Error(model.ErrorCode.Value))
+    cells2.insert(f_addr(1, 0), model.Value.Number(10.0))
+    assert f_err(f_eval_cells(f_parse("=VLOOKUP(Z1, A1:B2, 2, FALSE)"), cells2), model.ErrorCode.Value)
+}

@@ -6,7 +6,9 @@ namespace tests.stress.scale
 //    whole-chain cycle.
 // 2. Large range subscription (=SUM(A1:A100000)) stays sparse (no per-cell
 //    edge expansion) and recalculates incremental/full parity.
-// 3. Sparse-grid viewport snapshot at extreme coordinates (XFD100000) returns
+// 3. 5,000 range-subscription formulas stay indexed (exact counts), propagate
+//    single-cell edits incrementally, detect cycles and match full recalc.
+// 4. Sparse-grid viewport snapshot at extreme coordinates (XFD100000) returns
 //    only the visible window, bounded by viewport size, independent of the
 //    populated sheet size.
 //
@@ -314,7 +316,110 @@ test "stress: SUM over 100,000-cell range stays sparse without expanding edges" 
 }
 
 // ---------------------------------------------------------------------------
-// 3. Extreme-coordinate sparse viewport snapshot
+// 3. 5,000 range-subscription formulas (indexed deps scale)
+// ---------------------------------------------------------------------------
+
+const MANY_RANGE_FORMULAS: u32 = 5000
+
+test "stress: 5000 range subscriptions stay indexed and match full recalculation" {
+    let wb = model.Workbook.new()
+    // A1..A20 = 1..20 (sum 210).
+    let seeded: u32 = 0
+    while seeded < 20 {
+        wb.sheets[0].inputs.insert(
+            cell_at(0, seeded),
+            model.CellInput.Number((seeded + 1).to_f64()),
+        )
+        seeded += 1
+    }
+    let r: u32 = 0
+    while r < MANY_RANGE_FORMULAS {
+        wb.sheets[0].inputs.insert(cell_at(1, r), model.CellInput.Formula("=SUM(A1:A20)"))
+        r += 1
+    }
+    let loaded = engine.Engine.from_workbook(wb)
+    let e = loaded.0
+    if loaded.1.len() != 0 {
+        fail_tag("many-ranges", "unexpected diagnostics on load")
+    }
+    if e.graph.range_subscription_count() != 5000 {
+        fail_tag("many-ranges", "expected exactly 5000 range subscriptions")
+    }
+    if e.graph.sub_slot_count() != 5000 {
+        fail_tag("many-ranges", "expected exactly 5000 allocated subscription slots")
+    }
+    if e.graph.direct_edge_count() != 0 {
+        fail_tag("many-ranges", "range formulas should not create direct edges")
+    }
+    check_value(engine.cell_value(e, cell_at(1, 0)), model.Value.Number(210.0), "many-ranges B1 initial")
+    check_value(engine.cell_value(e, cell_at(1, 2499)), model.Value.Number(210.0), "many-ranges B2500 initial")
+    check_value(engine.cell_value(e, cell_at(1, 4999)), model.Value.Number(210.0), "many-ranges B5000 initial")
+    assert_matches_full_recalc(e, "many-ranges initial")
+
+    // Single-cell edit at A1 must incrementally propagate to all 5000 formulas.
+    let r1 = e.set_input(cell_at(0, 0), model.CellInput.Number(11.0))
+    if !r1.committed {
+        fail_tag("many-ranges", "A1 edit rejected")
+    }
+    if e.graph.range_subscription_count() != 5000 || e.graph.direct_edge_count() != 0 {
+        fail_tag("many-ranges", "graph shape changed after single-cell edit")
+    }
+    let check_row: u32 = 0
+    while check_row < MANY_RANGE_FORMULAS {
+        check_value(
+            engine.cell_value(e, cell_at(1, check_row)),
+            model.Value.Number(220.0),
+            "many-ranges propagated value",
+        )
+        check_row += 1
+    }
+    assert_matches_full_recalc(e, "many-ranges after A1 edit")
+
+    // Close a self cycle through a range subscription in B1.
+    let cyc = e.set_input(cell_at(1, 0), model.CellInput.Formula("=SUM(B1:B2)"))
+    if !cyc.committed {
+        fail_tag("many-ranges", "cycle edit rejected")
+    }
+    let saw_circ: bool = false
+    for d in cyc.diagnostics {
+        if d.code == "E_CIRCULAR_REF" {
+            saw_circ = true
+        }
+    }
+    if !saw_circ {
+        fail_tag("many-ranges", "cycle edit did not report E_CIRCULAR_REF")
+    }
+    if e.graph.range_subscription_count() != 5000 {
+        fail_tag("many-ranges", "cycle edit changed range subscription count")
+    }
+    check_value(engine.cell_value(e, cell_at(1, 0)), model.Value.Error(model.ErrorCode.Circ), "many-ranges B1 circular")
+    check_value(engine.cell_value(e, cell_at(1, 1)), model.Value.Number(220.0), "many-ranges B2 unaffected")
+    check_value(engine.cell_value(e, cell_at(1, 4999)), model.Value.Number(220.0), "many-ranges B5000 unaffected")
+    assert_matches_full_recalc(e, "many-ranges cycle")
+
+    // Break the cycle and edit another source cell; parity and counts recover.
+    let restore = e.set_input(cell_at(1, 0), model.CellInput.Formula("=SUM(A1:A20)"))
+    if !restore.committed {
+        fail_tag("many-ranges", "cycle restore rejected")
+    }
+    check_value(engine.cell_value(e, cell_at(1, 0)), model.Value.Number(220.0), "many-ranges B1 restored")
+    let r2 = e.set_input(cell_at(0, 19), model.CellInput.Number(30.0))
+    if !r2.committed {
+        fail_tag("many-ranges", "A20 edit rejected")
+    }
+    check_value(engine.cell_value(e, cell_at(1, 0)), model.Value.Number(230.0), "many-ranges B1 final")
+    check_value(engine.cell_value(e, cell_at(1, 4999)), model.Value.Number(230.0), "many-ranges B5000 final")
+    if e.graph.range_subscription_count() != 5000 || e.graph.direct_edge_count() != 0 {
+        fail_tag("many-ranges", "graph shape not restored after breaking cycle")
+    }
+    if e.graph.sub_slot_count() != 5000 {
+        fail_tag("many-ranges", "slot count not restored after breaking cycle")
+    }
+    assert_matches_full_recalc(e, "many-ranges final")
+}
+
+// ---------------------------------------------------------------------------
+// 4. Extreme-coordinate sparse viewport snapshot
 // ---------------------------------------------------------------------------
 
 priv fn build_extreme_workbook(add_dense_far_cells: bool) -> model.Workbook {
@@ -509,4 +614,66 @@ test "stress: viewport snapshot at XFD100000 is bounded by visible window regard
     if small_snap.visible_cells.len() != 3 {
         fail_tag("extreme-viewport", "expected 3 populated cells inside small extreme window")
     }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Sparse range functions over 500,000 rows (Task P13D)
+// ---------------------------------------------------------------------------
+
+const SPARSE_FORMULAS: u32 = 100
+
+test "stress: 100 sparse formulas over A1:A500000 recalc quickly and match full recalculation" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].inputs.insert(addr("A1"), model.CellInput.Number(1.0))
+    wb.sheets[0].inputs.insert(addr("A250000"), model.CellInput.Number(2.0))
+    wb.sheets[0].inputs.insert(addr("A500000"), model.CellInput.Number(3.0))
+    let r: u32 = 0
+    while r < SPARSE_FORMULAS {
+        wb.sheets[0].inputs.insert(cell_at(1, r), model.CellInput.Formula("=SUM(A1:A500000)"))
+        r += 1
+    }
+    let loaded = engine.Engine.from_workbook(wb)
+    let e = loaded.0
+    if loaded.1.len() != 0 {
+        fail_tag("sparse-500k", "unexpected diagnostics on load")
+    }
+    if e.graph.range_subscription_count() != SPARSE_FORMULAS.to_u64() {
+        fail_tag("sparse-500k", "expected exactly 100 range subscriptions")
+    }
+    if e.graph.direct_edge_count() != 0 {
+        fail_tag("sparse-500k", "sparse range formulas should not create direct edges")
+    }
+    let check: u32 = 0
+    while check < SPARSE_FORMULAS {
+        check_value(engine.cell_value(e, cell_at(1, check)), model.Value.Number(6.0), "sparse-500k initial")
+        check += 1
+    }
+    assert_matches_full_recalc(e, "sparse-500k initial")
+
+    // Single sparse edit must propagate to all 100 formulas incrementally.
+    let r1 = e.set_input(addr("A250000"), model.CellInput.Number(10.0))
+    if !r1.committed {
+        fail_tag("sparse-500k", "in-range edit rejected")
+    }
+    let check2: u32 = 0
+    while check2 < SPARSE_FORMULAS {
+        check_value(engine.cell_value(e, cell_at(1, check2)), model.Value.Number(14.0), "sparse-500k after edit")
+        check2 += 1
+    }
+    if e.graph.range_subscription_count() != SPARSE_FORMULAS.to_u64() {
+        fail_tag("sparse-500k", "subscription count changed after edit")
+    }
+    assert_matches_full_recalc(e, "sparse-500k after edit")
+
+    // Clearing one populated cell keeps sparse traversal and full parity exact.
+    let r2 = e.set_input(addr("A1"), model.CellInput.Empty)
+    if !r2.committed {
+        fail_tag("sparse-500k", "clear rejected")
+    }
+    let check3: u32 = 0
+    while check3 < SPARSE_FORMULAS {
+        check_value(engine.cell_value(e, cell_at(1, check3)), model.Value.Number(13.0), "sparse-500k after clear")
+        check3 += 1
+    }
+    assert_matches_full_recalc(e, "sparse-500k after clear")
 }

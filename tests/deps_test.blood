@@ -394,6 +394,269 @@ test "cross-sheet cycles are detected and downstream cells stay ordered" {
     assert order3.len() == 0
 }
 
+test "spatial buckets resolve dependents only for overlapping ranges" {
+    let g = DepGraph.new()
+    let b1 = t_key(0, 1, 0)
+    let b300 = t_key(0, 1, 300)
+    g.set_dependencies(b1, [], [t_range(0, 0, 0, 19)])
+    g.set_dependencies(b300, [], [t_range(0, 257, 0, 300)])
+    assert g.range_subscription_count() == 2
+
+    let a1 = t_key(0, 0, 0)
+    let deps_a1 = g.dependents(a1)
+    assert deps_a1.len() == 1 && deps_a1[0] == b1
+    let a20 = t_key(0, 0, 19)
+    let deps_a20 = g.dependents(a20)
+    assert deps_a20.len() == 1 && deps_a20[0] == b1
+    // A257 is past the first range and belongs to the next row bucket.
+    assert g.dependents(t_key(0, 0, 20)).len() == 0
+    assert g.dependents(t_key(0, 0, 256)).len() == 0
+    let deps_a257 = g.dependents(t_key(0, 0, 257))
+    assert deps_a257.len() == 1 && deps_a257[0] == b300
+    assert g.dependents(t_key(0, 0, 301)).len() == 0
+
+    let (order1, circ1) = g.recalc_plan([a1])
+    assert circ1.len() == 0 && order1.len() == 2
+    assert order1[0] == a1 && order1[1] == b1
+    let mid = t_key(0, 0, 275)
+    let (order2, circ2) = g.recalc_plan([mid])
+    assert circ2.len() == 0 && order2.len() == 2
+    assert order2[0] == mid && order2[1] == b300
+}
+
+test "multi-bucket ranges match every covered bucket without duplicate subscribers" {
+    let g = DepGraph.new()
+    // Subscriber cells sit below the range so the range does not cover itself.
+    let sub = t_key(0, 5, 700)
+    // The range spans 2 column buckets and 3 row buckets (6 buckets total).
+    let range = t_range(0, 9, 25, 600)
+    g.set_dependencies(sub, [], [range])
+    assert g.direct_edge_count() == 0
+    assert g.range_subscription_count() == 1
+
+    let probes: Vec<model.CellKey> = [
+        t_key(0, 0, 9)
+        t_key(0, 0, 300)
+        t_key(0, 15, 300)
+        t_key(0, 16, 300)
+        t_key(0, 25, 600)
+    ]
+    for probe in probes {
+        let deps = g.dependents(probe)
+        assert deps.len() == 1 && deps[0] == sub
+        let (order, circ) = g.recalc_plan([probe])
+        assert circ.len() == 0 && order.len() == 2
+        assert order[0] == probe && order[1] == sub
+    }
+
+    assert g.dependents(t_key(0, 0, 8)).len() == 0
+    assert g.dependents(t_key(0, 0, 601)).len() == 0
+    assert g.dependents(t_key(0, 26, 300)).len() == 0
+    assert g.dependents(t_key(1, 0, 300)).len() == 0
+
+    // A second sub overlapping the same buckets does not duplicate either subscriber.
+    let other = t_key(0, 6, 700)
+    g.set_dependencies(other, [], [t_range(0, 0, 25, 600)])
+    let both = g.dependents(t_key(0, 20, 400))
+    assert both.len() == 2
+    assert both[0] == sub && both[1] == other
+}
+
+test "large-range overflow reuses slots and cleans up replaced ranges" {
+    let g = DepGraph.new()
+    let sub = t_key(0, 1, 0)
+    g.set_dependencies(sub, [], [t_range(0, 0, 0, 99999)])
+    assert g.range_subscription_count() == 1
+    assert g.sub_slot_count() == 1
+
+    // A1:A100000 spans far more than MAX_BUCKETS_PER_SUB buckets -> large list.
+    let deps = g.dependents(t_key(0, 0, 77777))
+    assert deps.len() == 1 && deps[0] == sub
+    let (order, circ) = g.recalc_plan([t_key(0, 0, 99999)])
+    assert circ.len() == 0 && order.len() == 2
+    assert order[1] == sub
+
+    // Replace the giant range with a small bucketed range; the old slot is reused
+    // and the old large-range entry no longer triggers.
+    g.set_dependencies(sub, [], [t_range(1, 0, 1, 4)])
+    assert g.range_subscription_count() == 1
+    assert g.sub_slot_count() == 1
+    assert g.dependents(t_key(0, 0, 77777)).len() == 0
+    let deps_b = g.dependents(t_key(0, 1, 2))
+    assert deps_b.len() == 1 && deps_b[0] == sub
+
+    // Removing all dependencies empties the graph but keeps the slot reusable.
+    g.set_dependencies(sub, [], [])
+    assert g.is_empty()
+    assert g.range_subscription_count() == 0
+    assert g.sub_slot_count() == 1
+    assert g.dependents(t_key(0, 1, 2)).len() == 0
+
+    let next = t_key(0, 2, 0)
+    g.set_dependencies(next, [], [t_range(0, 0, 0, 9)])
+    assert g.range_subscription_count() == 1
+    assert g.sub_slot_count() == 1
+    let deps_next = g.dependents(t_key(0, 0, 5))
+    assert deps_next.len() == 1 && deps_next[0] == next
+}
+
+test "owner-indexed removal and re-insertion stay consistent across many owners" {
+    let g = DepGraph.new()
+    let a = t_key(0, 1, 0)
+    let b = t_key(0, 2, 0)
+    let c = t_key(0, 3, 0)
+    g.set_dependencies(a, [], [t_range(0, 0, 0, 9)])
+    g.set_dependencies(b, [], [t_range(1, 0, 1, 9)])
+    assert g.range_subscription_count() == 2
+    assert g.sub_slot_count() == 2
+
+    let step: u64 = 0
+    while step < 25 {
+        let col = 4 + step
+        g.set_dependencies(a, [], [t_range(col, 0, col, 9)])
+        assert g.range_subscription_count() == 2
+        assert g.sub_slot_count() == 2
+        assert g.dependents(t_key(0, 0, 5)).len() == 0
+        let deps = g.dependents(t_key(0, col, 3))
+        assert deps.len() == 1 && deps[0] == a
+        let (p_addrs, p_ranges) = g.precedents(a)
+        assert p_addrs.len() == 0 && p_ranges.len() == 1
+        assert p_ranges[0] == t_range(col, 0, col, 9)
+        step += 1
+    }
+
+    g.set_dependencies(b, [], [])
+    assert g.range_subscription_count() == 1
+    assert g.sub_slot_count() == 2
+    assert g.dependents(t_key(0, 1, 5)).len() == 0
+
+    // Registering a new owner reuses the freed slot instead of growing the arena.
+    g.set_dependencies(c, [], [t_range(0, 20, 0, 29)])
+    assert g.range_subscription_count() == 2
+    assert g.sub_slot_count() == 2
+    assert g.dependents(t_key(0, 1, 5)).len() == 0
+    let deps_c = g.dependents(t_key(0, 0, 25))
+    assert deps_c.len() == 1 && deps_c[0] == c
+    let (keys_c, ranges_c) = g.precedent_keys(c)
+    assert keys_c.len() == 0 && ranges_c.len() == 1
+}
+
+test "cross-sheet bucketed subscriptions stay isolated by sheet" {
+    let g = DepGraph.new()
+    let s0_sub = t_key(0, 1, 0)
+    let s1_sub = t_key(1, 1, 0)
+    let s2_sub = t_key(2, 1, 0)
+    let subs0: Vec<(model.SheetId, model.Range)> = [t_sr(0, 0, 0, 0, 19)]
+    let subs1: Vec<(model.SheetId, model.Range)> = [t_sr(1, 0, 0, 0, 19)]
+    let subs2: Vec<(model.SheetId, model.Range)> = [t_sr(0, 1, 20, 1, 29)]
+    g.set_sheet_dependencies(s0_sub, [], subs0)
+    g.set_sheet_dependencies(s1_sub, [], subs1)
+    g.set_sheet_dependencies(s2_sub, [], subs2)
+    assert g.range_subscription_count() == 3
+
+    let deps0 = g.dependents(t_key(0, 0, 5))
+    assert deps0.len() == 1 && deps0[0] == s0_sub
+    let deps1 = g.dependents(t_key(1, 0, 5))
+    assert deps1.len() == 1 && deps1[0] == s1_sub
+    let deps2 = g.dependents(t_key(0, 1, 25))
+    assert deps2.len() == 1 && deps2[0] == s2_sub
+    assert g.dependents(t_key(1, 1, 25)).len() == 0
+    assert g.dependents(t_key(2, 0, 5)).len() == 0
+
+    let (order0, circ0) = g.recalc_plan([t_key(0, 0, 5)])
+    assert circ0.len() == 0 && order0.len() == 2
+    assert order0[1] == s0_sub
+    let (order1, circ1) = g.recalc_plan([t_key(1, 0, 5)])
+    assert circ1.len() == 0 && order1.len() == 2
+    assert order1[1] == s1_sub
+
+    // Cross-sheet subscriber: local precedents stay empty, precedent keys include source sheet.
+    let (pa, pr) = g.precedents(s2_sub)
+    assert pa.len() == 0 && pr.len() == 0
+    let (pk, prk) = g.precedent_keys(s2_sub)
+    assert pk.len() == 0 && prk.len() == 1
+    assert prk[0].0 == 0 && prk[0].1 == t_range(1, 20, 1, 29)
+
+    // Removing one sheet's subscriber does not disturb the same bucket on another sheet.
+    g.set_sheet_dependencies(s2_sub, [], [])
+    assert g.range_subscription_count() == 2
+    assert g.dependents(t_key(0, 1, 25)).len() == 0
+    let still0 = g.dependents(t_key(0, 0, 5))
+    assert still0.len() == 1 && still0[0] == s0_sub
+    let still1 = g.dependents(t_key(1, 0, 5))
+    assert still1.len() == 1 && still1[0] == s1_sub
+}
+
+test "recalc_levels groups independent cells by topological depth deterministically" {
+    let g = DepGraph.new()
+    let a1 = t_key(0, 0, 0)
+    let b1 = t_key(0, 1, 0)
+    let c1 = t_key(0, 2, 0)
+    let d1 = t_key(0, 3, 0)
+    let e1 = t_key(0, 4, 0)
+    let f1 = t_key(0, 5, 0)
+
+    // Register in scrambled order so determinism comes from level sorting, not insertion.
+    g.set_dependencies(d1, [c1.addr, b1.addr], [])
+    g.set_dependencies(e1, [a1.addr], [])
+    g.set_dependencies(c1, [a1.addr], [])
+    g.set_dependencies(b1, [a1.addr], [])
+    // f1 depends on C1:D1 through a range subscription (depth 3 via C1 -> D1 -> F1).
+    g.set_dependencies(f1, [], [t_range(2, 0, 3, 0)])
+
+    let leveled = g.recalc_levels([a1])
+    let levels = leveled.0
+    let circ = leveled.1
+    assert circ.len() == 0
+    assert levels.len() == 4
+    assert levels[0].len() == 1 && levels[0][0] == a1
+    assert levels[1].len() == 3
+    assert levels[1][0] == b1 && levels[1][1] == c1 && levels[1][2] == e1
+    assert levels[2].len() == 1 && levels[2][0] == d1
+    assert levels[3].len() == 1 && levels[3][0] == f1
+
+    // Flattened plan matches heading order and remains deterministic.
+    let plan = g.recalc_plan([a1])
+    assert plan.0.len() == 6
+    assert plan.0[0] == a1
+    assert plan.0[1] == b1 && plan.0[2] == c1 && plan.0[3] == e1
+    assert plan.0[4] == d1 && plan.0[5] == f1
+    assert plan.1.len() == 0
+
+    // Circular cells are excluded from levels; downstream non-circular cells form level 0.
+    let g2 = DepGraph.new()
+    let x = t_key(0, 0, 0)
+    let y = t_key(0, 1, 0)
+    let z = t_key(0, 2, 0)
+    g2.set_dependencies(x, [y.addr], [])
+    g2.set_dependencies(y, [x.addr], [])
+    g2.set_dependencies(z, [y.addr], [])
+    let lv2 = g2.recalc_levels([x])
+    assert lv2.1.len() == 2 && lv2.1.contains(x) && lv2.1.contains(y)
+    assert lv2.0.len() == 1
+    assert lv2.0[0].len() == 1 && lv2.0[0][0] == z
+}
+
+test "bulk-load unchecked fast path registers identical dependencies" {
+    let g = DepGraph.new()
+    let a1 = t_key(0, 0, 0)
+    let b1 = t_key(0, 1, 0)
+    let c1 = t_key(0, 2, 0)
+    let range_keys: Vec<(model.SheetId, model.Range)> = [t_sr(1, 0, 0, 0, 4)]
+    g.add_sheet_dependencies_unchecked(b1, [a1], range_keys)
+    g.add_sheet_dependencies_unchecked(c1, [b1], [])
+    assert g.direct_edge_count() == 2
+    assert g.range_subscription_count() == 1
+    assert g.dependents(a1).len() == 1
+    assert g.dependents(t_key(1, 0, 2)).len() == 1
+    let (order, circ) = g.recalc_plan([a1])
+    assert circ.len() == 0 && order.len() == 3
+    assert order[0] == a1 && order[1] == b1 && order[2] == c1
+    let (pk, prk) = g.precedent_keys(b1)
+    assert pk.len() == 1 && pk[0] == a1
+    assert prk.len() == 1 && prk[0].0 == 1
+}
+
 priv fn t_pos(xs: Vec<model.CellKey>, key: model.CellKey) -> u64 {
     let i = 0
     while i < xs.len() {

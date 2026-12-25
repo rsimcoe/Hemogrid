@@ -106,6 +106,10 @@ priv fn range_cell<L: ValueLookup>(ctx: EvalContext<L>, sheet: Option<str>, addr
     }
 }
 
+priv fn range_cell_count(r: model.Range) -> u64 {
+    range_width(r).to_u64() * range_height(r).to_u64()
+}
+
 priv fn arg_scalar(args: Vec<EvalArg>, idx: u64) -> Result<model.Value, model.ErrorCode> {
     if idx >= args.len() {
         return .Err(model.ErrorCode.Value)
@@ -192,21 +196,28 @@ priv fn accumulate_numbers_range<L: ValueLookup>(
     r: model.Range,
     mut stats: NumStats,
 ) -> Option<model.ErrorCode> {
-    let row: u32 = r.start.row
-    let row_end: u32 = r.end.row
-    let col_start: u32 = r.start.col
-    let col_end: u32 = r.end.col
-    while row <= row_end {
-        let col: u32 = col_start
-        while col <= col_end {
-            match range_cell(ctx, sheet, cell_addr_of(col, row)) {
-                model.Value.Error(e) => return .Some(e)
-                model.Value.Number(n) => stats_add(mut stats, n)
-                _ => {}
+    let rs = match ctx.lookup.numeric_range_stats(sheet, r) {
+        .Ok(s) => s
+        .Err(e) => return .Some(e)
+    }
+    match rs.has_error {
+        .Some(e) => return .Some(e)
+        .None => {}
+    }
+    if rs.count > 0 {
+        if stats.count == 0 {
+            stats.min = rs.min
+            stats.max = rs.max
+        } else {
+            if rs.min < stats.min {
+                stats.min = rs.min
             }
-            col += 1
+            if rs.max > stats.max {
+                stats.max = rs.max
+            }
         }
-        row += 1
+        stats.sum += rs.sum
+        stats.count += rs.count
     }
     .None
 }
@@ -304,24 +315,14 @@ priv fn count_range<L: ValueLookup>(
     r: model.Range,
     count: u64,
 ) -> Result<u64, model.ErrorCode> {
-    let total = count
-    let row: u32 = r.start.row
-    let row_end: u32 = r.end.row
-    let col_start: u32 = r.start.col
-    let col_end: u32 = r.end.col
-    while row <= row_end {
-        let col: u32 = col_start
-        while col <= col_end {
-            match range_cell(ctx, sheet, cell_addr_of(col, row)) {
-                model.Value.Error(e) => return .Err(e)
-                model.Value.Number(_) => total += 1
-                _ => {}
-            }
-            col += 1
-        }
-        row += 1
+    let rs = match ctx.lookup.numeric_range_stats(sheet, r) {
+        .Ok(s) => s
+        .Err(e) => return .Err(e)
     }
-    .Ok(total)
+    match rs.has_error {
+        .Some(e) => .Err(e)
+        .None => .Ok(count + rs.count)
+    }
 }
 
 priv fn count_arg<L: ValueLookup>(arg: EvalArg, ctx: EvalContext<L>, count: u64) -> Result<u64, model.ErrorCode> {
@@ -359,22 +360,17 @@ priv fn counta_range<L: ValueLookup>(
     r: model.Range,
     count: u64,
 ) -> Result<u64, model.ErrorCode> {
+    let cells = match ctx.lookup.range_populated(sheet, r) {
+        .Ok(c) => c
+        .Err(e) => return .Err(e)
+    }
     let total = count
-    let row: u32 = r.start.row
-    let row_end: u32 = r.end.row
-    let col_start: u32 = r.start.col
-    let col_end: u32 = r.end.col
-    while row <= row_end {
-        let col: u32 = col_start
-        while col <= col_end {
-            match range_cell(ctx, sheet, cell_addr_of(col, row)) {
-                model.Value.Error(e) => return .Err(e)
-                model.Value.Empty => {}
-                _ => total += 1
-            }
-            col += 1
+    for cell in move cells {
+        match cell.value {
+            model.Value.Error(e) => return .Err(e)
+            model.Value.Empty => {}
+            _ => total += 1
         }
-        row += 1
     }
     .Ok(total)
 }
@@ -601,56 +597,45 @@ priv fn fn_countif<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>)
         return raw
     }
     let crit = parse_criterion(raw)
+    let cells = match ctx.lookup.range_populated(crit_sheet, r) {
+        .Ok(c) => c
+        .Err(e) => return model.Value.Error(e)
+    }
+    let populated: u64 = cells.len()
     let count: u64 = 0
-    let row: u32 = r.start.row
-    let row_end: u32 = r.end.row
-    let col_start: u32 = r.start.col
-    let col_end: u32 = r.end.col
-    while row <= row_end {
-        let col: u32 = col_start
-        while col <= col_end {
-            let v = range_cell(ctx, crit_sheet, cell_addr_of(col, row))
-            if v is .Error(_) {
-                return v
+    for cell in move cells {
+        match cell.value {
+            model.Value.Error(e) => return model.Value.Error(e)
+            v => {
+                if criterion_matches(crit, v) {
+                    count += 1
+                }
             }
-            if criterion_matches(crit, v) {
-                count += 1
-            }
-            col += 1
         }
-        row += 1
+    }
+    // Empty cells are absent from range_populated; account for them when the
+    // criterion matches Value.Empty (e.g. "<>foo").
+    if criterion_matches(crit, model.Value.Empty) {
+        count += range_cell_count(r) - populated
     }
     model.Value.Number(count.to_f64())
 }
 
-priv fn fn_sumif<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
-    let crit_pair = match arg_range(args, 0) {
-        .Ok(r) => r
-        .Err(e) => return model.Value.Error(e)
-    }
-    let crit_sheet: Option<str> = crit_pair.0
-    let r: model.Range = crit_pair.1
-    let raw = match arg_scalar(args, 1) {
-        .Ok(v) => v
-        .Err(e) => return model.Value.Error(e)
-    }
-    if raw is .Error(_) {
-        return raw
-    }
-    let crit = parse_criterion(raw)
-    let use_sum_range = args.len() >= 3
-    let sum_pair: (Option<str>, model.Range) = if use_sum_range {
-        match arg_range(args, 2) {
-            .Ok(x) => x
-            .Err(e) => return model.Value.Error(e)
-        }
-    } else {
-        (crit_sheet.clone(), r)
-    }
-    let sum_sheet: Option<str> = sum_pair.0
-    let sum_range: model.Range = sum_pair.1
-    let sum_weight = range_width(sum_range)
-    let sum_height = range_height(sum_range)
+// Exact dense fallback for the rare SUMIF case where a criterion can match
+// blank criteria cells AND an explicit sum_range is supplied: blank criteria
+// positions may map to populated sum_range cells, interleaved row-major with
+// populated criteria cells and their error checks.
+priv fn sumif_dense<L: ValueLookup>(
+    ctx: EvalContext<L>,
+    crit: Criterion,
+    crit_sheet: Option<str>,
+    r: model.Range,
+    use_sum_range: bool,
+    sum_sheet: Option<str>,
+    sum_range: model.Range,
+    sum_weight: u32,
+    sum_height: u32,
+) -> model.Value {
     let total: f64 = 0.0
     let row: u32 = r.start.row
     let row_end: u32 = r.end.row
@@ -688,6 +673,78 @@ priv fn fn_sumif<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -
         }
         off_r += 1
         row += 1
+    }
+    if !std.f64.is_finite(total) {
+        num_error_value()
+    } else {
+        model.Value.Number(total)
+    }
+}
+
+priv fn fn_sumif<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let crit_pair = match arg_range(args, 0) {
+        .Ok(r) => r
+        .Err(e) => return model.Value.Error(e)
+    }
+    let crit_sheet: Option<str> = crit_pair.0
+    let r: model.Range = crit_pair.1
+    let raw = match arg_scalar(args, 1) {
+        .Ok(v) => v
+        .Err(e) => return model.Value.Error(e)
+    }
+    if raw is .Error(_) {
+        return raw
+    }
+    let crit = parse_criterion(raw)
+    let use_sum_range = args.len() >= 3
+    let sum_pair: (Option<str>, model.Range) = if use_sum_range {
+        match arg_range(args, 2) {
+            .Ok(x) => x
+            .Err(e) => return model.Value.Error(e)
+        }
+    } else {
+        (crit_sheet.clone(), r)
+    }
+    let sum_sheet: Option<str> = sum_pair.0
+    let sum_range: model.Range = sum_pair.1
+    let sum_weight = range_width(sum_range)
+    let sum_height = range_height(sum_range)
+    if use_sum_range && criterion_matches(crit, model.Value.Empty) {
+        return sumif_dense(ctx, crit, crit_sheet, r, use_sum_range, sum_sheet, sum_range, sum_weight, sum_height)
+    }
+    let cells = match ctx.lookup.range_populated(crit_sheet, r) {
+        .Ok(c) => c
+        .Err(e) => return model.Value.Error(e)
+    }
+    let total: f64 = 0.0
+    for cell in move cells {
+        let caddr = cell.addr
+        let v = cell.value
+        if v is .Error(_) {
+            return v
+        }
+        if criterion_matches(crit, v) {
+            if !use_sum_range {
+                match v {
+                    model.Value.Number(n) => total += n
+                    _ => {}
+                }
+            } else {
+                let off_c: u32 = caddr.col - r.start.col
+                let off_r: u32 = caddr.row - r.start.row
+                if off_c < sum_weight && off_r < sum_height {
+                    let saddr = cell_addr_of((sum_range.start.col + off_c), (sum_range.start.row + off_r))
+                    let sv = range_cell(ctx, sum_sheet, saddr)
+                    if sv is .Error(_) {
+                        return sv
+                    }
+                    match sv {
+                        model.Value.Number(n) => total += n
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
     if !std.f64.is_finite(total) {
         num_error_value()
@@ -748,44 +805,36 @@ priv fn logic_apply_range<L: ValueLookup>(
     is_and: bool,
     mut st: LogicState,
 ) -> Option<model.Value> {
-    let row: u32 = r.start.row
-    let row_end: u32 = r.end.row
-    let col_start: u32 = r.start.col
-    let col_end: u32 = r.end.col
-    while row <= row_end {
-        let col: u32 = col_start
-        while col <= col_end {
-            let v = range_cell(ctx, sheet, cell_addr_of(col, row))
-            if v is .Error(_) {
-                return .Some(v)
-            }
-            match v {
-                model.Value.Bool(b) => {
-                    if is_and {
-                        if !b {
-                            st.result = false
-                        }
-                    } else if b {
-                        st.result = true
+    let cells = match ctx.lookup.range_populated(sheet, r) {
+        .Ok(c) => c
+        .Err(e) => return .Some(model.Value.Error(e))
+    }
+    for cell in move cells {
+        match cell.value {
+            model.Value.Error(e) => return .Some(model.Value.Error(e))
+            model.Value.Bool(b) => {
+                if is_and {
+                    if !b {
+                        st.result = false
                     }
-                    st.seen += 1
+                } else if b {
+                    st.result = true
                 }
-                model.Value.Number(n) => {
-                    let b = n != 0.0
-                    if is_and {
-                        if !b {
-                            st.result = false
-                        }
-                    } else if b {
-                        st.result = true
-                    }
-                    st.seen += 1
-                }
-                _ => {}
+                st.seen += 1
             }
-            col += 1
+            model.Value.Number(n) => {
+                let b = n != 0.0
+                if is_and {
+                    if !b {
+                        st.result = false
+                    }
+                } else if b {
+                    st.result = true
+                }
+                st.seen += 1
+            }
+            _ => {}
         }
-        row += 1
     }
     .None
 }
@@ -1050,21 +1099,15 @@ priv fn concat_range<L: ValueLookup>(
     r: model.Range,
     mut out: str,
 ) -> Option<model.ErrorCode> {
-    let row: u32 = r.start.row
-    let row_end: u32 = r.end.row
-    let col_start: u32 = r.start.col
-    let col_end: u32 = r.end.col
-    while row <= row_end {
-        let col: u32 = col_start
-        while col <= col_end {
-            let v = range_cell(ctx, sheet, cell_addr_of(col, row))
-            match value_to_text(v) {
-                .Ok(t) => std.text.push(mut out, t)
-                .Err(e) => return .Some(e)
-            }
-            col += 1
+    let cells = match ctx.lookup.range_populated(sheet, r) {
+        .Ok(c) => c
+        .Err(e) => return .Some(e)
+    }
+    for cell in move cells {
+        match value_to_text(cell.value) {
+            .Ok(t) => std.text.push(mut out, t)
+            .Err(e) => return .Some(e)
         }
-        row += 1
     }
     .None
 }
@@ -1169,20 +1212,53 @@ priv fn fn_vlookup<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>)
     if !use_exact {
         return value_error_value()
     }
-    let row: u32 = table.start.row
     let row_end: u32 = table.end.row
     let first_col: u32 = table.start.col
     let target_offset: u32 = col_index - 1
-    while row <= row_end {
-        let cell = range_cell(ctx, table_sheet, cell_addr_of(first_col, row))
-        if cell is .Error(_) {
-            return cell
+    let first_col_range = model.Range.normalize(
+        cell_addr_of(first_col, table.start.row),
+        cell_addr_of(first_col, row_end),
+    )
+    let cells = match ctx.lookup.range_populated(table_sheet, first_col_range) {
+        .Ok(c) => c
+        .Err(e) => return model.Value.Error(e)
+    }
+    if lookup_val is .Empty {
+        // Blank lookup values match the first blank first-column row; error
+        // cells still propagate when reached before such a blank row.
+        let cursor: u32 = table.start.row
+        for cell in move cells {
+            let row: u32 = cell.addr.row
+            if row > cursor {
+                let target = cell_addr_of(first_col + target_offset, cursor)
+                return range_cell(ctx, table_sheet, target)
+            }
+            let v = cell.value
+            if v is .Error(_) {
+                return v
+            }
+            if row >= row_end {
+                cursor = row_end + 1
+            } else {
+                cursor = row + 1
+            }
         }
-        if vlookup_equal(lookup_val, cell) {
+        if cursor <= row_end {
+            let target = cell_addr_of(first_col + target_offset, cursor)
+            return range_cell(ctx, table_sheet, target)
+        }
+        return na_error_value()
+    }
+    for cell in move cells {
+        let row: u32 = cell.addr.row
+        let v = cell.value
+        if v is .Error(_) {
+            return v
+        }
+        if vlookup_equal(lookup_val, v) {
             let target = cell_addr_of(first_col + target_offset, row)
             return range_cell(ctx, table_sheet, target)
         }
-        row += 1
     }
     na_error_value()
 }

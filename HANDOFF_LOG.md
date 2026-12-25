@@ -1173,3 +1173,196 @@ Each agent MUST append an entry here before ending its session.
   - `scripts\build-windows.ps1` -> rebuilt `hemo.exe` and `Hemogrid.exe`
 - **Assumptions / Contract Questions:**
   - Window title displays `Hemogrid - <basename>` when a workbook path is open (handling both `\` and `/` path separators) and `Hemogrid` when no file is open. No changes to `src/model/` or frozen contracts.
+
+
+## [Plan-P13-P17] - Master Performance/Eval Roadmap & Phase 13 Task Specs
+- **Date / Agent:** 2026-12-24 / Antigravity
+- **Task ID & Module:** Planning - `tasks/ROADMAP_P13_P17.md`, `tasks/P13A..P13D*.md`
+- **Files Created / Modified:**
+  - `tasks/ROADMAP_P13_P17.md` (5-phase roadmap `P13`–`P17` with task breakouts, evaluations, and review gates)
+  - `tasks/P13A_perf_baseline_harness.md` (release build `--release --opt 3 --lto thin` + deterministic W1–W4 benchmark generator & runner)
+  - `tasks/P13B_zero_copy_eval.md` (zero-copy `EngineLookup`, eliminate `eval_formula` $O(F \times N)$ scanning/cloning & `asts.get_cloned`, pre-indexed sheet-name lookup)
+  - `tasks/P13C_indexed_deps_levelized.md` (owner-indexed + spatially bucketed `DepGraph` range subscriptions, bulk-load fast path, levelized `recalc_levels`)
+  - `tasks/P13D_columnar_sparse_eval.md` (per-sheet sparse column index + `ValueLookup.range_populated` fast paths for all range functions + full Phase 13 before/after performance summary)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:** Planning/documentation only (no `src/` or `tests/` modified).
+- **Assumptions or Contract Questions:** Confirmed `blood.exe 0.0.19` supports `--release --opt 3 --lto thin`. No frozen contracts altered in Phase 13.
+
+## [P13A] - Baseline Benchmark Harness & Release Build Pipeline
+- **Date / Agent:** 2026-12-25 / DeepSeek V4.1 Flash 1214 subagent
+- **Task ID & Module:** P13A - Release build flag (`scripts/build-windows.ps1`) + new `benchmarks/` harness (no `src/` or `tests/` changes)
+- **Files Created / Modified:**
+  - `scripts/build-windows.ps1` (added `-Release` switch: builds `& $blood build cli.main -o hemo.exe --release --opt 3 --lto thin`; default without `-Release` remains `build cli.main -o hemo.exe`; prints `dev` vs `release (opt=3, lto=thin)` mode and writes gitignored `hemo.exe.buildmode` marker for harness reporting)
+  - `benchmarks/generate_workbooks.ps1` (new deterministic generator; .NET `StreamWriter`, UTF-8 no BOM, LF `\n`; W1 `w1_small_model.hemo` = 1,003 cells / 356 formulas / 3 sheets; W2 `w2_medium_model.hemo` = 10,132 cells / 2,518 formulas / 4 sheets incl. 504 range formulas + 46 VLOOKUPs; W3 `w3_large_dataset.hemo` = 100,506 cells / 25,250 formulas / 2 sheets (250 rollups), supports `-Scale`; W4 `w4_deep_chain.hemo` = 5,201 cells / 5,200 formulas incl. 5,000-formula chain + 200 range subscriptions)
+  - `benchmarks/run_perf.ps1` (new harness: file bytes/gzip bytes/line count; `check`, `read`, `read --range A1:D50`, `mutate <temp copy> --cmd "set A1 999"`; 1 warmup + N timed runs; wall ms, CPU ms, peak working set MB, exit code, timeout flags; median/min/max; prints summary table and writes structured JSON atomically)
+  - `benchmarks/README.md` (new usage, parameters, JSON fields, comparison snippet)
+  - `benchmarks/results/p13a_baseline.json` (captured pre-optimization baseline report)
+  - `.gitignore` (ignores `benchmarks/workbooks/`, `benchmarks/results/*.tmp`, `/hemo.exe.buildmode`)
+  - `HANDOFF_LOG.md`
+- **Tests Run and Exact Results:**
+  - `powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Release` -> exit 0 (`hemo.exe` built in release (opt=3, lto=thin) mode)
+  - `powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1` (default dev check) -> exit 0 (`hemo.exe` built in dev mode); release rebuilt afterward with exit 0
+  - `powershell -ExecutionPolicy Bypass -File benchmarks\generate_workbooks.ps1` -> exit 0, all 4 workbooks generated in ~1.6 s total (W3 100k rows ~0.14 s)
+  - `powershell -ExecutionPolicy Bypass -File benchmarks\run_perf.ps1 -Label p13a_baseline -OutJson benchmarks\results\p13a_baseline.json -Iterations 3` -> exit 0; all 4 workbooks `ok` (no timeouts); valid JSON written
+  - `hemo.exe check benchmarks\workbooks\w1_small_model.hemo` -> exit 0 (`valid: true`, 3 sheets, 1,003 cells, 356 formulas, 0 diagnostics)
+  - `hemo.exe check benchmarks\workbooks\w4_deep_chain.hemo` -> exit 0 (`valid: true`, 1 sheet, 5,201 cells, 5,200 formulas, 0 diagnostics)
+  - `hemo.exe check benchmarks\workbooks\w3_large_dataset.hemo` -> exit 0 (2 sheets, 100,506 cells, 25,250 formulas, 0 diagnostics)
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `listed=0 picked=286 executed=129 passed=286 failed=0 skipped=0 refused=0 cached=157` (exit 0)
+  - Timeout-path smoke: `run_perf.ps1 -Workbooks w3 -Iterations 1 -TimeoutSeconds 1` -> clean `timed_out: true` flags for all four ops, valid JSON, exit 1; temp copy cleaned up
+  - `-Scale 0.25` generator smoke -> exit 0 (W3 ends at `D6251`, 6,250 rows)
+- **Captured `p13a_baseline` numbers (`benchmarks/results/p13a_baseline.json`; label `p13a_baseline`, build `release (opt=3, lto=thin)`, 1 warmup + 3 timed runs, medians; AMD Ryzen 7 3700X, 16 logical cores, Windows 10.0.19045):**
+
+  | Workbook | Raw KB | Gzip KB | check ms | check RAM MB | check CPU ms | read ms | read range ms | mutate ms | mutate RAM MB | Status |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+  | w1_small_model | 30.55 | 5.80 | 29.53 | 7.32 | 0* | 30.96 | 30.22 | 45.72 | 7.59 | ok |
+  | w2_medium_model | 290.15 | 50.97 | 92.82 | 13.00 | 62.50 | 89.65 | 92.90 | 104.87 | 13.77 | ok |
+  | w3_large_dataset | 2147.29 | 415.07 | 1419.12 | 122.84 | 1468.75 | 1418.71 | 1419.57 | 1464.77 | 122.96 | ok |
+  | w4_deep_chain | 130.80 | 25.25 | 185.92 | 37.57 | 156.25 | 184.74 | 184.95 | 325.69 | 37.74 | ok |
+
+  Raw bytes: W1 31,284; W2 297,118; W3 2,198,825; W4 133,939. Gzip bytes: W1 5,935; W2 52,195; W3 425,028; W4 25,859. Lines: W1 1,054; W2 10,972; W3 100,517; W4 5,206. (*Windows CPU time is accounted in scheduler-tick granularity (~15.6 ms on this host), so sub-tick W1 operations can report 0 or small tick multiples; raw per-run values are in the JSON.)
+- **Assumptions or Contract Questions:**
+  - No `.hemo 1`, command, JSON, or engine contracts changed; `src/` and `tests/` untouched.
+  - `run_perf.ps1` resolves default `-ExePath .\hemo.exe` and `-OutJson benchmarks\results\latest.json` against the repository root so documented commands work from the repo root and from other working directories. It also accepts an optional `-BuildMode` override; otherwise build mode comes from `hemo.exe.buildmode` written by `build-windows.ps1` (or `unknown` if the marker is absent).
+  - The measurement helper is inline `Add-Type` C# (still launches via `System.Diagnostics.Process` and `Stopwatch`) because `Process.TotalProcessorTime`/`PeakWorkingSet64` cannot be read after exit in .NET Framework; it polls during execution and also queries `GetProcessTimes`/`GetProcessMemoryInfo` on an owned handle for final CPU/peak values.
+  - `benchmarks/results/p13a_baseline.json` is intended to be committed; generated `benchmarks/workbooks/` and `*.tmp` files are gitignored (re-run `generate_workbooks.ps1` to reproduce).
+
+## [P13B] - Zero-Copy Formula Evaluation & Pre-Indexed Sheet Lookup
+- **Date / Agent:** 2026-12-24 / DeepSeek worker subagent
+- **Task ID & Module:** P13B - `src/engine/` (zero-copy `EngineLookup`, pre-indexed sheet-name table, no AST deep-cloning; no `src/eval/` changes needed)
+- **Files Created / Modified:**
+  - `src/engine/engine.blood` (`Engine.sheet_name_index: Map<str, model.SheetId>`; `ascii_lower` + `rebuild_sheet_index` + `lookup_sheet_name`; index rebuilt in `recalc_all`/`from_workbook` and on `AddSheet`/`RemoveSheet`/`RenameSheet` in `apply_one` so commit/undo/redo stay in sync; `add_sheet`/`rename_sheet`/`fresh_sheet_name`/`find_sheet` use the index; `EngineLookup` now holds the lowercase sheet index and resolves cross-sheet names with O(1) `Map.lookup_str`; removed `eval_formula()`'s per-formula `extract_all_refs`, needed `Set`, full-sheet `inputs`/`values` scans, fresh cell `Map`, and `sheet_names` cloning; literal values are seeded into `Engine.values` in `recalc_all` and `SetCellInput` `apply_one`; a single `EngineLookup`/`EvalContext` is moved out of `Engine` for the whole `cycle_diagnostics` pass, updated in place in topological order, and moved back; `cycle_diagnostics` uses `e.asts.get_view(key)` so there is zero AST deep-cloning; removed now-unused `value_at_key` and `find_sheet_in_names`)
+  - `tests/engine_test.blood` (updated the existing literal-value expectation: `e.values` now contains literal `Sheet1!A1` with `Number(10.0)`; added unit test `sheet name index stays in sync across sheet lifecycle operations and undo/redo` covering `add_sheet`, case-insensitive cross-sheet formula lookup, `rename_sheet`, `delete_sheet`, `undo`/`redo`, and stale-key removal on the pre-indexed table)
+  - `benchmarks/results/p13b_zero_copy.json` (benchmark output created by the required verification run)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Exact Results:**
+  - `C:\Users\rober\blood-win\blood.exe check` -> `ok: check` (exit 0)
+  - `C:\Users\rober\blood-win\blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `C:\Users\rober\blood-win\blood.exe test` -> `ok listed=0 picked=287 executed=130 passed=287 failed=0 skipped=0 refused=0 cached=157` (exit 0; 286 existing + 1 new test)
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> exit 0 (`hemo.exe built in release (opt=3, lto=thin) mode`, `Hemogrid.exe` built)
+  - `powershell -ExecutionPolicy Bypass -File benchmarks/run_perf.ps1 -Label p13b_zero_copy -OutJson benchmarks/results/p13b_zero_copy.json -Iterations 3` -> exit 0; valid JSON saved at `C:\Users\rober\OneDrive\Documents\blood_excel\benchmarks\results\p13b_zero_copy.json`; all W1-W4 workbooks/ops `ok`, no timeouts
+- **Benchmark Comparison (p13a_baseline -> p13b_zero_copy, release, median of 3 timed runs + 1 warmup; wall ms, CPU ms, peak RAM MB):**
+
+  | Workbook | Op | Wall ms | CPU ms | Peak RAM MB |
+  |---|---|---:|---:|---:|
+  | w1_small_model | check | 29.53 -> 29.34 (-0.6%) | 0.00 -> 0.00 (n/a tick) | 7.32 -> 7.36 (+0.5%) |
+  | w1_small_model | read | 30.96 -> 30.75 (-0.7%) | 15.62 -> 0.00 (-100.0%) | 7.34 -> 7.37 (+0.4%) |
+  | w1_small_model | read_range | 30.22 -> 31.18 (+3.2%) | 0.00 -> 0.00 (n/a tick) | 7.58 -> 7.61 (+0.4%) |
+  | w1_small_model | mutate | 45.72 -> 44.78 (-2.1%) | 0.00 -> 15.62 (n/a tick) | 7.59 -> 7.58 (-0.1%) |
+  | w2_medium_model | check | 92.82 -> 77.52 (-16.5%) | 62.50 -> 62.50 (+0.0%) | 13.00 -> 13.50 (+3.8%) |
+  | w2_medium_model | read | 89.65 -> 78.00 (-13.0%) | 62.50 -> 46.88 (-25.0%) | 13.01 -> 13.60 (+4.5%) |
+  | w2_medium_model | read_range | 92.90 -> 77.69 (-16.4%) | 62.50 -> 62.50 (+0.0%) | 12.93 -> 13.55 (+4.8%) |
+  | w2_medium_model | mutate | 104.87 -> 91.76 (-12.5%) | 78.12 -> 46.88 (-40.0%) | 13.77 -> 13.95 (+1.3%) |
+  | w3_large_dataset | check | 1419.12 -> 951.48 (-33.0%) | 1468.75 -> 921.88 (-37.2%) | 122.84 -> 126.64 (+3.1%) |
+  | w3_large_dataset | read | 1418.71 -> 952.74 (-32.8%) | 1390.62 -> 921.88 (-33.7%) | 122.83 -> 126.49 (+3.0%) |
+  | w3_large_dataset | read_range | 1419.57 -> 948.67 (-33.2%) | 1390.62 -> 921.88 (-33.7%) | 122.73 -> 126.43 (+3.0%) |
+  | w3_large_dataset | mutate | 1464.77 -> 981.35 (-33.0%) | 1421.88 -> 953.12 (-33.0%) | 122.96 -> 126.73 (+3.1%) |
+  | w4_deep_chain | check | 185.92 -> 124.23 (-33.2%) | 156.25 -> 109.38 (-30.0%) | 37.57 -> 37.62 (+0.1%) |
+  | w4_deep_chain | read | 184.74 -> 125.45 (-32.1%) | 156.25 -> 125.00 (-20.0%) | 37.65 -> 37.70 (+0.1%) |
+  | w4_deep_chain | read_range | 184.95 -> 124.01 (-32.9%) | 156.25 -> 109.38 (-30.0%) | 37.64 -> 37.65 (+0.0%) |
+  | w4_deep_chain | mutate | 325.69 -> 218.51 (-32.9%) | 281.25 -> 187.50 (-33.3%) | 37.74 -> 37.70 (-0.1%) |
+
+  Notes: W1 differences are within Windows CPU-tick/wall noise; W2/W3/W4 wall times drop ~13-33%. W3 peak RAM is ~3% higher than P13A because literal cell values are now resident in the single `Engine.values` map (required for one-lookup `get_value`), while the per-formula working maps/scans are gone.
+- **Assumptions / Contract Questions:**
+  - `Engine.values` now stores literal non-empty cell values as well as formula results and invalid-formula `#VALUE!` entries; empty cells remain absent. Parity/undo/property tests compare both engines' full maps identically and all pass. One existing engine unit assertion that previously expected a literal key to be absent from `e.values` was updated to assert the seeded `Number(10.0)`.
+  - Sheet-name index keys are ASCII-lowercased with `model.sheet_names_equal_ci` semantics; on duplicate names in a directly constructed malformed workbook the index keeps the first hit, matching `Workbook.find_sheet_index`/the old linear lookup. Index rebuilds happen on `from_workbook`/`recalc_all` and every sheet primitive application (including undo/redo), matching existing engine mutation paths.
+  - `src/eval/eval.blood` was not modified: `eval_expr` already accepts a read-borrowed AST and `EvalContext` borrows `lookup`, so the existing signatures/evaluation semantics are preserved exactly.
+  - No `src/model/`, `src/formula/`, `src/deps/`, `src/codec/`, `src/commands/`, `src/cli/`, `src/ui/`, `docs/`, or `tasks/` files were modified. `benchmarks/results/p13b_zero_copy.json` was created by the required benchmark verification (outside the code lane but explicitly requested).
+
+## [P13C] - Spatially Indexed Range Subscriptions & Bulk-Load DepGraph
+- **Date / Agent:** 2026-12-25 / DeepSeek worker subagent
+- **Task ID & Module:** P13C - `src/deps/` (`src/deps/deps.blood`) with bulk-load recalc wiring in `src/engine/engine.blood`, deps and scale-stress tests, benchmark result, handoff.
+- **Files Created / Modified:**
+  - `src/deps/deps.blood` (slot-table arena `subs: Vec<Option<RangeSub>>` + `free_slots` + `active_sub_count`; owner index `owner_subs: Map<CellKey, Vec<u64>>`; spatial `BucketKey { sheet, col_bucket, row_bucket }` with `COL_BUCKET_SIZE=16`, `ROW_BUCKET_SIZE=256`, `MAX_BUCKETS_PER_SUB=64` and per-sheet `large_subs: Map<SheetId, Vec<u64>>` overflow list; `range_subscription_count()` O(1); `precedents`/`precedent_keys`/`set_sheet_dependencies` removal touch only owner subs; `dependents` and BFS inspect only matching bucket + large list with `range.contains` verification and `Set` dedup; direct leak-free cleanup removes IDs from buckets/large lists and empty map entries; added `add_sheet_dependencies_unchecked`, `recalc_levels`, additive diagnostic helper `sub_slot_count`; `recalc_plan` flattens deterministic sorted levels; local large-range cache per recalc pass)
+  - `src/engine/engine.blood` (`recalc_all` now registers dependencies via new bulk helper `register_ast_dependencies_bulk` -> `DepGraph.add_sheet_dependencies_unchecked` after `graph.clear()`; `register_ast_dependencies` for incremental edits still uses `set_sheet_dependencies`; shared `collect_ast_dependencies` helper only)
+  - `tests/deps_test.blood` (7 new tests -> 20 total: spatial buckets, multi-bucket ranges/no duplicate subscribers, large-range overflow + slot reuse/cleanup, owner-indexed removal/re-insertion slot reuse, cross-sheet bucket isolation, `recalc_levels` depth grouping/sorting + cycle exclusion, bulk-load unchecked path)
+  - `tests/stress/scale_stress_test.blood` (1 new stress test -> 4 total: 5,000 `=SUM(A1:A20)` range formulas; exact `range_subscription_count()==5000` and `sub_slot_count()==5000`; single-cell A1 edit propagates all 5,000 values; range-subscription self-cycle reports `E_CIRCULAR_REF`/`#CIRC!` with counts intact; cycle break + second edit restore values; 100% incremental/full recalc parity at every stage)
+  - `benchmarks/results/p13c_indexed_deps.json` (required benchmark verification output)
+  - `HANDOFF_LOG.md`
+  - No files outside the Allowed Files plus the required benchmark result JSON were modified.
+- **Tests Run & Exact Results (Windows native Blood 0.0.19, `C:\Users\rober\blood-win\blood.exe`):**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `ok listed=0 picked=295 executed=157 passed=295 failed=0 skipped=0 refused=0 cached=138` (exit 0; 287 prior + 7 deps + 1 stress = 295)
+  - Scoped: `blood.exe test tests/deps_test.blood` -> 20 passed, 0 failed, 0 skipped; `blood.exe test tests/stress/scale_stress_test.blood` -> 4 passed, 0 failed, 0 skipped
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> exit 0 (`hemo.exe built in release (opt=3, lto=thin) mode`, `Hemogrid.exe` built)
+  - `powershell -ExecutionPolicy Bypass -File benchmarks/run_perf.ps1 -Label p13c_indexed_deps -OutJson benchmarks/results/p13c_indexed_deps.json -Iterations 3` -> exit 0; valid JSON at `C:\Users\rober\OneDrive\Documents\blood_excel\benchmarks\results\p13c_indexed_deps.json`; all W1-W4 workbooks/ops `ok`, no timeouts
+- **Benchmark Comparison (release, median of 3 timed runs + 1 warmup; wall ms, CPU ms, peak RAM MB):**
+
+  | Workbook | Op | Wall ms (P13A -> P13B -> P13C, delta vs P13B / vs P13A) | CPU ms (P13A -> P13B -> P13C) | Peak RAM MB (P13A -> P13B -> P13C) |
+  |---|---|---|---|---|
+  | w1_small_model | check | 29.53 -> 29.34 -> 29.64 (+1.0% / +0.4%) | 0.00 -> 0.00 -> 0.00 | 7.32 -> 7.36 -> 7.40 |
+  | w1_small_model | read | 30.96 -> 30.75 -> 30.60 (-0.5% / -1.2%) | 15.62 -> 0.00 -> 15.62 | 7.34 -> 7.37 -> 7.41 |
+  | w1_small_model | read_range | 30.22 -> 31.18 -> 30.87 (-1.0% / +2.2%) | 0.00 -> 0.00 -> 15.62 | 7.58 -> 7.61 -> 7.66 |
+  | w1_small_model | mutate | 45.72 -> 44.78 -> 45.07 (+0.6% / -1.4%) | 0.00 -> 15.62 -> 31.25 | 7.59 -> 7.58 -> 7.66 |
+  | w2_medium_model | check | 92.82 -> 77.52 -> 77.70 (+0.2% / -16.3%) | 62.50 -> 62.50 -> 62.50 | 13.00 -> 13.50 -> 13.70 |
+  | w2_medium_model | read | 89.65 -> 78.00 -> 77.28 (-0.9% / -13.8%) | 62.50 -> 46.88 -> 125.00 | 13.01 -> 13.60 -> 13.59 |
+  | w2_medium_model | read_range | 92.90 -> 77.69 -> 77.25 (-0.6% / -16.8%) | 62.50 -> 62.50 -> 62.50 | 12.93 -> 13.55 -> 13.69 |
+  | w2_medium_model | mutate | 104.87 -> 91.76 -> 90.64 (-1.2% / -13.6%) | 78.12 -> 46.88 -> 78.12 | 13.77 -> 13.95 -> 14.32 |
+  | w3_large_dataset | check | 1419.12 -> 951.48 -> 998.91 (+5.0% / -29.6%) | 1468.75 -> 921.88 -> 968.75 | 122.84 -> 126.64 -> 126.54 |
+  | w3_large_dataset | read | 1418.71 -> 952.74 -> 996.05 (+4.5% / -29.8%) | 1390.62 -> 921.88 -> 968.75 | 122.83 -> 126.49 -> 126.75 |
+  | w3_large_dataset | read_range | 1419.57 -> 948.67 -> 1001.65 (+5.6% / -29.4%) | 1390.62 -> 921.88 -> 984.38 | 122.73 -> 126.43 -> 126.72 |
+  | w3_large_dataset | mutate | 1464.77 -> 981.35 -> 1037.93 (+5.8% / -29.1%) | 1421.88 -> 953.12 -> 1015.62 | 122.96 -> 126.73 -> 126.65 |
+  | w4_deep_chain | check | 185.92 -> 124.23 -> 125.28 (+0.8% / -32.6%) | 156.25 -> 109.38 -> 109.38 | 37.57 -> 37.62 -> 37.55 |
+  | w4_deep_chain | read | 184.74 -> 125.45 -> 126.32 (+0.7% / -31.6%) | 156.25 -> 125.00 -> 109.38 | 37.65 -> 37.70 -> 37.58 |
+  | w4_deep_chain | read_range | 184.95 -> 124.01 -> 123.86 (-0.1% / -33.0%) | 156.25 -> 109.38 -> 109.38 | 37.64 -> 37.65 -> 37.58 |
+  | w4_deep_chain | mutate | 325.69 -> 218.51 -> 216.29 (-1.0% / -33.6%) | 281.25 -> 187.50 -> 187.50 | 37.74 -> 37.70 -> 37.67 |
+
+  Notes: Windows CPU time is reported in ~15.62 ms scheduler ticks, so W1/W2 CPU swings are tick noise. W2/W3/W4 remain ~14-34% faster than the P13A baseline. W3 is ~4.5-5.8% slower than P13B: its 250 rollup ranges span 25,000 rows (98 row buckets > `MAX_BUCKETS_PER_SUB=64`), so they all live in the per-sheet `large_subs` overflow list; each BFS node must still scan that list (the same 250-370-range scan P13B performed against a flat vector), plus deterministic level grouping and slot/local-cache lookup overhead. The new index eliminates the O(R^2) owner-removal scan and bounds queries for localized/multi-bucket ranges; the P13D sparse range aggregation work is expected to dominate W3 next.
+- **Assumptions / Contract Questions:**
+  - Public API compatibility preserved: `recalc_plan`, `precedents`, `precedent_keys`, `dependents`, `set_dependencies`, `set_sheet_dependencies`, `direct_edge_count`, `range_subscription_count`, `clear`, `is_empty` keep existing signatures/semantics; `RangeSub` unchanged. Additive public exports are `DepGraph.add_sheet_dependencies_unchecked`, `DepGraph.recalc_levels(changed) -> (Vec<Vec<CellKey>>, Set<CellKey>)`, `DepGraph.sub_slot_count()` (diagnostic for slot-reuse tests) and constants `COL_BUCKET_SIZE`, `ROW_BUCKET_SIZE`, `MAX_BUCKETS_PER_SUB`.
+  - `recalc_plan` now delegates to `recalc_levels` and flattens levels; each level is sorted deterministically by `cmp_cell_key`, so ordering is deterministic and topologically valid (existing ordering assertions, parity/property tests and full suite all pass), though a rare same-level ordering can differ from the old FIFO discovery order.
+  - Range subscriptions remain deduplicated per `(sheet, normalized range, subscriber)`; cross-sheet subscriptions are indexed under the source sheet in buckets/large list, while owner removal and `precedents`/`precedent_keys` are keyed by the subscriber cell. Bucket/large removal is direct (no tombstones/leaks) and freed slot IDs are reused; `range_subscription_count` is the active count (cleared on `clear()`).
+  - `add_sheet_dependencies_unchecked` assumes the cell has no prior entries and is used only by `Engine.recalc_all` immediately after `graph.clear()`; incremental and transaction paths continue through `set_sheet_dependencies` with full old-edge removal.
+  - No `src/model/`, `src/formula/`, `src/eval/`, `src/codec/`, `src/commands/`, `src/cli/`, `src/ui/`, `docs/`, `tasks/`, `AGENTS.md` or `opencode.jsonc` changes; no recursion, host effects, pointer/mouse code or forbidden naming added.
+
+## [P13D] - Sparse Columnar Value Index & Fast Range Aggregations
+- **Date / Agent:** 2026-12-25 / DeepSeek worker subagent
+- **Task ID & Module:** P13D - `src/eval/` sparse range/value hook + range function fast paths and `src/engine/` per-sheet sparse column index, with eval/conformance/engine/stress tests, benchmark result and handoff.
+- **Files Created / Modified:**
+  - `src/eval/eval.blood` (adds `RangeCell { addr, value }` and optional `NumericRangeStats { count, sum, min, max, has_error }`; extends `ValueLookup` with `range_populated(sheet, range) -> Result<Vec<RangeCell>, ErrorCode>` and `numeric_range_stats(sheet, range) -> Result<NumericRangeStats, ErrorCode>`; `MapLookup` and `MultiSheetMapLookup` implementations scan only populated stored cells, omit `Empty`, sort row-major `(row, col)`, resolve case-insensitive sheet names on `MultiSheetMapLookup`, and return `Err(Ref)` for missing named sheets or unsupported cross-sheet reads on `MapLookup`; first row-major error is reported through `NumericRangeStats.has_error`; no `src/engine/` or `src/deps/` imports added.)
+  - `src/eval/functions.blood` (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT` use `numeric_range_stats`; `COUNTA`, `AND`, `OR`, `CONCAT`, `COUNTIF`, `SUMIF`, `VLOOKUP` use `range_populated`; all range error propagation remains row-major first-error-wins; `COUNTIF` accounts for blanks via `total_cells_in_range - populated_count` when `criterion_matches(crit, Value.Empty)`; `SUMIF` uses sparse populated criteria cells with direct offset lookup of matching sum cells and an exact dense fallback only when the criterion can match Empty AND an explicit `sum_range` is supplied so interleaved criteria/sum errors and blank-matched sum contributions stay identical; `VLOOKUP` searches only populated first-column cells, with a dedicated blank-lookup cursor path preserving first-blank-row matching and error-before-blank ordering.)
+  - `src/engine/engine.blood` (adds `SheetColKey`, `ColCells { rows, vals }`, `ColIndex` with sorted row lists + parallel cached values and binary-search insert/remove/update; `Engine.col_index` and `EngineLookup.col_index` moved with `values` into the single topological evaluation context and moved back; `recalc_all` clears/rebuilds the index from row-major input order in O(K) (sorted per column) and seeds literal/formula placeholder values; `apply_one` inserts/removes column rows only on empty<->non-empty input transitions and updates cached values on literal/formula/error edits; formula parse errors, circular `#CIRC!` cells and evaluated formula results update both `values` and the column cache; undo/redo and structural sheet mutations stay synchronized through the same paths/`recalc_all`; `EngineLookup.range_populated` walks one sorted column directly for single-column ranges and collects/sorts row-major for multi-column ranges; `EngineLookup.numeric_range_stats` uses a tight single-column cached-value scan and row-major fallback for multi-column ranges; diagnostic helpers `ColIndex.rows_for`/`value_for` for tests.)
+  - `tests/eval_test.blood` (implements the two new `ValueLookup` methods on `FixedLookup`; adds 3 tests: sparse `range_populated` row-major order/Empty omission/sorting + numeric stats + missing-sheet `#REF!`, multi-column row-major error order through all range functions, and `MultiSheetMapLookup` sparse traversal/blank active-sheet handling)
+  - `tests/conformance/functions_test.blood` (adds 4 tests: sparse huge ranges with the required expressions `=SUM(A1:A100000)`, `=SUMIF(A1:A100000,"x",B1:B100000)`, `=COUNTIF(A1:A100000,"")`, `=VLOOKUP("k",A1:B100000,2,FALSE)` plus blank-criteria counts; multi-column error propagation row-major order including `SUMIF` criteria vs sum-range interleaving; `SUMIF`/`COUNTIF` blank criteria edge cases; `VLOOKUP` sparse blank-match and error-order semantics)
+  - `tests/engine_test.blood` (adds `assert_col_index_matches` invariant helper and a test covering sorted column membership/value sync across insert/update/clear transitions, formula insertion/evaluation, undo/redo, multi-cell clear, cross-sheet add/delete/undo and `recalc_all`)
+  - `tests/stress/scale_stress_test.blood` (adds stress test for 100 sparse `=SUM(A1:A500000)` formulas: initial recalc, single in-range edit propagating to all 100 formulas, one clear, graph shape stays 100 range subscriptions / 0 direct edges, and incremental == full recalculation parity at every stage)
+  - `benchmarks/results/p13d_final.json` (created by the required verification benchmark run; valid JSON, schema 1, label `p13d_final`)
+  - `HANDOFF_LOG.md`
+  - No files outside the P13D Allowed Files plus the required benchmark result JSON were modified; `src/model/`, `src/formula/`, `src/deps/`, `src/codec/`, `src/commands/`, `src/cli/`, `src/ui/`, `docs/`, `tasks/`, `AGENTS.md` and `opencode.jsonc` were untouched.
+- **Tests Run & Exact Results (Windows native Blood 0.0.19, `C:\Users\rober\blood-win\blood.exe`):**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `ok listed=0 picked=304 executed=135 passed=304 failed=0 skipped=0 refused=0 cached=169` (exit 0; 295 prior + 3 eval + 4 conformance + 1 engine + 1 stress = 304)
+  - Scoped: `blood.exe test tests/eval_test.blood tests/conformance/functions_test.blood` -> `ok picked=44 passed=44 failed=0 skipped=0`; `blood.exe test tests/engine_test.blood` -> `ok picked=25 passed=25 failed=0 skipped=0`; `blood.exe test tests/stress/scale_stress_test.blood` -> `ok picked=5 passed=5 failed=0 skipped=0`; `blood.exe test tests/property/engine_parity_test.blood` -> `ok picked=1 passed=1 failed=0 skipped=0`
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> exit 0 (`ok: built cli.main -> hemo.exe`, `hemo.exe built in release (opt=3, lto=thin) mode.`, `Hemogrid.exe` built)
+  - `powershell -ExecutionPolicy Bypass -File benchmarks/run_perf.ps1 -Label p13d_final -OutJson benchmarks/results/p13d_final.json -Iterations 5` -> exit 0; valid JSON saved at `C:\Users\rober\OneDrive\Documents\blood_excel\benchmarks\results\p13d_final.json`; schema 1, 4/4 workbooks `status=ok`, all 16 ops `all_ok=true`, no timeouts
+- **Full Phase 13 Before/After Performance Summary Table** (release `opt=3, lto=thin`, same hardware: AMD Ryzen 7 3700X, 16 logical cores, Windows 10.0.19045; medians: P13A/P13B/P13C 3 timed runs + 1 warmup, P13D 5 timed runs + 1 warmup. Wall/CPU are ms, Peak RAM is MB; columns show `p13a_baseline -> p13b_zero_copy -> p13c_indexed_deps -> p13d_final`):
+
+  | Workbook | Op | Wall ms (A -> B -> C -> D) | Wall speedup D vs A / vs C | CPU ms (A -> B -> C -> D) | Peak RAM MB (A -> B -> C -> D) | RAM D-A |
+  |---|---|---:|---:|---|---|---:|
+  | w1 | check | 29.53 -> 29.34 -> 29.64 -> 30.68 | 0.96x / 0.97x | 0 -> 0 -> 0 -> 15.62 | 7.32 -> 7.36 -> 7.40 -> 7.55 | +0.23 |
+  | w1 | read | 30.96 -> 30.75 -> 30.60 -> 31.23 | 0.99x / 0.98x | 15.62 -> 0 -> 15.62 -> 15.62 | 7.34 -> 7.37 -> 7.41 -> 7.57 | +0.23 |
+  | w1 | read_range | 30.22 -> 31.18 -> 30.87 -> 30.14 | 1.00x / 1.02x | 0 -> 0 -> 15.62 -> 15.62 | 7.58 -> 7.61 -> 7.66 -> 7.79 | +0.21 |
+  | w1 | mutate | 45.72 -> 44.78 -> 45.07 -> 45.30 | 1.01x / 0.99x | 0 -> 15.62 -> 31.25 -> 0 | 7.59 -> 7.58 -> 7.66 -> 7.79 | +0.20 |
+  | w2 | check | 92.82 -> 77.52 -> 77.70 -> 62.70 | 1.48x / 1.24x | 62.50 -> 62.50 -> 62.50 -> 46.88 | 13.00 -> 13.50 -> 13.70 -> 14.08 | +1.08 |
+  | w2 | read | 89.65 -> 78.00 -> 77.28 -> 61.66 | 1.45x / 1.25x | 62.50 -> 46.88 -> 125.00 -> 46.88 | 13.01 -> 13.60 -> 13.59 -> 14.13 | +1.12 |
+  | w2 | read_range | 92.90 -> 77.69 -> 77.25 -> 61.84 | 1.50x / 1.25x | 62.50 -> 62.50 -> 62.50 -> 46.88 | 12.93 -> 13.55 -> 13.69 -> 14.25 | +1.32 |
+  | w2 | mutate | 104.87 -> 91.76 -> 90.64 -> 76.09 | 1.38x / 1.19x | 78.12 -> 46.88 -> 78.12 -> 31.25 | 13.77 -> 13.95 -> 14.32 -> 14.74 | +0.97 |
+  | w3 | check | 1419.12 -> 951.48 -> 998.91 -> 575.12 | 2.47x / 1.74x | 1468.75 -> 921.88 -> 968.75 -> 562.50 | 122.84 -> 126.64 -> 126.54 -> 129.98 | +7.14 |
+  | w3 | read | 1418.71 -> 952.74 -> 996.05 -> 576.19 | 2.46x / 1.73x | 1390.62 -> 921.88 -> 968.75 -> 562.50 | 122.83 -> 126.49 -> 126.75 -> 129.82 | +6.99 |
+  | w3 | read_range | 1419.57 -> 948.67 -> 1001.65 -> 575.64 | 2.47x / 1.74x | 1390.62 -> 921.88 -> 984.38 -> 546.88 | 122.73 -> 126.43 -> 126.72 -> 129.77 | +7.04 |
+  | w3 | mutate | 1464.77 -> 981.35 -> 1037.93 -> 607.52 | 2.41x / 1.71x | 1421.88 -> 953.12 -> 1015.62 -> 578.12 | 122.96 -> 126.73 -> 126.65 -> 129.73 | +6.77 |
+  | w4 | check | 185.92 -> 124.23 -> 125.28 -> 109.67 | 1.70x / 1.14x | 156.25 -> 109.38 -> 109.38 -> 93.75 | 37.57 -> 37.62 -> 37.55 -> 37.73 | +0.16 |
+  | w4 | read | 184.74 -> 125.45 -> 126.32 -> 110.28 | 1.68x / 1.15x | 156.25 -> 125.00 -> 109.38 -> 93.75 | 37.65 -> 37.70 -> 37.58 -> 37.81 | +0.16 |
+  | w4 | read_range | 184.95 -> 124.01 -> 123.86 -> 111.12 | 1.66x / 1.11x | 156.25 -> 109.38 -> 109.38 -> 93.75 | 37.64 -> 37.65 -> 37.58 -> 37.76 | +0.12 |
+  | w4 | mutate | 325.69 -> 218.51 -> 216.29 -> 201.27 | 1.62x / 1.07x | 281.25 -> 187.50 -> 187.50 -> 187.50 | 37.74 -> 37.70 -> 37.67 -> 37.95 | +0.21 |
+
+  Notes: W1/W2 CPU figures are multiples of the ~15.62 ms Windows scheduler tick, so W1 CPU swings are tick noise; W2 now beats P13A by ~1.38-1.50x, W3 by ~2.41-2.47x, and W4 by ~1.62-1.70x on wall time. W3 is ~1.71-1.74x faster than P13C (the P13C `large_subs` BFS bottleneck in `src/deps/` remains outside the P13D lane and was not edited). W3 peak RAM rises ~3.2-3.4 MB over P13C (and ~6.8-7.1 MB over P13A) because `ColIndex` keeps parallel cached `Value`s (~3.2 MB for 100k cells) alongside sorted rows; W1/W2/W4 RAM rises are under ~1.4 MB. CSV/JSON raw per-run medians are in `benchmarks/results/p13d_final.json`.
+- **Assumptions / Contract Questions:**
+  - `ColIndex` mirrors non-empty input cells (formula inputs are indexed with an `Empty` placeholder until evaluated); `range_populated` filters cached `Value.Empty`, so a formula result that is Empty is omitted just like a blank cell. Cached column values are kept parallel to sorted rows and synchronized on every `values` change path (literal/formula/error apply, parse error, circular `#CIRC!`, topological evaluation, undo/redo, structural `recalc_all`). The engine test helper verifies the invariant directly.
+  - `MapLookup.range_populated(Some(...))` returns `Err(Ref)` (its cross-sheet reads are unsupported); `MultiSheetMapLookup` uses case-insensitive name matching for `Some(name)` and exact active-sheet key matching for `.None` to match existing `get_value`/`get_sheet_value` semantics; missing active/named sheets yield `Err(Ref)` equivalent to the first dense cell error.
+  - Zero semantic drift for criteria: `criterion_matches(crit, Value.Empty)` decides whether empty cells count. With the existing evaluator's parser, text criteria `""` and `"="` parse to target `Text("")`, which does not match `Value.Empty`; `"<>foo"` and a raw blank/Empty criterion do match blanks. Tests document `COUNTIF(A1:A100000, "") == 0` and verify `"<>x"`/raw-blank empty accounting. `SUMIF` with a blank-matching criterion and explicit `sum_range` keeps an exact dense fallback only for that case so blank criteria positions mapping to populated/error `sum_range` cells retain row-major interleaving; all normal criteria and all no-sum-range cases stay sparse.
+  - `NumericRangeStats` is an additive trait hook used by `SUM`/`AVERAGE`/`MIN`/`MAX`/`COUNT`; multi-column ranges collect sorted populated cells for row-major first-error semantics, single-column engine ranges scan cached column slices directly with binary-searched start row. Merging multiple range arguments adds range subtotals into the running sum (only a possible associativity difference for multiple numeric range arguments; single-range and all existing conformance/property tests are exact/pass).
+  - Benchmark config note: P13A/P13B/P13C JSON results used 3 timed iterations; P13D used 5 timed iterations + 1 warmup as required. The P13C `large_subs` BFS overflow list for ranges spanning >64 buckets remains in `src/deps/deps.blood` (not in P13D Allowed Files) and is the main remaining W3 dependency-graph cost; a future deps task could shard/skip non-intersecting large subs or add a row-range interval tree if W3 needs more headroom. Peak RAM could be reduced later by not mirroring full `Value` strings in the column cache (e.g. compact numeric/error columns + fallback map for non-numeric ranges) if memory becomes a priority; that would trade away some range-populated hash-probe avoidance.

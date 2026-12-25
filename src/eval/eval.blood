@@ -4,10 +4,103 @@ namespace eval
 // Pure code: no host effects, no I/O, no clock, no stdio.
 // Depends only on the frozen model in src/model/.
 
+// One populated cell in a sparse range traversal. Cells whose value is
+// Value.Empty are omitted by ValueLookup.range_populated.
+pub struct RangeCell {
+    pub addr: model.CellAddr
+    pub value: model.Value
+}
+
+// Aggregate statistics for a range (Task P13D). Mirrors the range semantics
+// of SUM/AVERAGE/MIN/MAX/COUNT: only Number cells count; Text/Bool/Empty are
+// ignored; an Error cell is reported in row-major order via has_error.
+@derive(Copy)
+pub struct NumericRangeStats {
+    pub count: u64
+    pub sum: f64
+    pub min: f64
+    pub max: f64
+    pub has_error: Option<model.ErrorCode>
+}
+
 // Read-only cell value lookup interface. src/eval/ never depends on src/engine/.
 pub trait ValueLookup {
     fn get_value(lookup: Self, addr: model.CellAddr) -> model.Value
     fn get_sheet_value(lookup: Self, sheet: str, addr: model.CellAddr) -> model.Value
+    /// Returns the populated (non-Empty) cells of `range` sorted row-major
+    /// (by row, then col), or Err(ErrorCode.Ref) when `sheet` is Some(name)
+    /// and no such sheet exists.
+    fn range_populated(
+        lookup: Self,
+        sheet: Option<str>,
+        range: model.Range,
+    ) -> Result<Vec<RangeCell>, model.ErrorCode>
+    /// Fast numeric summary of a range. Err(ErrorCode.Ref) reports a missing
+    /// named sheet; a cell error is reported by the first row-major error in
+    /// `has_error` (matching the dense row-major loop order).
+    fn numeric_range_stats(
+        lookup: Self,
+        sheet: Option<str>,
+        range: model.Range,
+    ) -> Result<NumericRangeStats, model.ErrorCode>
+}
+
+priv fn cmp_range_addr(a: model.CellAddr, b: model.CellAddr) -> std.Ordering {
+    let ar: u32 = a.row
+    let br: u32 = b.row
+    if ar < br {
+        return .Less
+    }
+    if ar > br {
+        return .Greater
+    }
+    let ac: u32 = a.col
+    let bc: u32 = b.col
+    if ac < bc {
+        return .Less
+    }
+    if ac > bc {
+        return .Greater
+    }
+    .Equal
+}
+
+priv fn stats_add_number(mut st: NumericRangeStats, n: f64) {
+    if st.count == 0 {
+        st.min = n
+        st.max = n
+    } else {
+        if n < st.min {
+            st.min = n
+        }
+        if n > st.max {
+            st.max = n
+        }
+    }
+    st.sum += n
+    st.count += 1
+}
+
+priv fn stats_from_cells(cells: Vec<RangeCell>) -> NumericRangeStats {
+    let st = NumericRangeStats {
+        count: 0
+        sum: 0.0
+        min: 0.0
+        max: 0.0
+        has_error: .None
+    }
+    for cell in cells {
+        match cell.value {
+            .Empty => {}
+            .Number(n) => stats_add_number(mut st, n)
+            .Error(e) => {
+                st.has_error = .Some(e)
+                return st
+            }
+            _ => {}
+        }
+    }
+    st
 }
 
 // Simple map-backed lookup used by tests and small callers.
@@ -26,6 +119,43 @@ impl ValueLookup for MapLookup {
 
     fn get_sheet_value(lookup: Self, _sheet: str, _addr: model.CellAddr) -> model.Value {
         model.Value.Error(model.ErrorCode.Ref)
+    }
+
+    fn range_populated(
+        lookup: Self,
+        sheet: Option<str>,
+        range: model.Range,
+    ) -> Result<Vec<RangeCell>, model.ErrorCode> {
+        match sheet {
+            .Some(_) => return .Err(model.ErrorCode.Ref)
+            .None => {}
+        }
+        let out: Vec<RangeCell> = []
+        for addr in lookup.cells.keys_view() {
+            if model.Range.contains(range, addr) {
+                match lookup.cells.get_cloned(addr) {
+                    .Some(v) => match v {
+                        .Empty => {}
+                        _ => out.push(RangeCell { addr: addr, value: v })
+                    }
+                    .None => {}
+                }
+            }
+        }
+        out.sort_by { a, b => cmp_range_addr(a.addr, b.addr) }
+        .Ok(out)
+    }
+
+    fn numeric_range_stats(
+        lookup: Self,
+        sheet: Option<str>,
+        range: model.Range,
+    ) -> Result<NumericRangeStats, model.ErrorCode> {
+        let cells = match lookup.range_populated(sheet, range) {
+            .Ok(c) => c
+            .Err(e) => return .Err(e)
+        }
+        .Ok(stats_from_cells(cells))
     }
 }
 
@@ -62,6 +192,68 @@ impl ValueLookup for MultiSheetMapLookup {
             }
         }
         model.Value.Error(model.ErrorCode.Ref)
+    }
+
+    fn range_populated(
+        lookup: Self,
+        sheet: Option<str>,
+        range: model.Range,
+    ) -> Result<Vec<RangeCell>, model.ErrorCode> {
+        let picked: Option<str> = match sheet {
+            .Some(wanted) => {
+                let found: Option<str> = .None
+                for name in lookup.sheets.keys_view() {
+                    if model.sheet_names_equal_ci(name, wanted) {
+                        found = .Some(name.clone())
+                        break
+                    }
+                }
+                match found {
+                    .Some(name) => .Some(name)
+                    .None => return .Err(model.ErrorCode.Ref)
+                }
+            }
+            .None => {
+                if lookup.sheets.contains_str(lookup.active_sheet) {
+                    .Some(lookup.active_sheet.clone())
+                } else {
+                    return .Err(model.ErrorCode.Ref)
+                }
+            }
+        }
+        let sheet_cells: Map<model.CellAddr, model.Value> = match picked {
+            .Some(name) => match lookup.sheets.get_cloned(name) {
+                .Some(c) => c
+                .None => return .Err(model.ErrorCode.Ref)
+            }
+            .None => return .Err(model.ErrorCode.Ref)
+        }
+        let out: Vec<RangeCell> = []
+        for addr in sheet_cells.keys_view() {
+            if model.Range.contains(range, addr) {
+                match sheet_cells.get_cloned(addr) {
+                    .Some(v) => match v {
+                        .Empty => {}
+                        _ => out.push(RangeCell { addr: addr, value: v })
+                    }
+                    .None => {}
+                }
+            }
+        }
+        out.sort_by { a, b => cmp_range_addr(a.addr, b.addr) }
+        .Ok(out)
+    }
+
+    fn numeric_range_stats(
+        lookup: Self,
+        sheet: Option<str>,
+        range: model.Range,
+    ) -> Result<NumericRangeStats, model.ErrorCode> {
+        let cells = match lookup.range_populated(sheet, range) {
+            .Ok(c) => c
+            .Err(e) => return .Err(e)
+        }
+        .Ok(stats_from_cells(cells))
     }
 }
 
