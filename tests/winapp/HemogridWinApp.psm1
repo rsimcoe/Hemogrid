@@ -319,7 +319,7 @@ function Start-HemoSession {
                 throw "hemo.exe exited before opening the Hemogrid window (exit $($process.ExitCode))."
             }
             $process.Refresh()
-            if ($process.MainWindowHandle -ne [IntPtr]::Zero -and $process.MainWindowTitle -eq 'Hemogrid') {
+            if ($process.MainWindowHandle -ne [IntPtr]::Zero -and ($process.MainWindowTitle -eq 'Hemogrid' -or $process.MainWindowTitle -like 'Hemogrid - *')) {
                 $hwnd = $process.MainWindowHandle.ToInt64()
                 break
             }

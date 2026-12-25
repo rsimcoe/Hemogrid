@@ -156,12 +156,17 @@ namespace HemogridLauncher
                 {
                     return true;
                 }
-                StringBuilder sb = new StringBuilder(128);
+                StringBuilder sb = new StringBuilder(256);
                 int len = GetWindowText(hWnd, sb, sb.Capacity);
-                if (len > 0 && string.Equals(sb.ToString(), "Hemogrid", StringComparison.Ordinal))
+                if (len > 0)
                 {
-                    found = hWnd;
-                    return false;
+                    string title = sb.ToString();
+                    if (string.Equals(title, "Hemogrid", StringComparison.Ordinal) ||
+                        title.StartsWith("Hemogrid - ", StringComparison.Ordinal))
+                    {
+                        found = hWnd;
+                        return false;
+                    }
                 }
                 return true;
             }, IntPtr.Zero);

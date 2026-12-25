@@ -1597,10 +1597,60 @@ pub fn on(
 }
 
 // ---------------------------------------------------------------------------
+// Window title
+// ---------------------------------------------------------------------------
+
+priv fn file_basename(path: str) -> str {
+    let last_sep: Option<u64> = .None
+    let i: u64 = 0
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == '/' || b == '\\' {
+            last_sep = .Some(i)
+        }
+        i += 1
+    }
+    match last_sep {
+        .Some(idx) => {
+            let start = idx + 1
+            if start < path.len() {
+                path[start..path.len()].clone()
+            } else {
+                ""
+            }
+        }
+        .None => path.clone()
+    }
+}
+
+/// Format the native window title from the open workbook path.
+pub fn window_title_for(file_path: Option<str>) -> str {
+    match file_path {
+        .Some(p) => {
+            let name = file_basename(p)
+            if name.len() > 0 {
+                let out: str = WINDOW_TITLE.clone()
+                std.text.push(mut out, " - ")
+                std.text.push(mut out, name)
+                out
+            } else {
+                WINDOW_TITLE.clone()
+            }
+        }
+        .None => WINDOW_TITLE.clone()
+    }
+}
+
+/// Current native window title for `state`.
+pub fn window_title(state: AppState) -> str {
+    window_title_for(state.ui.session.path)
+}
+
+// ---------------------------------------------------------------------------
 // Native runner entry
 // ---------------------------------------------------------------------------
 
-pub fn app_shell(_state: AppState, mut sh: ui.app.Shell<ui.app.Main, AppMsg>) {
+pub fn app_shell(state: AppState, mut sh: ui.app.Shell<ui.app.Main, AppMsg>) {
     let spec = ui.app.WindowSpec {
         kind: ui.app.WindowKind.Standard {
             initial_size: ui.app.Size { w: WINDOW_WIDTH, h: WINDOW_HEIGHT }
@@ -1608,7 +1658,7 @@ pub fn app_shell(_state: AppState, mut sh: ui.app.Shell<ui.app.Main, AppMsg>) {
         }
         capacity: 2048u64
     }
-    sh.window_with(ui.app.MAIN, WINDOW_TITLE, spec)
+    sh.window_with(ui.app.MAIN, window_title(state), spec)
     sh.on_change { info => {
         let (cols, rows) = viewport_for_window(info.w, info.h)
         AppMsg.WindowChanged { focused: info.focused, cols: cols, rows: rows }

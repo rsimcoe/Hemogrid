@@ -115,7 +115,7 @@ function Start-HemogridLauncher {
             try {
                 $proc.Refresh()
                 if ($proc.HasExited) { continue }
-                if ($proc.MainWindowHandle -ne [IntPtr]::Zero -and $proc.MainWindowTitle -eq 'Hemogrid') {
+                if ($proc.MainWindowHandle -ne [IntPtr]::Zero -and ($proc.MainWindowTitle -eq 'Hemogrid' -or $proc.MainWindowTitle -like 'Hemogrid - *')) {
                     # Retain the process handle while it is alive so ExitCode is readable after exit.
                     [void]$proc.Handle
                     $hemoProcess = $proc

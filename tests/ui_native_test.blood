@@ -2359,3 +2359,25 @@ test "native app: ctrl+b browses path into command bar, saves through MockFs and
         assert effects.MockFileDialog.request_count() == 3
     }
 }
+
+test "window_title formats open workbook filename and updates on open/save" {
+    assert window_title_for(.None) == "Hemogrid"
+    assert window_title_for(.Some("")) == "Hemogrid"
+    assert window_title_for(.Some("C:\\Users\\rober\\work\\")) == "Hemogrid"
+    assert window_title_for(.Some("budget.hemo")) == "Hemogrid - budget.hemo"
+    assert window_title_for(.Some("C:\\Users\\rober\\Documents\\budget.hemo")) == "Hemogrid - budget.hemo"
+    assert window_title_for(.Some("/tmp/workbooks/q1.hemo")) == "Hemogrid - q1.hemo"
+
+    provide { effects.MockFs, effects.MockFileDialog } {
+        effects.MockFs.seed("C:\\work\\budget.hemo", "hemo 1\nsheet \"Budget\"\n\nA1: number 42\n")
+        let empty_state = AppState.new()
+        assert window_title(empty_state) == "Hemogrid"
+
+        let opened = AppState.open_initial(.Some("C:\\work\\budget.hemo"))
+        assert window_title(opened) == "Hemogrid - budget.hemo"
+
+        // Save As updates the open path and window title.
+        let _ = run_line(mut opened.ui, "w \"C:\\\\work\\\\q2_plan.hemo\"")
+        assert window_title(opened) == "Hemogrid - q2_plan.hemo"
+    }
+}

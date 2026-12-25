@@ -1156,3 +1156,20 @@ Each agent MUST append an entry here before ending its session.
   - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1 -Build -CaptureScreenshots` (visible PowerShell host) -> `Summary: 8 passed, 0 failed, 8 total`; scripts `01_smoke` through `08_ux_alignment_and_command_bar` all passed; 0 orphan `hemo.exe`/`Hemogrid.exe` processes.
   - Screenshot: `tests/winapp/artifacts/20261224-225954/08-command-bar-save-as.png`
 - **Assumptions or Contract Questions:** Minimal out-of-lane fixture updates were required and flagged in the task handoffs: `tests/stress/scale_stress_test.blood` (`value: .Empty` for new `VisibleCell.value` field) and `tests/e2e/parity_test.blood` (source file-count bump for new `src/effects/dialog.blood`). `tests/golden/*.txt` and `src/model/` were untouched.
+
+## [QuickFix] - Dynamic Window Title Showing Open Workbook Name (`src/ui/native/`)
+- **Date / Agent:** 2026-12-24 / Antigravity
+- **Files Created / Modified:**
+  - `src/ui/native/app.blood` (`file_basename`, `window_title_for`, `window_title`, wired into `app_shell`)
+  - `launcher/HemogridLauncher.cs` (match `Hemogrid` or `Hemogrid - *` when attaching window icon)
+  - `tests/ui_native_test.blood` (added `window_title` formatting and open/save update test)
+  - `tests/winapp/HemogridWinApp.psm1` (match `Hemogrid` or `Hemogrid - *` for `MainWindowTitle`)
+  - `tests/winapp/06_launcher.ps1` (match `Hemogrid` or `Hemogrid - *` for `MainWindowTitle`)
+  - `HANDOFF_LOG.md`
+- **Tests Run:**
+  - `blood check` -> `ok: check`
+  - `blood lint` -> `ok: 0 lint findings`
+  - `blood test tests\ui_native_test.blood` -> 37 passed, 0 failed, 0 skipped
+  - `scripts\build-windows.ps1` -> rebuilt `hemo.exe` and `Hemogrid.exe`
+- **Assumptions / Contract Questions:**
+  - Window title displays `Hemogrid - <basename>` when a workbook path is open (handling both `\` and `/` path separators) and `Hemogrid` when no file is open. No changes to `src/model/` or frozen contracts.
