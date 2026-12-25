@@ -613,3 +613,156 @@ pub fn MockStdio.stdin_left() -> u64 needs { MockStdioControl } {
 pub fn MockStdio.exit_code() -> Option<u8> needs { MockStdioControl } {
     MockStdioControl.exit_code()
 }
+
+// ===========================================================================
+// MockFileDialog (FileDialog + MockFileDialogControl)
+// ===========================================================================
+
+pub struct MockFileDialogState {
+    pub queued: Vec<Result<Option<str>, model.Diagnostic>>
+    pub requests: Vec<FileDialogRequest>
+}
+
+/// Control service for `MockFileDialog`. Use `MockFileDialog.<name>(...)` helpers.
+pub shareable service MockFileDialogControl {
+    fn script_path(path: str)
+    fn script_cancel()
+    fn script_error(code: str, message: str)
+    fn reset()
+    fn pending_count() -> u64
+    fn request_count() -> u64
+    fn request_at(index: u64) -> Option<FileDialogRequest>
+    fn requests() -> Vec<FileDialogRequest>
+}
+
+priv fn mfd_pick(state: view std.sync.Shared<std.sync.Mutex<MockFileDialogState>>, req: FileDialogRequest) -> Result<Option<str>, model.Diagnostic> {
+    std.sync.Shared.with_mutex<MockFileDialogState, Result<Option<str>, model.Diagnostic>>(state, |mut st: MockFileDialogState| {
+        st.requests.push(req.clone())
+        match st.queued.try_remove(0) {
+            .Some(response) => response
+            .None => .Ok(.None)
+        }
+    })
+}
+
+priv fn mfd_script_path(state: view std.sync.Shared<std.sync.Mutex<MockFileDialogState>>, path: str) {
+    let _done: bool = std.sync.Shared.with_mutex<MockFileDialogState, bool>(state, |mut st: MockFileDialogState| {
+        st.queued.push(.Ok(.Some(path.clone())))
+        true
+    })
+}
+
+priv fn mfd_script_cancel(state: view std.sync.Shared<std.sync.Mutex<MockFileDialogState>>) {
+    let _done: bool = std.sync.Shared.with_mutex<MockFileDialogState, bool>(state, |mut st: MockFileDialogState| {
+        st.queued.push(.Ok(.None))
+        true
+    })
+}
+
+priv fn mfd_script_error(state: view std.sync.Shared<std.sync.Mutex<MockFileDialogState>>, code: str, message: str) {
+    let _done: bool = std.sync.Shared.with_mutex<MockFileDialogState, bool>(state, |mut st: MockFileDialogState| {
+        st.queued.push(.Err(effect_diagnostic(code.clone(), message.clone(), "")))
+        true
+    })
+}
+
+priv fn mfd_reset(state: view std.sync.Shared<std.sync.Mutex<MockFileDialogState>>) {
+    let _done: bool = std.sync.Shared.with_mutex<MockFileDialogState, bool>(state, |mut st: MockFileDialogState| {
+        st.queued.clear()
+        st.requests.clear()
+        true
+    })
+}
+
+priv fn mfd_pending_count(state: view std.sync.Shared<std.sync.Mutex<MockFileDialogState>>) -> u64 {
+    std.sync.Shared.with_mutex<MockFileDialogState, u64>(state, |mut st: MockFileDialogState| st.queued.len())
+}
+
+priv fn mfd_request_count(state: view std.sync.Shared<std.sync.Mutex<MockFileDialogState>>) -> u64 {
+    std.sync.Shared.with_mutex<MockFileDialogState, u64>(state, |mut st: MockFileDialogState| st.requests.len())
+}
+
+priv fn mfd_request_at(state: view std.sync.Shared<std.sync.Mutex<MockFileDialogState>>, index: u64) -> Option<FileDialogRequest> {
+    std.sync.Shared.with_mutex<MockFileDialogState, Option<FileDialogRequest>>(state, |mut st: MockFileDialogState| st.requests.get_cloned(index))
+}
+
+priv fn mfd_requests(state: view std.sync.Shared<std.sync.Mutex<MockFileDialogState>>) -> Vec<FileDialogRequest> {
+    std.sync.Shared.with_mutex<MockFileDialogState, Vec<FileDialogRequest>>(state, |mut st: MockFileDialogState| st.requests.clone())
+}
+
+/// Deterministic scripted FileDialog provider with response queue and request log.
+pub layer MockFileDialog: FileDialog, MockFileDialogControl {
+    let state: std.sync.Shared<std.sync.Mutex<MockFileDialogState>> =
+        std.sync.Shared.new_mutex<MockFileDialogState>(MockFileDialogState {
+            queued: Vec.new()
+            requests: Vec.new()
+        })
+
+    fn pick_path(req: FileDialogRequest) -> Result<Option<str>, model.Diagnostic> {
+        mfd_pick(state, req)
+    }
+
+    fn script_path(path: str) {
+        mfd_script_path(state, path)
+    }
+
+    fn script_cancel() {
+        mfd_script_cancel(state)
+    }
+
+    fn script_error(code: str, message: str) {
+        mfd_script_error(state, code, message)
+    }
+
+    fn reset() {
+        mfd_reset(state)
+    }
+
+    fn pending_count() -> u64 {
+        mfd_pending_count(state)
+    }
+
+    fn request_count() -> u64 {
+        mfd_request_count(state)
+    }
+
+    fn request_at(index: u64) -> Option<FileDialogRequest> {
+        mfd_request_at(state, index)
+    }
+
+    fn requests() -> Vec<FileDialogRequest> {
+        mfd_requests(state)
+    }
+}
+
+pub fn MockFileDialog.script_path(path: str) needs { MockFileDialogControl } {
+    MockFileDialogControl.script_path(path)
+}
+
+pub fn MockFileDialog.script_cancel() needs { MockFileDialogControl } {
+    MockFileDialogControl.script_cancel()
+}
+
+pub fn MockFileDialog.script_error(code: str, message: str) needs { MockFileDialogControl } {
+    MockFileDialogControl.script_error(code, message)
+}
+
+pub fn MockFileDialog.reset() needs { MockFileDialogControl } {
+    MockFileDialogControl.reset()
+}
+
+pub fn MockFileDialog.pending_count() -> u64 needs { MockFileDialogControl } {
+    MockFileDialogControl.pending_count()
+}
+
+pub fn MockFileDialog.request_count() -> u64 needs { MockFileDialogControl } {
+    MockFileDialogControl.request_count()
+}
+
+pub fn MockFileDialog.request_at(index: u64) -> Option<FileDialogRequest> needs { MockFileDialogControl } {
+    MockFileDialogControl.request_at(index)
+}
+
+pub fn MockFileDialog.requests() -> Vec<FileDialogRequest> needs { MockFileDialogControl } {
+    MockFileDialogControl.requests()
+}

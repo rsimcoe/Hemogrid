@@ -1216,12 +1216,12 @@ test "e2e audit: no legacy product naming, pointer handlers or host effects in p
         assert command_files.len() >= 1
         assert cli_files.len() >= 1
         let all_src_files = collect_blood("src")?
-        assert all_src_files.len() == 23
+        assert all_src_files.len() == 24
         for f in all_src_files {
             legacy_files.push(f.clone())
         }
         legacy_files.push("package.blood")
-        assert legacy_files.len() == 24
+        assert legacy_files.len() == 25
         for f in legacy_files {
             let src = read_source_file(f)?
             assert src.len() > 0

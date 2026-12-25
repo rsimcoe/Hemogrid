@@ -35,6 +35,12 @@ pub const FORMULA_BAR_HEIGHT_PT: f32 = 32.0
 pub const FORMULA_NAME_BOX_WIDTH_PT: f32 = 88.0
 pub const FORMULA_FX_WIDTH_PT: f32 = 32.0
 
+pub const COMMAND_BAR_KEY: str = "command-bar-row"
+pub const SEARCH_BAR_KEY: str = "search-bar-row"
+pub const COMMAND_BADGE_MIN_WIDTH_PT: f32 = 88.0
+pub const COMMAND_PREFIX_WIDTH_PT: f32 = 24.0
+pub const CANDIDATES_HEIGHT_PT: f32 = 22.0
+
 // Presentation palette (standalone dark tokens; no business state).
 pub fn color_bg() -> ui.Color { ui.Color.from_rgb(0x111113u32, 1.0) }
 pub fn color_surface() -> ui.Color { ui.Color.from_rgb(0x18181bu32, 1.0) }
@@ -173,6 +179,103 @@ priv fn quote_command_arg(raw: str) -> str {
     out
 }
 
+priv fn browse_is_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+/// Map a Command-mode buffer to a file dialog request when the first token is
+/// a file command (`w`, `w!`, `e`, `e!`, `import`, `export`). The returned
+/// prefix includes the trailing space before the quoted path.
+pub fn command_browse_spec(buffer: str, current_file: Option<str>) -> Option<(str, effects.FileDialogRequest)> {
+    let start: u64 = 0
+    while start < buffer.len() && browse_is_ws(buffer.byte(start)) {
+        start += 1
+    }
+    let cmd_end: u64 = start
+    while cmd_end < buffer.len() && !browse_is_ws(buffer.byte(cmd_end)) {
+        cmd_end += 1
+    }
+    let cmd: str = buffer[start..cmd_end].clone()
+    let arg_start: u64 = cmd_end
+    while arg_start < buffer.len() && browse_is_ws(buffer.byte(arg_start)) {
+        arg_start += 1
+    }
+    let arg_end: u64 = buffer.len()
+    while arg_end > arg_start && browse_is_ws(buffer.byte(arg_end - 1)) {
+        arg_end -= 1
+    }
+    let raw_arg: str = if arg_end > arg_start {
+        buffer[arg_start..arg_end].clone()
+    } else {
+        ""
+    }
+    let arg: str = if raw_arg.len() >= 2 && raw_arg.byte(0) == '"' && raw_arg.byte(raw_arg.len() - 1) == '"' {
+        raw_arg[1..raw_arg.len() - 1].clone()
+    } else {
+        raw_arg
+    }
+    let default_path: Option<str> = if arg.len() > 0 {
+        .Some(arg)
+    } else {
+        current_file.clone()
+    }
+    if cmd == "w" {
+        return .Some(("w ", effects.FileDialogRequest {
+            kind: .Save
+            title: "Save Workbook As"
+            default_path: default_path.clone()
+            filter_label: "Hemogrid Workbooks"
+            filter_ext: "hemo"
+        }))
+    }
+    if cmd == "w!" {
+        return .Some(("w! ", effects.FileDialogRequest {
+            kind: .Save
+            title: "Save Workbook As (Force)"
+            default_path: default_path.clone()
+            filter_label: "Hemogrid Workbooks"
+            filter_ext: "hemo"
+        }))
+    }
+    if cmd == "e" {
+        return .Some(("e ", effects.FileDialogRequest {
+            kind: .Open
+            title: "Open Workbook"
+            default_path: default_path.clone()
+            filter_label: "Hemogrid Workbooks"
+            filter_ext: "hemo"
+        }))
+    }
+    if cmd == "e!" {
+        return .Some(("e! ", effects.FileDialogRequest {
+            kind: .Open
+            title: "Open Workbook (Force)"
+            default_path: default_path.clone()
+            filter_label: "Hemogrid Workbooks"
+            filter_ext: "hemo"
+        }))
+    }
+    if cmd == "import" {
+        return .Some(("import ", effects.FileDialogRequest {
+            kind: .Open
+            title: "Import CSV"
+            default_path: default_path.clone()
+            filter_label: "CSV Files"
+            filter_ext: "csv"
+        }))
+    }
+    if cmd == "export" {
+        return .Some(("export ", effects.FileDialogRequest {
+            kind: .Save
+            title: "Export CSV"
+            default_path: default_path.clone()
+            filter_label: "CSV Files"
+            filter_ext: "csv"
+        }))
+    }
+    .None
+}
+
 /// Create the initial native app state, optionally loading a workbook path via
 /// the shared `:e <path>` command so load errors surface in the status line.
 pub fn AppState.open_initial(initial_path: Option<str>) -> AppState needs { effects.FileSystem } {
@@ -200,6 +303,10 @@ pub fn AppState.from_ui(move ui: hemo_ui.state.UiState) -> AppState {
 pub fn field_id(key: str) -> ui.Id {
     if key == EDITOR_FIELD_KEY {
         ui.key("root").child(FORMULA_BAR_KEY).child(key)
+    } else if key == COMMAND_FIELD_KEY {
+        ui.key("root").child(COMMAND_BAR_KEY).child(key)
+    } else if key == SEARCH_FIELD_KEY {
+        ui.key("root").child(SEARCH_BAR_KEY).child(key)
     } else {
         ui.key("root").child(key)
     }
@@ -350,6 +457,7 @@ fn bind_command_keys(mut v: ui.View<AppMsg>) {
     bind_key(mut v, .Escape, none, false, false, false)
     bind_key(mut v, .Tab, none, false, false, false)
     bind_char(mut v, 'c', primary, true, false, false)
+    bind_char(mut v, 'b', primary, true, false, false)
 }
 
 fn bind_search_keys(mut v: ui.View<AppMsg>) {
@@ -658,6 +766,81 @@ fn formula_text_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
     })
 }
 
+fn prompt_bar_box_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(color_surface())
+        border_w: 1.5
+        border: .Some(color_accent())
+    })
+}
+
+fn prompt_badge_box_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(color_header())
+        border_w: 1.0
+        border: .Some(color_border())
+    })
+}
+
+fn prompt_prefix_box_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(color_surface())
+        border_w: 1.0
+        border: .Some(color_border())
+    })
+}
+
+fn prompt_candidates_box_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(color_surface())
+        border_w: 1.0
+        border: .Some(color_border())
+    })
+}
+
+fn prompt_badge_text_style_id(mut v: ui.View<AppMsg>, fg: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.aligned(HEADER_PT, ui.FACE_SEMIBOLD, .Center)
+        color: .Some(fg)
+        pad: ui.Insets.xy(4.0, 2.0)
+        text_align: .Some(.Center)
+        text_trim: .Cap
+    })
+}
+
+fn prompt_count_text_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.aligned(HEADER_PT, ui.FACE_SEMIBOLD, .Right)
+        color: .Some(color_muted())
+        pad: ui.Insets.xy(8.0, 2.0)
+        text_align: .Some(.Right)
+        text_trim: .Cap
+    })
+}
+
+fn command_browse_hint_box_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(color_surface())
+        border_w: 1.0
+        border: .Some(color_border())
+    })
+}
+
+fn command_browse_hint_text_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.aligned(HEADER_PT, ui.FACE_MEDIUM, .Right)
+        color: .Some(color_muted())
+        pad: ui.Insets.xy(8.0, 2.0)
+        text_align: .Some(.Right)
+        text_trim: .Cap
+    })
+}
+
+fn prompt_badge_width(text: str, min_width: f32) -> f32 {
+    let w = text.len().to_f32() * 7.5 + 18.0
+    if w < min_width { min_width } else { w }
+}
+
 fn status_text_style_id(mut v: ui.View<AppMsg>, level: hemo_ui.state.StatusLevel) -> ui.StyleId {
     let fg = match level {
         .Error => color_error()
@@ -705,6 +888,13 @@ fn index_key(prefix: str, ix: u64) -> str {
     std.text.push(mut s, prefix)
     std.text.push_u64(mut s, ix)
     s
+}
+
+pub fn resolved_cell_alignment(style_align: model.Alignment, value: model.Value) -> model.Alignment {
+    if style_align == .Auto && value is .Number(_) {
+        return .Right
+    }
+    style_align
 }
 
 fn draw_grid_cells(frame: FrameView, mut v: ui.View<AppMsg>, grid_st: ui.StyleId) {
@@ -795,28 +985,26 @@ fn draw_grid_cells(frame: FrameView, mut v: ui.View<AppMsg>, grid_st: ui.StyleId
             let display = ""
             let bold = false
             let align: model.Alignment = .Auto
+            let cell_value: model.Value = .Empty
             let fill: Option<str> = .None
             let is_error = false
-            let is_number = false
             match found {
                 .Some(i) => {
                     let cv = frame.cells[i]
                     display = cv.display.clone()
                     bold = cv.style.bold
                     align = cv.style.align
+                    cell_value = cv.value.clone()
                     fill = cv.style.fill.clone()
                     is_error = cv.error is .Some(_)
-                    is_number = cv.input is .Number(_)
                 }
                 .None => {}
             }
-            if align == .Auto && is_number {
-                align = .Right
-            }
+            let resolved_align = resolved_cell_alignment(align, cell_value)
             let crosshair = !is_active && !is_selected
                 && (row_number == frame.active.row.to_u64() || col_number == frame.active.col.to_u64())
             let box_st = cell_box_style_id(mut v, fill.clone(), is_active, is_selected, crosshair, frame.show_gridlines, visual_mode, is_formula_ref)
-            let text_st = cell_text_style_id(mut v, bold, align, is_error)
+            let text_st = cell_text_style_id(mut v, bold, resolved_align, is_error)
             let key = index_key("cell-", rix * 256u64 + cj)
             v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: row_h }, style: box_st, align: .Center }, |mut v| {
                 v.decorative()
@@ -874,23 +1062,51 @@ fn draw_formula_bar(frame: FrameView, mut v: ui.View<AppMsg>) {
 fn draw_command_bar(frame: FrameView, mut v: ui.View<AppMsg>) {
     match frame.command {
         .Some(cmd) => {
-            let label_st = text_style_id(mut v, HEADER_PT, ui.FACE_MEDIUM, color_muted())
-            let target_line: str = match cmd.target_text {
+            let bar_st = prompt_bar_box_style_id(mut v)
+            let badge_box_st = prompt_badge_box_style_id(mut v)
+            let prefix_box_st = prompt_prefix_box_style_id(mut v)
+            let badge_text: str = match cmd.target_text {
                 .Some(t) => {
-                    let s: str = "Selection target: "
+                    let s: str = "Target "
                     std.text.push(mut s, t)
                     s
                 }
                 .None => "Command"
             }
-            v.text_box("command-title", target_line, .Fill, .Fixed { pt: 20.0 }, label_st)
-            v.field(
-                cmd.field.key.clone(),
-                cmd.field.label.clone(),
-                cmd.field.value.clone(),
-                field_spec(),
-                |move next| AppMsg.CommandChanged { value: move next },
-            )
+            let badge_w = prompt_badge_width(badge_text, COMMAND_BADGE_MIN_WIDTH_PT)
+            let badge_text_st = prompt_badge_text_style_id(mut v, color_text())
+            let prefix_text_st = prompt_badge_text_style_id(mut v, color_accent())
+            let show_browse_hint = command_browse_spec(cmd.field.value.clone(), frame.file_path.clone()).is_some()
+            let hint_text: str = "Ctrl+B: Browse"
+            let hint_box_st = command_browse_hint_box_style_id(mut v)
+            let hint_text_st = command_browse_hint_text_style_id(mut v)
+            let hint_w = prompt_badge_width(hint_text, COMMAND_BADGE_MIN_WIDTH_PT)
+            v.row(COMMAND_BAR_KEY, ui.Box { w: .Fill, h: .Fixed { pt: FIELD_HEIGHT_PT }, style: bar_st, align: .Center, gap: 0.0 }, |mut v| {
+                v.row("command-badge-box", ui.Box { w: .Fixed { pt: badge_w }, h: .Fill, style: badge_box_st, align: .Center, justify: .Center }, |mut v| {
+                    v.decorative()
+                    v.text_box("command-badge", badge_text.clone(), .Hug, .Hug, badge_text_st)
+                    v.decorative()
+                })
+                v.row("command-prefix-box", ui.Box { w: .Fixed { pt: COMMAND_PREFIX_WIDTH_PT }, h: .Fill, style: prefix_box_st, align: .Center, justify: .Center }, |mut v| {
+                    v.decorative()
+                    v.text_box("command-prefix", ":", .Hug, .Hug, prefix_text_st)
+                    v.decorative()
+                })
+                v.field(
+                    cmd.field.key.clone(),
+                    cmd.field.label.clone(),
+                    cmd.field.value.clone(),
+                    field_spec(),
+                    |move next| AppMsg.CommandChanged { value: move next },
+                )
+                if show_browse_hint {
+                    v.row("command-browse-hint-box", ui.Box { w: .Fixed { pt: hint_w }, h: .Fill, style: hint_box_st, align: .Center, justify: .End }, |mut v| {
+                        v.decorative()
+                        v.text_box("command-browse-hint", hint_text.clone(), .Hug, .Hug, hint_text_st)
+                        v.decorative()
+                    })
+                }
+            })
             if cmd.candidates.len() > 0 {
                 let idx = cmd.completion_index % cmd.candidates.len()
                 let cand = cmd.candidates[idx].clone()
@@ -899,7 +1115,13 @@ fn draw_command_bar(frame: FrameView, mut v: ui.View<AppMsg>) {
                 std.text.push(mut line, " (")
                 std.text.push_u64(mut line, cmd.candidates.len())
                 std.text.push(mut line, ")")
-                v.text_box("command-candidates", line, .Fill, .Fixed { pt: 18.0 }, label_st)
+                let cand_st = prompt_candidates_box_style_id(mut v)
+                let cand_text_st = text_style_id(mut v, HEADER_PT, ui.FACE_MEDIUM, color_muted())
+                v.row("command-candidates-row", ui.Box { w: .Fill, h: .Fixed { pt: CANDIDATES_HEIGHT_PT }, style: cand_st, align: .Center }, |mut v| {
+                    v.decorative()
+                    v.text_box("command-candidates", line.clone(), .Fill, .Fill, cand_text_st)
+                    v.decorative()
+                })
             }
         }
         .None => {}
@@ -909,23 +1131,47 @@ fn draw_command_bar(frame: FrameView, mut v: ui.View<AppMsg>) {
 fn draw_search_bar(frame: FrameView, mut v: ui.View<AppMsg>) {
     match frame.search {
         .Some(sr) => {
-            let label_st = text_style_id(mut v, HEADER_PT, ui.FACE_MEDIUM, color_muted())
-            let line: str = "Search  preview "
-            std.text.push_u64(mut line, sr.preview_count)
-            std.text.push(mut line, "  matches ")
-            std.text.push_u64(mut line, sr.match_count)
+            let bar_st = prompt_bar_box_style_id(mut v)
+            let badge_box_st = prompt_badge_box_style_id(mut v)
+            let prefix_box_st = prompt_prefix_box_style_id(mut v)
+            let badge_text: str = "Search"
+            let badge_w = prompt_badge_width(badge_text, COMMAND_BADGE_MIN_WIDTH_PT)
+            let badge_text_st = prompt_badge_text_style_id(mut v, color_text())
+            let prefix_text_st = prompt_badge_text_style_id(mut v, color_accent())
+            let count_text: str = ""
+            std.text.push_u64(mut count_text, sr.preview_count)
+            std.text.push(mut count_text, " matches")
             if sr.current is .Some(c) {
-                std.text.push(mut line, "  at ")
-                std.text.push(mut line, c)
+                std.text.push(mut count_text, " @ ")
+                std.text.push(mut count_text, c)
             }
-            v.text_box("search-title", line, .Fill, .Fixed { pt: 20.0 }, label_st)
-            v.field(
-                sr.field.key.clone(),
-                sr.field.label.clone(),
-                sr.field.value.clone(),
-                field_spec(),
-                |move next| AppMsg.SearchChanged { value: move next },
-            )
+            let count_box_st = prompt_badge_box_style_id(mut v)
+            let count_text_st = prompt_count_text_style_id(mut v)
+            let count_w = prompt_badge_width(count_text, COMMAND_BADGE_MIN_WIDTH_PT)
+            v.row(SEARCH_BAR_KEY, ui.Box { w: .Fill, h: .Fixed { pt: FIELD_HEIGHT_PT }, style: bar_st, align: .Center, gap: 0.0 }, |mut v| {
+                v.row("search-badge-box", ui.Box { w: .Fixed { pt: badge_w }, h: .Fill, style: badge_box_st, align: .Center, justify: .Center }, |mut v| {
+                    v.decorative()
+                    v.text_box("search-badge", badge_text.clone(), .Hug, .Hug, badge_text_st)
+                    v.decorative()
+                })
+                v.row("search-prefix-box", ui.Box { w: .Fixed { pt: COMMAND_PREFIX_WIDTH_PT }, h: .Fill, style: prefix_box_st, align: .Center, justify: .Center }, |mut v| {
+                    v.decorative()
+                    v.text_box("search-prefix", "/", .Hug, .Hug, prefix_text_st)
+                    v.decorative()
+                })
+                v.field(
+                    sr.field.key.clone(),
+                    sr.field.label.clone(),
+                    sr.field.value.clone(),
+                    field_spec(),
+                    |move next| AppMsg.SearchChanged { value: move next },
+                )
+                v.row("search-count-box", ui.Box { w: .Fixed { pt: count_w }, h: .Fill, style: count_box_st, align: .Center, justify: .End }, |mut v| {
+                    v.decorative()
+                    v.text_box("search-count", count_text.clone(), .Hug, .Hug, count_text_st)
+                    v.decorative()
+                })
+            })
         }
         .None => {}
     }
@@ -1215,6 +1461,41 @@ fn apply_help_change(mut state: AppState, move value: str) {
     state.ui.help_filter = move value
 }
 
+fn browse_command_path(mut state: AppState) needs { effects.FileDialog } {
+    match command_browse_spec(state.ui.command_buffer.clone(), state.ui.session.path.clone()) {
+        .Some(spec) => {
+            let prefix: str = spec.0.clone()
+            let req: effects.FileDialogRequest = spec.1
+            match effects.pick_path(req) {
+                .Ok(.Some(selected)) => {
+                    let next_buf: str = prefix.clone()
+                    std.text.push(mut next_buf, quote_command_arg(selected))
+                    state.ui.command_buffer = next_buf
+                    state.ui.command_cursor = state.ui.command_buffer.len()
+                    state.ui.completion_candidates = []
+                    state.ui.completion_index = 0
+                    state.ui.completion_start = 0
+                    state.ui.completion_end = 0
+                    state.ui.status_message = "Path selected; press Enter to run"
+                    state.ui.status_level = .Info
+                }
+                .Ok(.None) => {
+                    state.ui.status_message = "Browse cancelled"
+                    state.ui.status_level = .Info
+                }
+                .Err(d) => {
+                    state.ui.status_message = d.message
+                    state.ui.status_level = .Error
+                }
+            }
+        }
+        .None => {
+            state.ui.status_message = "Ctrl+B browse is available for :w, :e, :import, and :export"
+            state.ui.status_level = .Info
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Update loop
 // ---------------------------------------------------------------------------
@@ -1223,7 +1504,7 @@ pub fn on(
     mut state: AppState,
     move msg: AppMsg,
     mut cmds: ui.Cmds<AppMsg>
-) needs { effects.FileSystem } {
+) needs { effects.FileSystem, effects.FileDialog } {
     let before_field = active_field_key(state.ui)
     match move msg {
         .Key { key, ctrl, shift, alt } => {
@@ -1258,6 +1539,17 @@ pub fn on(
                         }
                         _ => {}
                     }
+                }
+            }
+            if !menu_handled && !state.menu.open && state.ui.mode == .Command && ctrl && !shift && !alt {
+                match key {
+                    .Char(ch) => {
+                        if ch == 'b' || ch == 'B' {
+                            browse_command_path(mut state)
+                            menu_handled = true
+                        }
+                    }
+                    _ => {}
                 }
             }
             if !menu_handled {
@@ -1332,7 +1624,7 @@ pub fn app_window_draw(_wid: ui.app.Main, state: AppState, mut v: ui.View<AppMsg
 
 /// Native Blood window shell body. The manifest entry `cli.main` provides
 /// `ui.WindowHost` and calls this when launched as `hemo ui [file]`.
-pub fn run_native(initial_path: Option<str>) -> u8 needs { ui.WindowHost, effects.FileSystem } {
+pub fn run_native(initial_path: Option<str>) -> u8 needs { ui.WindowHost, effects.FileSystem, effects.FileDialog } {
     let r = ui.app.Runner.open<ui.app.Main, AppMsg>()
     defer r.close()
     r.set_quit_policy(.Explicit)

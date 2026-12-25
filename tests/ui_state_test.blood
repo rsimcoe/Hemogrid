@@ -1674,3 +1674,33 @@ test "ui: formula point mode inserts picked reference mid-formula at cursor" {
         }
     }
 }
+
+test "ui: snapshot VisibleCell.value exposes evaluated values for literals and formulas" {
+    provide { effects.MockFs } {
+        let e = engine.Engine.empty()
+        put(mut e, "A1", model.CellInput.Number(10.0))
+        put(mut e, "A2", model.CellInput.Number(20.0))
+        put(mut e, "B1", model.CellInput.Formula("=SUM(A1:A2)"))
+        put(mut e, "B2", model.CellInput.Formula("=CONCAT(\"a\",\"b\")"))
+        put(mut e, "B3", model.CellInput.Formula("=1/0"))
+        let st = UiState.with_engine(move e)
+        let snap = render_snapshot(st)
+
+        match visible_cell(snap, ta("A1")) {
+            .Some(c) => assert c.value == model.Value.Number(10.0)
+            .None => assert false
+        }
+        match visible_cell(snap, ta("B1")) {
+            .Some(c) => assert c.value == model.Value.Number(30.0)
+            .None => assert false
+        }
+        match visible_cell(snap, ta("B2")) {
+            .Some(c) => assert c.value == model.Value.Text("ab")
+            .None => assert false
+        }
+        match visible_cell(snap, ta("B3")) {
+            .Some(c) => assert c.value == model.Value.Error(model.ErrorCode.Div0)
+            .None => assert false
+        }
+    }
+}

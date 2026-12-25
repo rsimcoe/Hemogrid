@@ -49,7 +49,7 @@ These are invariants. A feature that violates one of them does not fit Hemogrid 
 ### 3.1 Keyboard only
 
 - No workflow requires a pointer. The application does not depend on mouse clicks, hover, drag selection, drag-to-resize, right-click menus, a ribbon or a toolbar.
-- File opening and saving use commands and paths, not native file dialogs.
+- File opening and saving use commands and paths as the primary interface (preserving headless CLI parity). An optional keyboard-invoked Explorer path picker (`Ctrl+B` in Command mode) may populate the command line path, but never replaces text-command file operations.
 - Cell editing and formula entry use existing Blood UI text-editing controls. Text editing, selection and input-method composition are not reimplemented from scratch.
 - Keyboard access does not replace semantic accessibility. The grid exposes an active cell and its value, position and mode to assistive technology.
 

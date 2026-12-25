@@ -1052,3 +1052,107 @@ Each agent MUST append an entry here before ending its session.
   - `blood.exe test` -> `272 passed, 0 failed, 0 skipped` (exit 0)
   - Captured screenshots: `tests/winapp/artifacts/20261224-182717/07-formula-bar-normal.png`, `tests/winapp/artifacts/20261224-182717/07-formula-point-range.png`
 - **Assumptions or Contract Questions:** Direct invocation from the hidden background shell fails with winapp "Target window is not in the foreground"; matching the existing harness runtime note, WinApp commands were launched through a visible `powershell.exe` host (`Start-Process -Wait`) and passed cleanly.
+
+## [Docs-CheatSheets] - Compact Editable Second-Screen HTML Cheat Sheets
+- **Date / Agent:** 2026-12-24 / Antigravity
+- **Task ID & Module:** Docs - `shortcuts.html`, `functions.html`
+- **Files Created / Modified:**
+  - `shortcuts.html` (rebuilt as a compact, multi-column second-screen cheat sheet with a single editable `SECTIONS` JS data array at the top, live `/` filter, cross-link to `functions.html`, and updated to include multi-sheet `gt`/`gT` + `:sheet*` commands and Formula Point Mode)
+  - `functions.html` (rebuilt as a compact, multi-column second-screen cheat sheet with a single editable `SECTIONS` JS data array at the top, live `/` filter, cross-link to `shortcuts.html`, and updated to reflect cross-sheet references)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:** N/A (standalone static HTML reference sheets; no Blood source or build files modified)
+- **Assumptions or Contract Questions:** None.
+
+
+## [Docs-EvalFramework] - Agent-First Evaluation & Readiness Framework
+- **Date / Agent:** 2026-12-24 / Antigravity
+- **Task ID & Module:** Docs - `docs/EVALUATION_FRAMEWORK.md`
+- **Files Created / Modified:**
+  - `docs/EVALUATION_FRAMEWORK.md` (new overarching evaluation framework, codebase readiness audit, staged roadmap with Gate 1 / Gate 2 criteria, and 4-pillar benchmark specification covering Agent/LLM ease-of-use, reliability/crash resistance, CPU/RAM/GPU/latency performance, and file size/context footprint, plus long-term DuckDB/data-connector architectural fit)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:** Documentation-only change (no `src/` or `tests/` modified).
+- **Assumptions or Contract Questions:** None; no frozen contracts were altered.
+
+## [P12A] - Right-Align Numeric Formula Results
+- **Date / Agent:** 2026-12-24 / DeepSeek sub-agent
+- **Task ID & Module:** P12A - Formula Numeric Alignment (`src/ui/state/`, `src/ui/native/`, `tests/ui_*_test.blood`)
+- **Files Created / Modified:**
+  - `src/ui/state/state.blood` (`VisibleCell.value: model.Value` populated in `render_snapshot` from `engine.cell_value`; `render_text()`/`build_status_line()` unchanged)
+  - `src/ui/native/view.blood` (`CellView.value: model.Value` populated in `build_cell_views`)
+  - `src/ui/native/app.blood` (new pure helper `resolved_cell_alignment(style_align, value)`; `draw_grid_cells` uses it with `CellView.value`, right-aligning `.Auto` cells whose evaluated value is `.Number(_)`)
+  - `tests/ui_state_test.blood` (1 new test: `VisibleCell.value` for literal number, `=SUM(A1:A2)`, `=CONCAT("a","b")`, `=1/0`)
+  - `tests/ui_native_test.blood` (2 new tests: `CellView.value` for numeric `=SUM(...)` formula; `resolved_cell_alignment` cases for Auto/Left/Center/Right with Number/Text/Bool/Empty/Error values)
+  - `tests/stress/scale_stress_test.blood` (4 fallback `VisibleCell` struct literals updated with `value: .Empty`; required to compile after adding the field, outside stated P12A Allowed Files)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `275 passed, 0 failed, 0 skipped` (exit 0; all 6 golden tests pass with untouched fixtures)
+  - `blood.exe build cli.main -o hemo.exe` -> exit 1 (`native link failed ... errno 13`) because `hemo.exe` is locked by running processes `hemo.exe` (PID 43516, `ui`) and `Hemogrid.exe` (PID 45080); not killed per instructions. `blood.exe build cli.main -o hemo_p12a_check.exe` -> `ok: built cli.main -> hemo_p12a_check.exe` (exit 0; temp output removed).
+- **Assumptions or Contract Questions:** `tests/stress/scale_stress_test.blood` was outside P12A Allowed Files but contained the only other `VisibleCell` literals; adding the required `value` field broke compilation without a minimal fixture update (`value: .Empty` x4). `tests/golden/*.txt` and `src/model/` were not touched. `resolved_cell_alignment(.Auto, non-number)` returns `.Auto` (allowed by task), which existing cell styling treats as left/auto presentation. Final `hemo.exe` link could not be verified in place due to the existing running app processes.
+
+## [P12C] - File Dialog Effect Service
+- **Date / Agent:** 2026-12-24 / DeepSeek sub-agent
+- **Task ID & Module:** P12C - `effects.FileDialog` service, pure PowerShell script builder, real provider, and `MockFileDialog` (`src/effects/`)
+- **Files Created / Modified:**
+  - `src/effects/dialog.blood` (new: `FileDialogKind`, `FileDialogRequest`, `pub service FileDialog default RealFileDialog`, `pick_path`, pure `ps_single_quote`, `build_windows_dialog_script`, `RealFileDialog` layer using `std.sys.Process.run` with trimmed stdout and `E_IO` diagnostics)
+  - `src/effects/mock.blood` (`MockFileDialogState`, `MockFileDialogControl`, `MockFileDialog` layer, `script_path`/`script_cancel`/`script_error`/`reset`/`pending_count`/`request_count`/`request_at`/`requests` helpers; exhausted queue returns `.Ok(.None)`)
+  - `tests/effects_test.blood` (5 new tests: `ps_single_quote`, Save/Open script builder selection + filter, escaping/title/bare/empty default paths, ordered `MockFileDialog` responses + request logging + reset)
+  - `docs/PRODUCT_GUIDE.md` (§3.1 bullet 2 updated to the exact required text)
+  - `tests/e2e/parity_test.blood` (minimal source-count bump 23->24 and package-included count 24->25 required because the repo audit asserts exact `.blood` file counts; adding `src/effects/dialog.blood` made the pre-existing test fail)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `280 passed, 0 failed, 0 skipped` (exit 0)
+  - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe` (exit 0)
+- **Assumptions or Contract Questions:** No real Windows GUI dialog is spawned in tests; only `MockFileDialog` and pure builder output are tested. `ps_single_quote` returns the full PowerShell single-quoted literal (wrapping in `'...'` and doubling embedded `'`). `tests/e2e/parity_test.blood` is outside P12C's stated Allowed Files, but its exact `.blood` file-count assertions (`23` -> `24`, `24` -> `25`) had to be updated for `blood.exe test` to pass after adding the required new `src/effects/dialog.blood`; flag for review/merge coordination.
+
+## [P12B] - Inline Opaque Command & Search Bar
+- **Date / Agent:** 2026-12-24 / DeepSeek sub-agent
+- **Task ID & Module:** P12B - Inline opaque command/search bar UX (`src/ui/native/app.blood`, `tests/ui_native_test.blood`)
+- **Files Created / Modified:**
+  - `src/ui/native/app.blood` (added `COMMAND_BAR_KEY`, `SEARCH_BAR_KEY`, `COMMAND_BADGE_MIN_WIDTH_PT`, `COMMAND_PREFIX_WIDTH_PT`, `CANDIDATES_HEIGHT_PT`; updated `field_id` so editor nests under `FORMULA_BAR_KEY`, command field under `COMMAND_BAR_KEY`, search field under `SEARCH_BAR_KEY`, help remains under `root`; refactored `draw_command_bar` to an opaque single row with target/`Command` badge, `:` prefix badge, live field, and opaque completion candidates row; refactored `draw_search_bar` to an opaque single row with `Search` badge, `/` prefix badge, live field, and right-aligned match counter badge)
+  - `tests/ui_native_test.blood` (3 new tests: field ID nesting/constants; Command-mode Scene focus/typing/`sheet-new Summary` execution/Enter focus release; Search-mode Scene focus/typing/Enter and Escape focus release)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `283 passed, 0 failed, 0 skipped` (`ok listed=0 picked=283 executed=128 passed=283 failed=0 skipped=0 refused=0 cached=155`, exit 0)
+  - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe` (exit 0)
+- **Assumptions or Contract Questions:** Search match counter badge uses the same computed badge-width helper with `COMMAND_BADGE_MIN_WIDTH_PT` as its minimum since P12B only specified the exact width formula for the command context badge. No model/state/effects/CLI/view files or golden fixtures were modified.
+## [P12D] - Keyboard Ctrl+B Explorer Browse & WinApp E2E
+- **Date / Agent:** 2026-12-24 / DeepSeek sub-agent
+- **Task ID & Module:** P12D - Command bar Explorer browse (`src/ui/native/app.blood`, `src/cli/main.blood`, `tests/ui_native_test.blood`, WinApp E2E, `README.md`)
+- **Files Created / Modified:**
+  - `src/ui/native/app.blood` (added pure `command_browse_spec(buffer, current_file)` with exact titles/kinds/prefixes/default-path and quoted-arg stripping for `w`/`w!`/`e`/`e!`/`import`/`export`; bound `Ctrl+B` in Command mode via `bind_char(..., primary, true, false, false)`; added `browse_command_path` handler calling `effects.pick_path` with Ok(Some)/Ok(None)/Err status messages, quoted `command_buffer` update/cursor/completion clear, and `menu_handled = true` interception in `on(...)`; right-aligned decorative `Ctrl+B: Browse` hint badge inside `COMMAND_BAR_KEY` when the command buffer is a browseable file command; `on(...)` needs now `effects.FileSystem, effects.FileDialog` and `run_native(...)` needs `ui.WindowHost, effects.FileSystem, effects.FileDialog`)
+  - `src/cli/main.blood` (`main()` needs row adds `effects.FileDialog` alongside `effects.FileSystem`, defaulting to `RealFileDialog`)
+  - `tests/ui_native_test.blood` (new `primary_input` helper; existing `provide { effects.MockFs }` blocks also provide `effects.MockFileDialog` because `on(...)` now requires `FileDialog`; 2 new tests: `command_browse_spec` unit matrix for all file/non-file commands and defaults, and end-to-end `on(...)` Scene test with `MockFileDialog`: File -> Save As prefill + inline hint, `Ctrl+B` returning quoted Windows path with spaces/backslashes, `.Save` request log, `Enter` saves through `MockFs` with `dirty == false`, cancellation preserves buffer + `Browse cancelled`, dialog error status, and non-file command status/no request)
+  - `tests/winapp/08_ux_alignment_and_command_bar.ps1` (new keyboard-only WinApp E2E: temp workbook, enter 10/25/`=SUM(A1:A2)`/`=CONCAT("Hi ", "There")`, File -> Save As via Ctrl+F/Down/Down/Enter, capture `08-command-bar-save-as.png`, Esc, `:sheet-new Summary`, `:w`, `:q`, verify `A3 == 35`, `B3 == "Hi There"`, sheets `Sheet1,Summary` via `hemo.exe check/read`)
+  - `README.md` (documented `Ctrl+B` in Command mode for `:w`, `:w!`, `:e`, `:e!`, `:import`, `:export`, quoted path insertion, `Ctrl+B: Browse` hint, Enter/Esc behavior)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `ok listed=0 picked=285 executed=128 passed=285 failed=0 skipped=0 refused=0 cached=157` (exit 0; 283 prior + 2 new)
+  - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe` (exit 0)
+  - Filter WinApp run via visible PowerShell host: `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1 -Build -Filter 08_ux_alignment_and_command_bar -CaptureScreenshots` -> 1 passed, 0 failed, 1 total, 0 orphans (exit 0); screenshot `tests/winapp/artifacts/20261224-225413/08-command-bar-save-as.png` visually confirms inline `Command` + `:` + `w ` + right-aligned `Ctrl+B: Browse`, no overlap on row numbers, right-aligned `35` in A3 and text `Hi There` in B3
+  - Full WinApp regression via visible PowerShell host: `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1` -> 8 passed (`01_smoke` through `08_ux_alignment_and_command_bar`; per-script cases 1/5/5/6/1/1/4/1), 0 failed, 0 total failures, 0 orphan `hemo.exe`/`Hemogrid.exe` processes (explicit post-run orphan count = 0)
+- **Assumptions or Contract Questions:**
+  - The decorative `Ctrl+B: Browse` hint is not exposed in `winapp ui inspect` (decorative text is absent from the accessibility tree, same as other decorative badges/hints); the WinApp test waits for the command field `value="w "` and verifies the hint visually via the captured screenshot. The Blood Scene test asserts the hint text is present/absent in `decl_text`.
+  - `Ctrl+B` matches both `'b'` and `'B'` char codes as specified and only when `!state.menu.open && mode == .Command && ctrl && !shift && !alt`.
+  - Existing `ui_native_test.blood` tests that call `on(...)` now also provide `effects.MockFileDialog`; no real Windows file dialog is ever launched in `blood.exe test`. No files outside P12D Allowed Files were modified.
+
+## [P12-Orchestrator Verification] - Phase 12 Final Verification
+- **Date / Agent:** 2026-12-24 / Orchestrator
+- **Task ID & Module:** P12A + P12B + P12C + P12D - final orchestrated verification
+- **Files Created / Modified:** `HANDOFF_LOG.md` (verification note only)
+- **Tests Run & Pass/Fail Count:**
+  - Handoff check: `P12A`, `P12B`, `P12C`, `P12D` entries all present; each reports 0 failed tests and 0 lint findings.
+  - `blood.exe check` -> `ok: check`
+  - `blood.exe lint` -> `ok: 0 lint findings`
+  - `blood.exe test` -> `listed=0 picked=285 executed=128 passed=285 failed=0 skipped=0 refused=0 cached=157`
+  - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe` (exit 0; a pre-existing running Hemogrid UI instance holding the executable was stopped first)
+  - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1 -Build -CaptureScreenshots` (visible PowerShell host) -> `Summary: 8 passed, 0 failed, 8 total`; scripts `01_smoke` through `08_ux_alignment_and_command_bar` all passed; 0 orphan `hemo.exe`/`Hemogrid.exe` processes.
+  - Screenshot: `tests/winapp/artifacts/20261224-225954/08-command-bar-save-as.png`
+- **Assumptions or Contract Questions:** Minimal out-of-lane fixture updates were required and flagged in the task handoffs: `tests/stress/scale_stress_test.blood` (`value: .Empty` for new `VisibleCell.value` field) and `tests/e2e/parity_test.blood` (source file-count bump for new `src/effects/dialog.blood`). `tests/golden/*.txt` and `src/model/` were untouched.

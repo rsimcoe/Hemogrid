@@ -236,6 +236,7 @@ pub struct UiState {
 pub struct VisibleCell {
     pub addr: model.CellAddr
     pub input: model.CellInput
+    pub value: model.Value
     pub display: str
     pub style: model.Style
     pub error: Option<model.ErrorCode>
@@ -2329,6 +2330,7 @@ pub fn UiState.render_snapshot(state: UiState) -> ViewportSnapshot {
                         visible.push(VisibleCell {
                             addr: addr
                             input: input.clone()
+                            value: value.clone()
                             display: display
                             style: style
                             error: err

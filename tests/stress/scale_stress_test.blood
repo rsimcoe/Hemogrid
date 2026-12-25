@@ -390,6 +390,7 @@ test "stress: viewport snapshot at XFD100000 is bounded by visible window regard
             hemo_ui.state.VisibleCell {
                 addr: addr("XFD100000")
                 input: .Empty
+                value: .Empty
                 display: ""
                 style: model.Style.default()
                 error: .None
@@ -407,6 +408,7 @@ test "stress: viewport snapshot at XFD100000 is bounded by visible window regard
             hemo_ui.state.VisibleCell {
                 addr: addr("XFC100000")
                 input: .Empty
+                value: .Empty
                 display: ""
                 style: model.Style.default()
                 error: .None
@@ -422,6 +424,7 @@ test "stress: viewport snapshot at XFD100000 is bounded by visible window regard
             hemo_ui.state.VisibleCell {
                 addr: addr("XFD99999")
                 input: .Empty
+                value: .Empty
                 display: ""
                 style: model.Style.default()
                 error: .None
@@ -438,6 +441,7 @@ test "stress: viewport snapshot at XFD100000 is bounded by visible window regard
             hemo_ui.state.VisibleCell {
                 addr: addr("XFD99977")
                 input: .Empty
+                value: .Empty
                 display: ""
                 style: model.Style.default()
                 error: .None

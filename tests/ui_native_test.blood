@@ -122,7 +122,7 @@ priv fn seed_file_state(path: str, content: str) -> hemo_ui.state.UiState needs 
 // ---------------------------------------------------------------------------
 
 test "native: frame binds snapshot cells, styles, headers, widths/heights and status" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let st = seed_basic()
         let snap = hemo_ui.state.render_snapshot(st)
         let frame = frame_view(st)
@@ -201,7 +201,7 @@ test "native: frame_from_snapshot renders snapshot data even after state changes
 }
 
 test "native: small viewport renders only visible headers/cells and highlights selection" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let e = engine.Engine.empty()
         put(mut e, "A1", model.CellInput.Text("one"))
         put(mut e, "B1", model.CellInput.Text("two"))
@@ -252,7 +252,7 @@ test "native: small viewport renders only visible headers/cells and highlights s
 // ---------------------------------------------------------------------------
 
 test "native: keyboard routing drives insert edit, command execution and text-field bindings" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let st = seed_basic()
         goto_cell(mut st, "B3")
         assert st.active == ta("B3")
@@ -357,7 +357,7 @@ test "native: keyboard routing drives insert edit, command execution and text-fi
 }
 
 test "native: help overlay is a searchable key reference bound to a text field" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let st = hemo_ui.state.UiState.empty()
         let _q = press_host(mut st, host_key_char("?"))
         assert st.help_open
@@ -392,7 +392,7 @@ test "native: help overlay is a searchable key reference bound to a text field" 
 // ---------------------------------------------------------------------------
 
 test "native: accessibility descriptor exposes active cell, mode, input, value and position" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let st = seed_basic()
         goto_cell(mut st, "B2")
         let snap = hemo_ui.state.render_snapshot(st)
@@ -448,7 +448,7 @@ test "native: accessibility descriptor exposes active cell, mode, input, value a
 // ---------------------------------------------------------------------------
 
 test "native: external change on focus surfaces reload/overwrite prompt and e! clears it" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let path = "book.hemo"
         let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
         let changed = "hemo 1\nsheet \"Budget\"\n\nA1: number 20\n"
@@ -498,7 +498,7 @@ test "native: external change on focus surfaces reload/overwrite prompt and e! c
 }
 
 test "native: external change on save yields revision conflict prompt and w! overwrites disk" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let path = "book.hemo"
         let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
         let external = "hemo 1\nsheet \"Budget\"\n\nA1: number 30\n"
@@ -539,7 +539,7 @@ test "native: external change on save yields revision conflict prompt and w! ove
 }
 
 test "native: disk returning to the loaded revision clears a stale external-change prompt" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let path = "book.hemo"
         let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
         let st = seed_file_state(path, initial)
@@ -560,7 +560,7 @@ test "native: disk returning to the loaded revision clears a stale external-chan
 // ---------------------------------------------------------------------------
 
 test "native: q and q! map quit hints to shell outcomes" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let st = seed_basic()
         let out = run_line(mut st, "q")
         assert out == .Quit
@@ -609,6 +609,10 @@ priv fn alt_input(ch: u32) -> ui.Input {
     ui.Input.Key { key: .Char { ch: ch }, mods: ui.Mods { opt: true } }
 }
 
+priv fn primary_input(ch: u32) -> ui.Input {
+    ui.Input.Key { key: .Char { ch: ch }, mods: ui.Mods { cmd: true } }
+}
+
 priv fn text_inputs(text: str) -> Vec<ui.Input> {
     let out: Vec<ui.Input> = []
     let i: u64 = 0
@@ -632,7 +636,7 @@ priv fn decl_text(w: ui.Scene<AppMsg>) -> str {
 }
 
 test "native app: grid draws from frame view, exposes semantic grid descriptor and layout sizes" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(3u16, 3u16)
         let sh = ui.Window.headless(.Dark)
@@ -678,7 +682,7 @@ test "native app: grid draws from frame view, exposes semantic grid descriptor a
 }
 
 test "native app: host keys route to normal motions and field edits reach state buffers" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(3u16, 3u16)
         let sh = ui.Window.headless(.Dark)
@@ -835,7 +839,7 @@ test "native app: host keys route to normal motions and field edits reach state 
 }
 
 test "native app: visual selection highlights draw from snapshot selection" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(3u16, 3u16)
         let sh = ui.Window.headless(.Dark)
@@ -868,7 +872,7 @@ test "native app: visual selection highlights draw from snapshot selection" {
 }
 
 test "native app: external-change polling surfaces keyboard prompt and e! clears it" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let path = "book.hemo"
         let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
         let changed = "hemo 1\nsheet \"Budget\"\n\nA1: number 20\n"
@@ -934,7 +938,7 @@ test "native app: external-change polling surfaces keyboard prompt and e! clears
 }
 
 test "native app: quit message and quit key outcome emit Cmds.quit" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(3u16, 3u16)
         let sh = ui.Window.headless(.Dark)
@@ -975,7 +979,7 @@ test "native app: quit message and quit key outcome emit Cmds.quit" {
 }
 
 test "native app: open_initial loads workbook paths and reports missing files" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let path = "my budget.hemo"
         let doc = "hemo 1\nsheet \"Budget\"\n\nA1: text \"Rent\"\nB1: number 1200\n"
         effects.MockFs.seed(path, doc)
@@ -992,7 +996,7 @@ test "native app: open_initial loads workbook paths and reports missing files" {
 }
 
 test "native app: scene handles non-empty insert, command tab completion and capped help overlay" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(3u16, 3u16)
         let sh = ui.Window.headless(.Dark)
@@ -1058,7 +1062,7 @@ test "native app: scene handles non-empty insert, command tab completion and cap
 }
 
 test "native: active and in-selection column/row headers track motions, gg/G and visual selection" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(4u16, 4u16)
 
@@ -1239,7 +1243,7 @@ test "native: active and in-selection column/row headers track motions, gg/G and
 }
 
 test "native app: top menu bar opens with Alt/F10, navigates, toggles gridlines, prefills and closes" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         assert MENU_BAR_HEIGHT_PT == 26.0
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(4u16, 4u16)
@@ -1448,7 +1452,7 @@ test "native app: top menu bar opens with Alt/F10, navigates, toggles gridlines,
 }
 
 test "native app: gridlines preference flows through frame view and scene draw" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(3u16, 3u16)
         assert state.ui.show_gridlines
@@ -1484,7 +1488,7 @@ test "native app: gridlines preference flows through frame view and scene draw" 
 }
 
 test "native: formula bar shows active address, raw input and visual selection range" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let st = seed_basic()
         goto_cell(mut st, "B2")
         let snap = hemo_ui.state.render_snapshot(st)
@@ -1529,7 +1533,7 @@ test "native: formula bar shows active address, raw input and visual selection r
 }
 
 test "native: formula bar hosts live editor field in Insert mode and tracks typing" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let st = seed_basic()
         goto_cell(mut st, "A3")
         let _enter = press_host(mut st, host_key_special(.Enter))
@@ -1584,7 +1588,7 @@ test "native: viewport_for_window reserves vertical space for the formula bar" {
 }
 
 test "native app: formula bar owns focused editor field and commits typed formula" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(4u16, 4u16)
         let sh = ui.Window.headless(.Dark)
@@ -1659,7 +1663,7 @@ test "native: source has no host-effect calls or non-keyboard input handlers" {
 }
 
 test "native: frame and sheet tab bar expose sheets, active name and sheet-qualified accessibility" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let st = seed_basic()
         let _out = run_line(mut st, "sheet-new Summary")
         let f = frame_view(st)
@@ -1697,7 +1701,7 @@ test "native: frame and sheet tab bar expose sheets, active name and sheet-quali
 }
 
 test "native app: view menu sheet actions create, switch, rename-prefill and delete sheets" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(4u16, 4u16)
         let sh = ui.Window.headless(.Dark)
@@ -1823,7 +1827,7 @@ test "native app: view menu sheet actions create, switch, rename-prefill and del
 // ---------------------------------------------------------------------------
 
 test "native: formula point fields update across pick, range, accept and commit" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let e = engine.Engine.empty()
         put(mut e, "A1", model.CellInput.Number(10.0))
         put(mut e, "B1", model.CellInput.Number(5.0))
@@ -1882,7 +1886,7 @@ test "native: formula point fields update across pick, range, accept and commit"
 }
 
 test "native app: scene step loop picks range, cycles F4 and commits formula" {
-    provide { effects.MockFs } {
+    provide { effects.MockFs, effects.MockFileDialog } {
         let e = engine.Engine.empty()
         put(mut e, "B1", model.CellInput.Number(10.0))
         put(mut e, "B2", model.CellInput.Number(20.0))
@@ -1958,5 +1962,400 @@ test "native app: scene step loop picks range, cycles F4 and commits formula" {
         assert engine.cell_input(state.ui.session.engine, ta("C1")) == model.CellInput.Formula("=SUM($$B$$1:$$B$$2)")
         assert engine.cell_display(state.ui.session.engine, ta("C1")) == "30"
         assert w.focused() == ui.Id.none()
+    }
+}
+
+test "native: cell view carries evaluated value for numeric formula" {
+    provide { effects.MockFs, effects.MockFileDialog } {
+        let e = engine.Engine.empty()
+        put(mut e, "A1", model.CellInput.Number(10.0))
+        put(mut e, "A2", model.CellInput.Number(20.0))
+        put(mut e, "B1", model.CellInput.Formula("=SUM(A1:A2)"))
+        let st = hemo_ui.state.UiState.with_engine(move e)
+        let frame = frame_view(st)
+        match find_cell(frame, ta("B1")) {
+            .Some(c) => {
+                assert c.value == model.Value.Number(30.0)
+                assert c.display == "30"
+            }
+            .None => assert false
+        }
+    }
+}
+
+test "native: resolved cell alignment right-aligns numeric values under Auto only" {
+    assert resolved_cell_alignment(.Auto, model.Value.Number(100.0)) == .Right
+    assert resolved_cell_alignment(.Auto, model.Value.Text("hi")) == .Auto
+    assert resolved_cell_alignment(.Auto, model.Value.Bool(true)) == .Auto
+    assert resolved_cell_alignment(.Auto, model.Value.Empty) == .Auto
+    assert resolved_cell_alignment(.Auto, model.Value.Error(model.ErrorCode.Div0)) == .Auto
+    assert resolved_cell_alignment(.Left, model.Value.Number(100.0)) == .Left
+    assert resolved_cell_alignment(.Center, model.Value.Number(100.0)) == .Center
+    assert resolved_cell_alignment(.Right, model.Value.Text("hi")) == .Right
+}
+
+// ---------------------------------------------------------------------------
+// Inline opaque command and search bars (P12B)
+// ---------------------------------------------------------------------------
+
+test "native: command and search fields nest inside their bar rows" {
+    assert COMMAND_BAR_KEY == "command-bar-row"
+    assert SEARCH_BAR_KEY == "search-bar-row"
+    assert COMMAND_BADGE_MIN_WIDTH_PT == 88.0
+    assert COMMAND_PREFIX_WIDTH_PT == 24.0
+    assert CANDIDATES_HEIGHT_PT == 22.0
+    assert field_id(EDITOR_FIELD_KEY) == ui.key("root").child(FORMULA_BAR_KEY).child(EDITOR_FIELD_KEY)
+    assert field_id(COMMAND_FIELD_KEY) == ui.key("root").child(COMMAND_BAR_KEY).child(COMMAND_FIELD_KEY)
+    assert field_id(SEARCH_FIELD_KEY) == ui.key("root").child(SEARCH_BAR_KEY).child(SEARCH_FIELD_KEY)
+    assert field_id(HELP_FIELD_KEY) == ui.key("root").child(HELP_FIELD_KEY)
+}
+
+test "native app: command mode inline bar focuses nested field, types and executes sheet-new" {
+    provide { effects.MockFs, effects.MockFileDialog } {
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(4u16, 4u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+
+        let seq_colon = [key_input(.Char { ch: ':' })]
+        for ev in seq_colon {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Command
+        let cmd_id = ui.key("root").child(COMMAND_BAR_KEY).child(COMMAND_FIELD_KEY)
+        assert cmd_id == field_id(COMMAND_FIELD_KEY)
+        assert w.focused() == cmd_id
+        assert decl_text(w).contains("Command")
+
+        let seq_cmd = text_inputs("sheet-new Summary")
+        for ev in seq_cmd {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.command_buffer == "sheet-new Summary"
+        assert state.ui.command_cursor == 17u64
+
+        let seq_enter = [key_input(.Enter)]
+        for ev in seq_enter {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Normal
+        assert w.focused() == ui.Id.none()
+        assert frame_view(state.ui).active_sheet_name == "Summary"
+        assert frame_view(state.ui).sheets.len() == 2u64
+        assert frame_view(state.ui).command.is_none()
+    }
+}
+
+test "native app: search mode inline bar focuses nested field, types and Enter/Escape return focus" {
+    provide { effects.MockFs, effects.MockFileDialog } {
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(4u16, 4u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+
+        let seq_slash = [key_input(.Char { ch: '/' })]
+        for ev in seq_slash {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Search
+        let search_id = ui.key("root").child(SEARCH_BAR_KEY).child(SEARCH_FIELD_KEY)
+        assert search_id == field_id(SEARCH_FIELD_KEY)
+        assert w.focused() == search_id
+
+        let seq_query = text_inputs("Alpha")
+        for ev in seq_query {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.search_buffer == "Alpha"
+        assert state.ui.search_cursor == 5u64
+        match frame_view(state.ui).search {
+            .Some(sr) => assert sr.preview_count >= 1u64
+            .None => assert false
+        }
+        let search_text = decl_text(w)
+        assert search_text.contains("Search")
+        assert search_text.contains("matches")
+
+        let seq_enter = [key_input(.Enter)]
+        for ev in seq_enter {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Normal
+        assert w.focused() == ui.Id.none()
+        assert state.ui.active == ta("A2")
+        assert frame_view(state.ui).search.is_none()
+
+        // Escape cancels a second search and returns focus to none.
+        let seq_slash2 = [key_input(.Char { ch: '/' })]
+        for ev in seq_slash2 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Search
+        assert w.focused() == field_id(SEARCH_FIELD_KEY)
+        let seq_query2 = text_inputs("Name")
+        for ev in seq_query2 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.search_buffer == "Name"
+        let seq_esc = [key_input(.Escape)]
+        for ev in seq_esc {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Normal
+        assert w.focused() == ui.Id.none()
+        assert frame_view(state.ui).search.is_none()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Command bar Ctrl+B Explorer browse (P12D)
+// ---------------------------------------------------------------------------
+
+test "native: command_browse_spec maps file commands to dialog requests" {
+    let cur: Option<str> = .Some("cur.hemo")
+    let expected_w: effects.FileDialogRequest = effects.FileDialogRequest {
+        kind: .Save
+        title: "Save Workbook As"
+        default_path: .Some("cur.hemo")
+        filter_label: "Hemogrid Workbooks"
+        filter_ext: "hemo"
+    }
+    match command_browse_spec("w ", cur.clone()) {
+        .Some(spec) => {
+            assert spec.0 == "w "
+            assert spec.1 == expected_w
+        }
+        .None => assert false
+    }
+    match command_browse_spec("w! foo.hemo", cur.clone()) {
+        .Some(spec) => {
+            assert spec.0 == "w! "
+            assert spec.1.kind == .Save
+            assert spec.1.title == "Save Workbook As (Force)"
+            assert spec.1.default_path == .Some("foo.hemo")
+            assert spec.1.filter_label == "Hemogrid Workbooks"
+            assert spec.1.filter_ext == "hemo"
+        }
+        .None => assert false
+    }
+    match command_browse_spec("e ", .None) {
+        .Some(spec) => {
+            assert spec.0 == "e "
+            assert spec.1.kind == .Open
+            assert spec.1.title == "Open Workbook"
+            assert spec.1.default_path.is_none()
+            assert spec.1.filter_label == "Hemogrid Workbooks"
+            assert spec.1.filter_ext == "hemo"
+        }
+        .None => assert false
+    }
+    match command_browse_spec("  e! \"my book.hemo\"  ", cur.clone()) {
+        .Some(spec) => {
+            assert spec.0 == "e! "
+            assert spec.1.kind == .Open
+            assert spec.1.title == "Open Workbook (Force)"
+            assert spec.1.default_path == .Some("my book.hemo")
+            assert spec.1.filter_ext == "hemo"
+        }
+        .None => assert false
+    }
+    match command_browse_spec("import ", cur.clone()) {
+        .Some(spec) => {
+            assert spec.0 == "import "
+            assert spec.1.kind == .Open
+            assert spec.1.title == "Import CSV"
+            assert spec.1.default_path == .Some("cur.hemo")
+            assert spec.1.filter_label == "CSV Files"
+            assert spec.1.filter_ext == "csv"
+        }
+        .None => assert false
+    }
+    match command_browse_spec("export ", cur.clone()) {
+        .Some(spec) => {
+            assert spec.0 == "export "
+            assert spec.1.kind == .Save
+            assert spec.1.title == "Export CSV"
+            assert spec.1.default_path == .Some("cur.hemo")
+            assert spec.1.filter_label == "CSV Files"
+            assert spec.1.filter_ext == "csv"
+        }
+        .None => assert false
+    }
+    assert command_browse_spec("gridlines", cur.clone()).is_none()
+    assert command_browse_spec("sheet-new", cur.clone()).is_none()
+    assert command_browse_spec("", cur.clone()).is_none()
+    assert command_browse_spec("   ", .None).is_none()
+}
+
+test "native app: ctrl+b browses path into command bar, saves through MockFs and cancels safely" {
+    provide { effects.MockFs, effects.MockFileDialog } {
+        effects.MockFileDialog.reset()
+        let initial_path = "p12d-initial.hemo"
+        let doc = "hemo 1\nsheet \"Sheet1\"\n\nA1: number 1\n"
+        let st = seed_file_state(initial_path, doc)
+        let state = AppState.from_ui(st)
+        state.ui.set_viewport_size(4u16, 4u16)
+        let _dirty_edit = run_line(mut state.ui, "set A1 42")
+        assert state.ui.session.dirty
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+
+        // Open File -> Save As (prefills "w ") and check the inline hint.
+        let seq_alt_f = [alt_input('f')]
+        for ev in seq_alt_f {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let seq_down_a = [key_input(.Down)]
+        for ev in seq_down_a {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let seq_down_b = [key_input(.Down)]
+        for ev in seq_down_b {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let seq_enter_save_as = [key_input(.Enter)]
+        for ev in seq_enter_save_as {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Command
+        assert state.ui.command_buffer == "w "
+        assert w.focused() == field_id(COMMAND_FIELD_KEY)
+        assert decl_text(w).contains("Ctrl+B: Browse")
+
+        // Ctrl+B picks a Windows path with spaces and backslashes; the path is
+        // quoted so parse_command_line unescapes it on Enter.
+        effects.MockFileDialog.script_path("C:\\Work\\My Budget.hemo")
+        let seq_browse = [primary_input('b')]
+        for ev in seq_browse {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Command
+        let expected_buffer = "w \"C:\\\\Work\\\\My Budget.hemo\""
+        assert state.ui.command_buffer == expected_buffer
+        assert state.ui.command_cursor == state.ui.command_buffer.len()
+        assert state.ui.status_message == "Path selected; press Enter to run"
+        assert state.ui.status_level == .Info
+        assert effects.MockFileDialog.request_count() == 1
+        match effects.MockFileDialog.request_at(0) {
+            .Some(req) => {
+                assert req.kind == .Save
+                assert req.title == "Save Workbook As"
+                assert req.default_path == .Some("p12d-initial.hemo")
+                assert req.filter_label == "Hemogrid Workbooks"
+                assert req.filter_ext == "hemo"
+            }
+            .None => assert false
+        }
+
+        // Enter executes the populated command and saves to the picked path.
+        let seq_enter_run = [key_input(.Enter)]
+        for ev in seq_enter_run {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Normal
+        assert !state.ui.session.dirty
+        assert state.ui.session.path == .Some("C:\\Work\\My Budget.hemo")
+        assert effects.MockFs.has_file("C:\\Work\\My Budget.hemo")
+        match effects.read_text("C:\\Work\\My Budget.hemo") {
+            .Ok(text) => assert text.contains("A1: number 42")
+            .Err(_) => assert false
+        }
+
+        // File -> Open prefills "e "; Ctrl+B cancel preserves the buffer.
+        let seq_alt_f2 = [alt_input('f')]
+        for ev in seq_alt_f2 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let seq_enter_open = [key_input(.Enter)]
+        for ev in seq_enter_open {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Command
+        assert state.ui.command_buffer == "e "
+        let seq_keep = text_inputs("keep.hemo")
+        for ev in seq_keep {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.command_buffer == "e keep.hemo"
+        assert decl_text(w).contains("Ctrl+B: Browse")
+
+        effects.MockFileDialog.script_cancel()
+        let seq_cancel = [primary_input('b')]
+        for ev in seq_cancel {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.command_buffer == "e keep.hemo"
+        assert state.ui.status_message == "Browse cancelled"
+        assert state.ui.status_level == .Info
+        assert effects.MockFileDialog.request_count() == 2
+        match effects.MockFileDialog.request_at(1) {
+            .Some(req) => {
+                assert req.kind == .Open
+                assert req.title == "Open Workbook"
+                assert req.default_path == .Some("keep.hemo")
+                assert req.filter_ext == "hemo"
+            }
+            .None => assert false
+        }
+
+        // Dialog launch errors surface as an error status without changing the buffer.
+        effects.MockFileDialog.script_error("E_IO", "File dialog failed")
+        let seq_err = [primary_input('b')]
+        for ev in seq_err {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.command_buffer == "e keep.hemo"
+        assert state.ui.status_message == "File dialog failed"
+        assert state.ui.status_level == .Error
+        assert effects.MockFileDialog.request_count() == 3
+
+        // Non-file commands hide the hint and do not open a dialog.
+        let seq_esc = [key_input(.Escape)]
+        for ev in seq_esc {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Normal
+        let seq_colon = [key_input(.Char { ch: ':' })]
+        for ev in seq_colon {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let seq_grid = text_inputs("gridlines")
+        for ev in seq_grid {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.command_buffer == "gridlines"
+        assert !decl_text(w).contains("Ctrl+B: Browse")
+        let seq_browse_none = [primary_input('b')]
+        for ev in seq_browse_none {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.command_buffer == "gridlines"
+        assert state.ui.status_message == "Ctrl+B browse is available for :w, :e, :import, and :export"
+        assert state.ui.status_level == .Info
+        assert effects.MockFileDialog.request_count() == 3
     }
 }

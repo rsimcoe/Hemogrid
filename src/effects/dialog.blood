@@ -1,0 +1,171 @@
+namespace effects
+
+// File dialog effect: native Windows Explorer Save/Open path picker behind an
+// explicit service so tests use MockFileDialog with zero OS dialog popups.
+// All host process invocation stays inside this effects module.
+
+@derive(Copy, Eq)
+pub enum FileDialogKind {
+    Save
+    Open
+}
+
+@derive(Eq)
+pub struct FileDialogRequest {
+    pub kind: FileDialogKind
+    pub title: str
+    pub default_path: Option<str>
+    pub filter_label: str
+    pub filter_ext: str
+}
+
+pub service FileDialog default RealFileDialog {
+    /// Open a native Explorer file picker. Returns `Ok(Some(path))` when the
+    /// user confirms a path, `Ok(None)` when cancelled, or `Err(Diagnostic)`
+    /// if the host dialog process could not be launched.
+    fn pick_path(req: FileDialogRequest) -> Result<Option<str>, model.Diagnostic>
+}
+
+pub fn pick_path(req: FileDialogRequest) -> Result<Option<str>, model.Diagnostic> needs { FileDialog } {
+    FileDialog.pick_path(req)
+}
+
+/// Return `s` as a PowerShell single-quoted string literal, doubling any `'`.
+/// Backslashes and spaces are literal inside PowerShell single quotes.
+pub fn ps_single_quote(s: str) -> str {
+    let escaped: str = s.replace("'", "''")
+    let out: str = "'"
+    std.text.push(mut out, escaped)
+    std.text.push(mut out, "'")
+    out
+}
+
+/// Split a Windows-style path into (parent directory, leaf filename).
+/// Separator is the last `/` or `\`; drive roots keep their trailing backslash.
+priv fn split_parent_leaf(path: str) -> (str, str) {
+    let last: u64 = path.len()
+    let i: u64 = 0
+    while i < path.len() {
+        let b: u8 = path.byte(i)
+        if b == 92 || b == 47 {
+            last = i
+        }
+        i += 1
+    }
+    if last == path.len() {
+        return ("", std.text.concat(path, ""))
+    }
+    let leaf: str = std.text.concat(path[last + 1..path.len()], "")
+    if last == 0 {
+        return (std.text.concat(path[0..1], ""), leaf)
+    }
+    let dir_end: u64 = if last == 2 && path.byte(1) == 58 { last + 1 } else { last }
+    let dir: str = std.text.concat(path[0..dir_end], "")
+    (dir, leaf)
+}
+
+/// Build a self-contained PowerShell script that shows the native Windows
+/// Save/Open file dialog and writes the confirmed path to stdout.
+/// Every interpolated string is single-quote escaped to prevent injection.
+pub fn build_windows_dialog_script(req: FileDialogRequest) -> str {
+    let out: str = ""
+    std.text.push(mut out, "Add-Type -AssemblyName System.Windows.Forms\n")
+
+    let dialog_class: str = if req.kind == .Save {
+        "System.Windows.Forms.SaveFileDialog"
+    } else {
+        "System.Windows.Forms.OpenFileDialog"
+    }
+    std.text.push(mut out, "$$d = New-Object ")
+    std.text.push(mut out, dialog_class)
+    std.text.push(mut out, "\n")
+
+    std.text.push(mut out, "$$d.Title = ")
+    std.text.push(mut out, ps_single_quote(req.title))
+    std.text.push(mut out, "\n")
+
+    let filter_value: str = ""
+    std.text.push(mut filter_value, req.filter_label)
+    std.text.push(mut filter_value, " (*.")
+    std.text.push(mut filter_value, req.filter_ext)
+    std.text.push(mut filter_value, ")|*.")
+    std.text.push(mut filter_value, req.filter_ext)
+    std.text.push(mut filter_value, "|All files (*.*)|*.*")
+    std.text.push(mut out, "$$d.Filter = ")
+    std.text.push(mut out, ps_single_quote(filter_value))
+    std.text.push(mut out, "\n")
+
+    std.text.push(mut out, "$$d.DefaultExt = ")
+    std.text.push(mut out, ps_single_quote(req.filter_ext))
+    std.text.push(mut out, "\n")
+    std.text.push(mut out, "$$d.AddExtension = $$true\n")
+
+    match req.default_path {
+        .Some(p) => {
+            if p.len() > 0 {
+                let parts: (str, str) = split_parent_leaf(p)
+                let dir: str = parts.0
+                let leaf: str = parts.1
+                std.text.push(mut out, "$$d.FileName = ")
+                std.text.push(mut out, ps_single_quote(leaf))
+                std.text.push(mut out, "\n")
+                if dir.len() > 0 {
+                    std.text.push(mut out, "$$dir = ")
+                    std.text.push(mut out, ps_single_quote(dir))
+                    std.text.push(mut out, "\n")
+                    std.text.push(mut out, "if (Test-Path $$dir) { $$d.InitialDirectory = $$dir }\n")
+                }
+            }
+        }
+        .None => {}
+    }
+
+    std.text.push(mut out, "$$res = $$d.ShowDialog()\n")
+    std.text.push(mut out, "if ($$res -eq [System.Windows.Forms.DialogResult]::OK) {\n")
+    std.text.push(mut out, "    [Console]::Out.Write($$d.FileName)\n")
+    std.text.push(mut out, "}\n")
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Real provider (host std.sys.Process -> powershell.exe)
+// ---------------------------------------------------------------------------
+
+priv fn trim_trailing_crlf(s: str) -> str {
+    let end: u64 = s.len()
+    while end > 0 && (s.byte(end - 1) == 13 || s.byte(end - 1) == 10) {
+        end -= 1
+    }
+    std.text.concat(s[0..end], "")
+}
+
+priv fn real_pick_path(req: FileDialogRequest) -> Result<Option<str>, model.Diagnostic> needs { std.sys.Process } {
+    let script: str = build_windows_dialog_script(req)
+    let cmd: std.sys.Command = std.sys.command("powershell.exe")
+    std.sys.arg(mut cmd, "-NoProfile")
+    std.sys.arg(mut cmd, "-NonInteractive")
+    std.sys.arg(mut cmd, "-STA")
+    std.sys.arg(mut cmd, "-Command")
+    std.sys.arg(mut cmd, script)
+
+    let r: Result<Option<str>, model.Diagnostic> = try {
+        let output: std.sys.Output = std.sys.Process.run(cmd)?
+        let trimmed: str = trim_trailing_crlf(output.stdout)
+        if trimmed.len() == 0 {
+            .Ok(.None)
+        } else {
+            .Ok(.Some(trimmed))
+        }
+    } catch {
+        std.sys.IoError { .. } => .Err(effect_diagnostic(E_IO, "File dialog failed", ""))
+        std.sys.Nonzero { .. } => .Err(effect_diagnostic(E_IO, "File dialog failed", ""))
+    }
+    r
+}
+
+/// Real host-backed FileDialog provider.
+pub layer RealFileDialog: FileDialog needs { std.sys.Process } {
+    fn pick_path(req: FileDialogRequest) -> Result<Option<str>, model.Diagnostic> {
+        real_pick_path(req)
+    }
+}

@@ -368,3 +368,184 @@ test "effects: real filesystem external change conflict and forced overwrite" {
         assert entries.len() == 1
     }
 }
+
+test "effects: ps_single_quote wraps and escapes apostrophes" {
+    assert ps_single_quote("plain") == "'plain'"
+    assert ps_single_quote("O'Brien") == "'O''Brien'"
+    assert ps_single_quote("C:\\Users\\O'Brien\\My Sheets\\budget.hemo") == "'C:\\Users\\O''Brien\\My Sheets\\budget.hemo'"
+    assert ps_single_quote("a'; Remove-Item x") == "'a''; Remove-Item x'"
+    assert ps_single_quote("") == "''"
+}
+
+test "effects: build_windows_dialog_script selects SaveFileDialog with escaped filter and path" {
+    let req = FileDialogRequest {
+        kind: .Save
+        title: "Save Workbook As"
+        default_path: .Some("C:\\Users\\O'Brien\\My Sheets\\budget.hemo")
+        filter_label: "Hemogrid Workbooks"
+        filter_ext: "hemo"
+    }
+    let script = build_windows_dialog_script(req)
+
+    assert script.contains("Add-Type -AssemblyName System.Windows.Forms")
+    assert script.contains("New-Object System.Windows.Forms.SaveFileDialog")
+    assert !script.contains("OpenFileDialog")
+    assert script.contains("$$d.Title = 'Save Workbook As'")
+    assert script.contains("$$d.Filter = 'Hemogrid Workbooks (*.hemo)|*.hemo|All files (*.*)|*.*'")
+    assert script.contains("$$d.DefaultExt = 'hemo'")
+    assert script.contains("$$d.AddExtension = $$true")
+    assert script.contains("$$d.FileName = 'budget.hemo'")
+    assert script.contains("$$dir = 'C:\\Users\\O''Brien\\My Sheets'")
+    assert script.contains("if (Test-Path $$dir) { $$d.InitialDirectory = $$dir }")
+    assert script.contains("$$res = $$d.ShowDialog()")
+    assert script.contains("if ($$res -eq [System.Windows.Forms.DialogResult]::OK)")
+    assert script.contains("[Console]::Out.Write($$d.FileName)")
+    assert !script.contains("O'Brien")
+}
+
+test "effects: build_windows_dialog_script selects OpenFileDialog without default path setup" {
+    let req = FileDialogRequest {
+        kind: .Open
+        title: "Open Workbook"
+        default_path: .None
+        filter_label: "Hemogrid Workbooks"
+        filter_ext: "hemo"
+    }
+    let script = build_windows_dialog_script(req)
+
+    assert script.contains("New-Object System.Windows.Forms.OpenFileDialog")
+    assert !script.contains("SaveFileDialog")
+    assert script.contains("$$d.Title = 'Open Workbook'")
+    assert script.contains("$$d.Filter = 'Hemogrid Workbooks (*.hemo)|*.hemo|All files (*.*)|*.*'")
+    assert script.contains("$$d.DefaultExt = 'hemo'")
+    assert script.contains("$$d.AddExtension = $$true")
+    assert !script.contains("$$d.FileName =")
+    assert !script.contains("$$d.InitialDirectory")
+    assert !script.contains("Test-Path")
+    assert script.contains("$$res = $$d.ShowDialog()")
+}
+
+test "effects: build_windows_dialog_script escapes all fields and handles bare/empty default paths" {
+    let quoted = build_windows_dialog_script(FileDialogRequest {
+        kind: .Save
+        title: "O'Brien's Save"
+        default_path: .Some("budget.hemo")
+        filter_label: "O'Brien Workbooks"
+        filter_ext: "hemo"
+    })
+    assert quoted.contains("$$d.Title = 'O''Brien''s Save'")
+    assert quoted.contains("$$d.Filter = 'O''Brien Workbooks (*.hemo)|*.hemo|All files (*.*)|*.*'")
+    assert quoted.contains("$$d.FileName = 'budget.hemo'")
+    assert !quoted.contains("$$d.InitialDirectory")
+    assert !quoted.contains("Test-Path")
+
+    let empty = build_windows_dialog_script(FileDialogRequest {
+        kind: .Open
+        title: "Open Workbook"
+        default_path: .Some("")
+        filter_label: "CSV Files"
+        filter_ext: "csv"
+    })
+    assert empty.contains("$$d.Filter = 'CSV Files (*.csv)|*.csv|All files (*.*)|*.*'")
+    assert empty.contains("$$d.DefaultExt = 'csv'")
+    assert !empty.contains("$$d.FileName =")
+    assert !empty.contains("$$d.InitialDirectory")
+}
+
+test "effects: MockFileDialog returns scripted responses in order and logs requests" {
+    provide { MockFileDialog } {
+        MockFileDialog.reset()
+        assert MockFileDialog.pending_count() == 0
+        assert MockFileDialog.request_count() == 0
+
+        MockFileDialog.script_path("C:\\Work\\My Budget.hemo")
+        MockFileDialog.script_cancel()
+        MockFileDialog.script_error(E_IO, "File dialog failed")
+        assert MockFileDialog.pending_count() == 3
+
+        match pick_path(FileDialogRequest {
+            kind: .Save
+            title: "Save Workbook As"
+            default_path: .Some("C:\\Work\\My Budget.hemo")
+            filter_label: "Hemogrid Workbooks"
+            filter_ext: "hemo"
+        }) {
+            .Ok(.Some(path)) => assert path == "C:\\Work\\My Budget.hemo"
+            _ => assert false
+        }
+        assert MockFileDialog.pending_count() == 2
+
+        match pick_path(FileDialogRequest {
+            kind: .Open
+            title: "Open Workbook"
+            default_path: .None
+            filter_label: "Hemogrid Workbooks"
+            filter_ext: "hemo"
+        }) {
+            .Ok(.None) => {}
+            _ => assert false
+        }
+        assert MockFileDialog.pending_count() == 1
+
+        match pick_path(FileDialogRequest {
+            kind: .Save
+            title: "Export CSV"
+            default_path: .None
+            filter_label: "CSV Files"
+            filter_ext: "csv"
+        }) {
+            .Ok(_) => assert false
+            .Err(d) => {
+                assert d.code == E_IO
+                assert d.message == "File dialog failed"
+                assert d.file == .Some("")
+            }
+        }
+        assert MockFileDialog.pending_count() == 0
+
+        // Exhausted queue falls back to cancellation.
+        match pick_path(FileDialogRequest {
+            kind: .Open
+            title: "Import CSV"
+            default_path: .None
+            filter_label: "CSV Files"
+            filter_ext: "csv"
+        }) {
+            .Ok(.None) => {}
+            _ => assert false
+        }
+        assert MockFileDialog.pending_count() == 0
+
+        assert MockFileDialog.request_count() == 4
+        let reqs = MockFileDialog.requests()
+        assert reqs.len() == 4
+        assert reqs[0].kind == .Save
+        assert reqs[0].title == "Save Workbook As"
+        assert reqs[0].default_path == .Some("C:\\Work\\My Budget.hemo")
+        assert reqs[0].filter_label == "Hemogrid Workbooks"
+        assert reqs[0].filter_ext == "hemo"
+        assert reqs[1].kind == .Open
+        assert reqs[1].title == "Open Workbook"
+        assert reqs[1].default_path.is_none()
+        assert reqs[2].kind == .Save
+        assert reqs[2].title == "Export CSV"
+        assert reqs[2].filter_label == "CSV Files"
+        assert reqs[2].filter_ext == "csv"
+        assert reqs[3].kind == .Open
+        assert reqs[3].title == "Import CSV"
+
+        match MockFileDialog.request_at(2) {
+            .Some(r) => {
+                assert r.title == "Export CSV"
+                assert r.default_path.is_none()
+            }
+            .None => assert false
+        }
+        assert MockFileDialog.request_at(9).is_none()
+
+        MockFileDialog.reset()
+        assert MockFileDialog.pending_count() == 0
+        assert MockFileDialog.request_count() == 0
+        assert MockFileDialog.requests().len() == 0
+    }
+}

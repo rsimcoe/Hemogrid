@@ -42,6 +42,7 @@ pub struct RowHeader {
 pub struct CellView {
     pub addr: model.CellAddr
     pub input: model.CellInput
+    pub value: model.Value
     pub display: str
     pub style: model.Style
     pub error: Option<model.ErrorCode>
@@ -305,6 +306,7 @@ pub fn build_cell_views(snapshot: hemo_ui.state.ViewportSnapshot) -> Vec<CellVie
         out.push(CellView {
             addr: c.addr
             input: c.input.clone()
+            value: c.value.clone()
             display: c.display.clone()
             style: c.style.clone()
             error: c.error
