@@ -1,0 +1,364 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-27T16:54:57.886334+00:00",
+  "generator": "benchmarks/generate_xlsx_workbooks.py",
+  "toolchain": {
+    "python": "3.14.3",
+    "openpyxl": "3.1.5",
+    "hemo_exe": "hemo.exe"
+  },
+  "notes": [
+    "openpyxl cannot calculate formulas; .xlsx workbooks store formula strings with no cached values.",
+    "hemo_raw_bytes/hemo_gzip_bytes are measured after canonical `hemo format` coalescing on a temp copy; originals are untouched.",
+    "Estimated LLM tokens = round(chars / 4) deterministic approximation, reported alongside exact char/byte counts.",
+    "1-cell edits change one formula cell in the canonical .hemo and the same cell via openpyxl load/save in the .xlsx.",
+    "Diff counts report changed lines (line pairs) plus added/removed unified diff lines over decompressed text; .xlsx compressed bytes are binary to git."
+  ],
+  "workbooks": [
+    {
+      "key": "w1",
+      "name": "w1_small_model",
+      "hemo_file": "benchmarks/workbooks/w1_small_model.hemo",
+      "xlsx_file": "benchmarks/workbooks/w1_small_model.xlsx",
+      "verified_against_hemo": true,
+      "structure": {
+        "sheet_names": [
+          "Assumptions",
+          "Revenue",
+          "Summary"
+        ],
+        "sheets": [
+          {
+            "name": "Assumptions",
+            "populated_cells": 383,
+            "formulas": 10
+          },
+          {
+            "name": "Revenue",
+            "populated_cells": 533,
+            "formulas": 288
+          },
+          {
+            "name": "Summary",
+            "populated_cells": 87,
+            "formulas": 58
+          }
+        ],
+        "populated_cells": 1003,
+        "formula_cells": 356,
+        "uses_write_only_mode": false
+      },
+      "xlsx_bytes": 13087,
+      "xlsx_zip_entries": 11,
+      "xlsx_xml_entries": 9,
+      "xlsx_unzipped_xml_bytes": 75005,
+      "xlsx_unzipped_xml_chars": 75005,
+      "hemo_original_bytes": 31284,
+      "hemo_raw_bytes": 31150,
+      "hemo_gzip_bytes": 5909,
+      "hemo_lines": 1048,
+      "tokens": {
+        "hemo_raw": {
+          "chars": 31150,
+          "bytes": 31150,
+          "estimated_tokens": 7788
+        },
+        "xlsx_unzipped_xml": {
+          "chars": 75005,
+          "bytes": 75005,
+          "estimated_tokens": 18751
+        },
+        "hemo_read_compact_slice": {
+          "sheet": "Assumptions",
+          "range": "A1:C50",
+          "command": "hemo read <w1_small_model.hemo> --range A1:C50 --compact",
+          "chars": 12382,
+          "bytes": 12382,
+          "estimated_tokens": 3096
+        }
+      },
+      "diff": {
+        "sheet": "Assumptions",
+        "cell": "B123",
+        "old_formula": "=AVERAGE(B2:B13)",
+        "new_formula": "=AVERAGE(B2:B13)+1",
+        "hemo": {
+          "added_lines": 1,
+          "removed_lines": 1,
+          "changed_lines": 1,
+          "git_numstat": {
+            "added": 1,
+            "removed": 1
+          }
+        },
+        "xlsx": {
+          "git_treats_as_binary": true,
+          "changed_zip_entries": 2,
+          "changed_entry_names": [
+            "docProps/core.xml",
+            "xl/worksheets/sheet1.xml"
+          ],
+          "xml_added_lines": 2,
+          "xml_removed_lines": 2,
+          "xml_changed_lines": 2
+        }
+      }
+    },
+    {
+      "key": "w2",
+      "name": "w2_medium_model",
+      "hemo_file": "benchmarks/workbooks/w2_medium_model.hemo",
+      "xlsx_file": "benchmarks/workbooks/w2_medium_model.xlsx",
+      "verified_against_hemo": true,
+      "structure": {
+        "sheet_names": [
+          "Assumptions",
+          "Drivers",
+          "PnL",
+          "Rollup"
+        ],
+        "sheets": [
+          {
+            "name": "Assumptions",
+            "populated_cells": 1204,
+            "formulas": 0
+          },
+          {
+            "name": "Drivers",
+            "populated_cells": 1313,
+            "formulas": 1200
+          },
+          {
+            "name": "PnL",
+            "populated_cells": 6513,
+            "formulas": 768
+          },
+          {
+            "name": "Rollup",
+            "populated_cells": 1102,
+            "formulas": 550
+          }
+        ],
+        "populated_cells": 10132,
+        "formula_cells": 2518,
+        "uses_write_only_mode": false
+      },
+      "xlsx_bytes": 65281,
+      "xlsx_zip_entries": 12,
+      "xlsx_xml_entries": 10,
+      "xlsx_unzipped_xml_bytes": 510692,
+      "xlsx_unzipped_xml_chars": 510692,
+      "hemo_original_bytes": 297118,
+      "hemo_raw_bytes": 281340,
+      "hemo_gzip_bytes": 49509,
+      "hemo_lines": 10179,
+      "tokens": {
+        "hemo_raw": {
+          "chars": 281340,
+          "bytes": 281340,
+          "estimated_tokens": 70335
+        },
+        "xlsx_unzipped_xml": {
+          "chars": 510692,
+          "bytes": 510692,
+          "estimated_tokens": 127673
+        },
+        "hemo_read_compact_slice": {
+          "sheet": "Assumptions",
+          "range": "A1:D50",
+          "command": "hemo read <w2_medium_model.hemo> --range A1:D50 --compact",
+          "chars": 12682,
+          "bytes": 12682,
+          "estimated_tokens": 3170
+        }
+      },
+      "diff": {
+        "sheet": "Drivers",
+        "cell": "B2",
+        "old_formula": "=ROUND(Assumptions!B14*Assumptions!B2,4)",
+        "new_formula": "=ROUND(Assumptions!B14*Assumptions!B2,4)+1",
+        "hemo": {
+          "added_lines": 1,
+          "removed_lines": 1,
+          "changed_lines": 1,
+          "git_numstat": {
+            "added": 1,
+            "removed": 1
+          }
+        },
+        "xlsx": {
+          "git_treats_as_binary": true,
+          "changed_zip_entries": 2,
+          "changed_entry_names": [
+            "docProps/core.xml",
+            "xl/worksheets/sheet2.xml"
+          ],
+          "xml_added_lines": 2,
+          "xml_removed_lines": 2,
+          "xml_changed_lines": 2
+        }
+      }
+    },
+    {
+      "key": "w3",
+      "name": "w3_large_dataset",
+      "hemo_file": "benchmarks/workbooks/w3_large_dataset.hemo",
+      "xlsx_file": "benchmarks/workbooks/w3_large_dataset.xlsx",
+      "verified_against_hemo": true,
+      "structure": {
+        "sheet_names": [
+          "Data",
+          "Summary"
+        ],
+        "sheets": [
+          {
+            "name": "Data",
+            "populated_cells": 100004,
+            "formulas": 25000
+          },
+          {
+            "name": "Summary",
+            "populated_cells": 502,
+            "formulas": 250
+          }
+        ],
+        "populated_cells": 100506,
+        "formula_cells": 25250,
+        "uses_write_only_mode": true
+      },
+      "xlsx_bytes": 553537,
+      "xlsx_zip_entries": 10,
+      "xlsx_xml_entries": 8,
+      "xlsx_unzipped_xml_bytes": 4594999,
+      "xlsx_unzipped_xml_chars": 4594999,
+      "hemo_original_bytes": 2198825,
+      "hemo_raw_bytes": 2198826,
+      "hemo_gzip_bytes": 419014,
+      "hemo_lines": 100518,
+      "tokens": {
+        "hemo_raw": {
+          "chars": 2198826,
+          "bytes": 2198826,
+          "estimated_tokens": 549706
+        },
+        "xlsx_unzipped_xml": {
+          "chars": 4594999,
+          "bytes": 4594999,
+          "estimated_tokens": 1148750
+        },
+        "hemo_read_compact_slice": {
+          "sheet": "Data",
+          "range": "A1:D50",
+          "command": "hemo read <w3_large_dataset.hemo> --range A1:D50 --compact",
+          "chars": 10290,
+          "bytes": 10290,
+          "estimated_tokens": 2572
+        }
+      },
+      "diff": {
+        "sheet": "Data",
+        "cell": "D2",
+        "old_formula": "=B2*C2",
+        "new_formula": "=B2*C2+1",
+        "hemo": {
+          "added_lines": 1,
+          "removed_lines": 1,
+          "changed_lines": 1,
+          "git_numstat": {
+            "added": 1,
+            "removed": 1
+          }
+        },
+        "xlsx": {
+          "git_treats_as_binary": true,
+          "changed_zip_entries": 3,
+          "changed_entry_names": [
+            "docProps/core.xml",
+            "xl/worksheets/sheet1.xml",
+            "xl/worksheets/sheet2.xml"
+          ],
+          "xml_added_lines": 3,
+          "xml_removed_lines": 3,
+          "xml_changed_lines": 3
+        }
+      }
+    },
+    {
+      "key": "w4",
+      "name": "w4_deep_chain",
+      "hemo_file": "benchmarks/workbooks/w4_deep_chain.hemo",
+      "xlsx_file": "benchmarks/workbooks/w4_deep_chain.xlsx",
+      "verified_against_hemo": true,
+      "structure": {
+        "sheet_names": [
+          "Sheet1"
+        ],
+        "sheets": [
+          {
+            "name": "Sheet1",
+            "populated_cells": 5201,
+            "formulas": 5200
+          }
+        ],
+        "populated_cells": 5201,
+        "formula_cells": 5200,
+        "uses_write_only_mode": false
+      },
+      "xlsx_bytes": 36795,
+      "xlsx_zip_entries": 9,
+      "xlsx_xml_entries": 7,
+      "xlsx_unzipped_xml_bytes": 310947,
+      "xlsx_unzipped_xml_chars": 310947,
+      "hemo_original_bytes": 133939,
+      "hemo_raw_bytes": 133939,
+      "hemo_gzip_bytes": 25936,
+      "hemo_lines": 5206,
+      "tokens": {
+        "hemo_raw": {
+          "chars": 133939,
+          "bytes": 133939,
+          "estimated_tokens": 33485
+        },
+        "xlsx_unzipped_xml": {
+          "chars": 310947,
+          "bytes": 310947,
+          "estimated_tokens": 77737
+        },
+        "hemo_read_compact_slice": {
+          "sheet": "Sheet1",
+          "range": "A1:B50",
+          "command": "hemo read <w4_deep_chain.hemo> --range A1:B50 --compact",
+          "chars": 7368,
+          "bytes": 7368,
+          "estimated_tokens": 1842
+        }
+      },
+      "diff": {
+        "sheet": "Sheet1",
+        "cell": "A2",
+        "old_formula": "=A1+1",
+        "new_formula": "=A1+2",
+        "hemo": {
+          "added_lines": 1,
+          "removed_lines": 1,
+          "changed_lines": 1,
+          "git_numstat": {
+            "added": 1,
+            "removed": 1
+          }
+        },
+        "xlsx": {
+          "git_treats_as_binary": true,
+          "changed_zip_entries": 2,
+          "changed_entry_names": [
+            "docProps/core.xml",
+            "xl/worksheets/sheet1.xml"
+          ],
+          "xml_added_lines": 2,
+          "xml_removed_lines": 2,
+          "xml_changed_lines": 2
+        }
+      }
+    }
+  ]
+}

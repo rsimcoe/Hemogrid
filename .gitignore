@@ -15,5 +15,12 @@ tests/winapp/artifacts/
 
 # Benchmark generated artifacts
 benchmarks/workbooks/
+benchmarks/workbooks/*.xlsx
+benchmarks/workbooks/*.tmp
 benchmarks/results/*.tmp
 /hemo.exe.buildmode
+
+# FinModel-Bench generated artifacts
+benchmarks/finmodel_bench/seeds/
+benchmarks/finmodel_bench/golden/
+benchmarks/finmodel_bench/runs/
