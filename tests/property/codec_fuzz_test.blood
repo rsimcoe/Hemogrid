@@ -517,6 +517,34 @@ priv fn generate_valid_workbook(seed: u64) -> model.Workbook {
     wb
 }
 
+priv fn dense_style(pick: u64) -> model.Style {
+    if pick == 0 {
+        return model.Style {
+            num_fmt: model.NumberFormat.Currency
+            bold: false
+            fill: .None
+            align: model.Alignment.Auto
+        }
+    }
+    if pick == 1 {
+        return model.Style {
+            num_fmt: model.NumberFormat.Currency
+            bold: true
+            fill: .None
+            align: model.Alignment.Auto
+        }
+    }
+    if pick == 2 {
+        return model.Style {
+            num_fmt: model.NumberFormat.Percent
+            bold: false
+            fill: .Some("#FFEEAA")
+            align: model.Alignment.Right
+        }
+    }
+    model.Style.default()
+}
+
 // ---------------------------------------------------------------------------
 // Malformed input fragments (guaranteed invalid declarations)
 // ---------------------------------------------------------------------------
@@ -641,6 +669,67 @@ test "property: seeded valid .hemo 1 workbooks round-trip canonically and evalua
         trial += 1
     }
     assert trial == VALID_TRIALS
+}
+
+test "property: densely styled grids coalesce deterministically and round-trip" {
+    let trial: u64 = 0
+    while trial < 8 {
+        let seed = VALID_BASE_SEED + trial * 3571
+        let rng: u64 = seed
+        let wb = model.Workbook.new()
+        wb.sheets[0].name = "Dense"
+        let r: u32 = 0
+        while r < GRID_ROWS.to_u32() {
+            let c: u32 = 0
+            while c < GRID_COLS.to_u32() {
+                let a = cell_at(c, r)
+                let st = dense_style(lcg_below(mut rng, 4))
+                if st == model.Style.default() {
+                    let zero: model.StyleId = 0
+                    wb.sheets[0].styles.insert(a, zero)
+                } else {
+                    let sid = wb.intern_style(st)
+                    wb.sheets[0].styles.insert(a, sid)
+                }
+                c += 1
+            }
+            r += 1
+        }
+        let written = codec.write_hemo(wb)
+        let parsed = match codec.parse_hemo(written) {
+            .Ok(v) => v
+            .Err(ds) => {
+                dbg(seed)
+                dbg(trial)
+                check_diag_list(ds, "dense styled workbook parse failed", true)
+                model.Workbook.new()
+            }
+        }
+        if parsed != wb {
+            dbg(seed)
+            dbg(trial)
+            assert false
+        }
+        if codec.write_hemo(parsed) != written {
+            dbg(seed)
+            dbg(trial)
+            assert false
+        }
+        // Dense grids must coalesce at least some adjacent cells into ranges.
+        let format_lines: u64 = 0
+        for line in written.lines() {
+            if line.starts_with("format ") {
+                format_lines += 1
+            }
+        }
+        if format_lines == 0 || !written.contains(":") {
+            dbg(seed)
+            dbg(trial)
+            assert false
+        }
+        trial += 1
+    }
+    assert trial == 8
 }
 
 test "property: malformed .hemo corpus and seeded fuzz return structured diagnostics" {

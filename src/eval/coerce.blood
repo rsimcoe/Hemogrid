@@ -35,7 +35,10 @@ namespace eval
 // - VLOOKUP is exact-match only: range_lookup must be FALSE (TRUE or omitted
 //   -> #VALUE!); col_index < 1 -> #VALUE!, beyond table width -> #REF!,
 //   no match -> #N/A. Lookup text matches ASCII case-insensitively and
-//   supports * / ? wildcards.
+//   supports * / ? wildcards with ~ escaping wildcard characters.
+// - INDEX/MATCH/XLOOKUP reuse the same 1D/sparse lookup conventions and the
+//   same wildcard matcher; NPV/IRR/PMT/PV/FV are pure numeric functions that
+//   return #NUM! on non-finite or non-converged results.
 
 // ---------------------------------------------------------------------------
 // Value helpers
@@ -245,20 +248,56 @@ priv fn has_wildcard(s: str) -> bool {
     s.contains("*") || s.contains("?")
 }
 
+// Pattern tokens for wildcard matching: Unicode scalar values are literals;
+// 1114112/1114113 are sentinels above the scalar range for * and ?.
+priv fn wildcard_tokens(pattern_low: str) -> Vec<u32> {
+    let raw = chars_of(pattern_low)
+    let out: Vec<u32> = []
+    let star_token: u32 = 1114112
+    let any_token: u32 = 1114113
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw[i]
+        if c == 126 && i + 1 < raw.len() {
+            let nxt = raw[i + 1]
+            if nxt == 42 || nxt == 63 || nxt == 126 {
+                out.push(nxt)
+                i += 2
+            } else {
+                out.push(c)
+                i += 1
+            }
+        } else if c == 42 {
+            out.push(star_token)
+            i += 1
+        } else if c == 63 {
+            out.push(any_token)
+            i += 1
+        } else {
+            out.push(c)
+            i += 1
+        }
+    }
+    out
+}
+
 // Iterative wildcard match over Unicode scalar values, ASCII case-insensitive.
 // `pattern` and `text` are lowercased snapshots of the compared strings.
+// `*` matches any run, `?` matches one scalar, and `~` escapes `*`, `?`, `~`.
 priv fn wildcard_match(pattern_low: str, text_low: str) -> bool {
-    let pat = chars_of(pattern_low)
+    let pat = wildcard_tokens(pattern_low)
     let txt = chars_of(text_low)
+    let star_token: u32 = 1114112
+    let any_token: u32 = 1114113
     let pi: u64 = 0
     let ti: u64 = 0
     let star: Option<u64> = .None
     let mark: u64 = 0
     while ti < txt.len() {
-        if pi < pat.len() && (pat[pi] == 63 || pat[pi] == txt[ti]) {
+        if pi < pat.len() && (pat[pi] == any_token || pat[pi] == txt[ti]) {
             pi += 1
             ti += 1
-        } else if pi < pat.len() && pat[pi] == 42 {
+        } else if pi < pat.len() && pat[pi] == star_token {
             star = .Some(pi)
             pi += 1
             mark = ti
@@ -273,7 +312,7 @@ priv fn wildcard_match(pattern_low: str, text_low: str) -> bool {
             }
         }
     }
-    while pi < pat.len() && pat[pi] == 42 {
+    while pi < pat.len() && pat[pi] == star_token {
         pi += 1
     }
     pi == pat.len()

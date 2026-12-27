@@ -12,6 +12,21 @@ priv fn ct_addr(a1: str) -> model.CellAddr {
     }
 }
 
+priv fn ct_col(c: u32) -> model.Col {
+    match model.Col.check(c) {
+        .Some(v) => v
+        .None => {
+            assert false
+            let z: model.Col = 0
+            z
+        }
+    }
+}
+
+priv fn ct_cell(c: u32, r: u32) -> model.CellAddr {
+    model.CellAddr { col: ct_col(c), row: row_i(r.to_u64()) }
+}
+
 priv fn ct_parse_ok(src: str) -> model.Workbook {
     match parse_hemo(src) {
         .Ok(wb) => wb
@@ -68,7 +83,7 @@ test "codec: product guide example canonical output and round trip" {
     wb.sheets[0].styles.insert(ct_addr("B3"), cid)
     wb.sheets[0].col_widths.insert(ct_addr("A1").col, 24)
 
-    let expected = "hemo 1\nsheet \"Budget\"\n\nA1: text \"Monthly budget\"\nA2: text \"Rent\"\nB2: number 1200\nB3: formula \"=SUM(B2:B2)\"\nformat B2 currency\nformat B3 currency\nwidth A 24\n"
+    let expected = "hemo 1\nsheet \"Budget\"\n\nA1: text \"Monthly budget\"\nA2: text \"Rent\"\nB2: number 1200\nB3: formula \"=SUM(B2:B2)\"\nformat B2:B3 currency\nwidth A 24\n"
     assert write_hemo(wb) == expected
     let parsed = ct_parse_ok(expected)
     assert parsed == wb
@@ -95,7 +110,7 @@ test "codec: escapes round-trip verbatim" {
 
 test "codec: out-of-order declarations canonicalize byte-identically" {
     let src = "hemo 1\r\nsheet \"Data\"\r\n\r\n# comment\r\nformat B2 bold\r\nheight 1 30\r\nB2: number 5\r\nformat A1:B1 bold\r\nwidth C 12\r\nA1: text \"x\"\r\nA2: formula \"=B2*2\"\r\nheight 2 20\r\nwidth A 24\r\n"
-    let expected = "hemo 1\nsheet \"Data\"\n\nA1: text \"x\"\nA2: formula \"=B2*2\"\nB2: number 5\nformat A1 bold\nformat B1 bold\nformat B2 bold\nwidth A 24\nwidth C 12\nheight 1 30\nheight 2 20\n"
+    let expected = "hemo 1\nsheet \"Data\"\n\nA1: text \"x\"\nA2: formula \"=B2*2\"\nB2: number 5\nformat A1:B1 bold\nformat B2 bold\nwidth A 24\nwidth C 12\nheight 1 30\nheight 2 20\n"
     let wb = ct_parse_ok(src)
     assert write_hemo(wb) == expected
     let wb2 = ct_parse_ok(expected)
@@ -150,6 +165,167 @@ test "codec: explicit default style entry round-trips" {
     assert written == "hemo 1\nsheet \"Def\"\n\nformat A1 general\n"
     let parsed = ct_parse_ok(written)
     assert parsed == wb
+}
+
+test "codec: vertical column formats coalesce into one range" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].name = "V"
+    let currency = model.Style { num_fmt: model.NumberFormat.Currency, bold: false, fill: .None, align: model.Alignment.Auto }
+    let cid = wb.intern_style(currency)
+    let r: u32 = 1
+    while r <= 99 {
+        wb.sheets[0].styles.insert(ct_cell(1, r), cid)
+        r += 1
+    }
+    let written = write_hemo(wb)
+    assert written == "hemo 1\nsheet \"V\"\n\nformat B2:B100 currency\n"
+    let parsed = ct_parse_ok(written)
+    assert parsed == wb
+    assert write_hemo(parsed) == written
+}
+
+test "codec: horizontal row formats coalesce into one range" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].name = "H"
+    let bold = model.Style { num_fmt: model.NumberFormat.General, bold: true, fill: .None, align: model.Alignment.Auto }
+    let bid = wb.intern_style(bold)
+    let c: u32 = 0
+    while c < 6 {
+        wb.sheets[0].styles.insert(ct_cell(c, 0), bid)
+        c += 1
+    }
+    let written = write_hemo(wb)
+    assert written == "hemo 1\nsheet \"H\"\n\nformat A1:F1 bold\n"
+    let parsed = ct_parse_ok(written)
+    assert parsed == wb
+    assert write_hemo(parsed) == written
+}
+
+test "codec: 2D rectangle formats coalesce into one range" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].name = "Rect"
+    let currency = model.Style { num_fmt: model.NumberFormat.Currency, bold: false, fill: .None, align: model.Alignment.Auto }
+    let cid = wb.intern_style(currency)
+    let r: u32 = 1
+    while r <= 4 {
+        let c: u32 = 1
+        while c <= 3 {
+            wb.sheets[0].styles.insert(ct_cell(c, r), cid)
+            c += 1
+        }
+        r += 1
+    }
+    let written = write_hemo(wb)
+    assert written == "hemo 1\nsheet \"Rect\"\n\nformat B2:D5 currency\n"
+    let parsed = ct_parse_ok(written)
+    assert parsed == wb
+    assert write_hemo(parsed) == written
+}
+
+test "codec: L-shape formats coalesce into deterministic rectangles" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].name = "L"
+    let bold = model.Style { num_fmt: model.NumberFormat.General, bold: true, fill: .None, align: model.Alignment.Auto }
+    let bid = wb.intern_style(bold)
+    let r: u32 = 0
+    while r <= 2 {
+        wb.sheets[0].styles.insert(ct_cell(0, r), bid)
+        r += 1
+    }
+    let c: u32 = 1
+    while c <= 2 {
+        wb.sheets[0].styles.insert(ct_cell(c, 0), bid)
+        c += 1
+    }
+    let written = write_hemo(wb)
+    assert written == "hemo 1\nsheet \"L\"\n\nformat A1:C1 bold\nformat A2:A3 bold\n"
+    let parsed = ct_parse_ok(written)
+    assert parsed == wb
+    assert write_hemo(parsed) == written
+}
+
+test "codec: formats around a hole split into deterministic rectangles" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].name = "Hole"
+    let currency = model.Style { num_fmt: model.NumberFormat.Currency, bold: false, fill: .None, align: model.Alignment.Auto }
+    let cid = wb.intern_style(currency)
+    let r: u32 = 0
+    while r < 3 {
+        let c: u32 = 0
+        while c < 3 {
+            if !(r == 1 && c == 1) {
+                wb.sheets[0].styles.insert(ct_cell(c, r), cid)
+            }
+            c += 1
+        }
+        r += 1
+    }
+    let written = write_hemo(wb)
+    let expected = "hemo 1\nsheet \"Hole\"\n\nformat A1:C1 currency\nformat A2:A3 currency\nformat C2:C3 currency\nformat B3 currency\n"
+    assert written == expected
+    let parsed = ct_parse_ok(written)
+    assert parsed == wb
+    assert write_hemo(parsed) == written
+}
+
+test "codec: multi-property cells coalesce per token and round-trip" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].name = "Multi"
+    let currency = model.Style { num_fmt: model.NumberFormat.Currency, bold: false, fill: .None, align: model.Alignment.Auto }
+    let currency_bold = model.Style { num_fmt: model.NumberFormat.Currency, bold: true, fill: .None, align: model.Alignment.Auto }
+    let cid = wb.intern_style(currency)
+    let cbid = wb.intern_style(currency_bold)
+    let r: u32 = 1
+    while r <= 9 {
+        wb.sheets[0].styles.insert(ct_cell(1, r), cid)
+        r += 1
+    }
+    wb.sheets[0].styles.insert(ct_cell(1, 9), cbid)
+    let written = write_hemo(wb)
+    assert written == "hemo 1\nsheet \"Multi\"\n\nformat B2:B10 currency\nformat B10 bold\n"
+    let parsed = ct_parse_ok(written)
+    assert parsed == wb
+    assert write_hemo(parsed) == written
+}
+
+test "codec: explicit default style entries coalesce as general ranges" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].name = "Defs"
+    let zero: model.StyleId = 0
+    wb.sheets[0].styles.insert(ct_cell(0, 0), zero)
+    wb.sheets[0].styles.insert(ct_cell(1, 0), zero)
+    wb.sheets[0].styles.insert(ct_cell(0, 1), zero)
+    wb.sheets[0].styles.insert(ct_cell(1, 1), zero)
+    let written = write_hemo(wb)
+    assert written == "hemo 1\nsheet \"Defs\"\n\nformat A1:B2 general\n"
+    let parsed = ct_parse_ok(written)
+    assert parsed == wb
+    assert write_hemo(parsed) == written
+}
+
+test "codec: isolated single-cell format output is unchanged" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].name = "One"
+    let currency = model.Style { num_fmt: model.NumberFormat.Currency, bold: false, fill: .None, align: model.Alignment.Auto }
+    let cid = wb.intern_style(currency)
+    wb.sheets[0].styles.insert(ct_addr("B2"), cid)
+    let written = write_hemo(wb)
+    assert written == "hemo 1\nsheet \"One\"\n\nformat B2 currency\n"
+    let parsed = ct_parse_ok(written)
+    assert parsed == wb
+    assert write_hemo(parsed) == written
+}
+
+test "codec: large coalesced format range parses and rewrites as one line" {
+    let src = "hemo 1\nsheet \"Big\"\n\nformat B2:B25001 currency\n"
+    let wb = ct_parse_ok(src)
+    assert wb.sheets[0].styles.len() == 25000
+    let currency = model.Style { num_fmt: model.NumberFormat.Currency, bold: false, fill: .None, align: model.Alignment.Auto }
+    assert wb.style_table.len() == 2
+    assert wb.style_table[1] == currency
+    let written = write_hemo(wb)
+    assert written == src
+    assert ct_parse_ok(written) == wb
 }
 
 test "codec: number literals round-trip exactly" {    let wb = model.Workbook.new()

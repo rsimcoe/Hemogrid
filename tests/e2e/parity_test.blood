@@ -334,6 +334,30 @@ priv fn assert_ui_inspect_matches(st: hemo_ui.state.UiState, data: std.json.Valu
         assert jat_str(deps, i) == model.format_cell_addr(info.dependents[i])
         i += 1
     }
+
+    assert jget_str(data, "sheet") == info.sheet_name
+    assert jget_str(data, "ref") == engine.format_sheet_ref(info.sheet_name.clone(), info.addr)
+    let all_precs = jget(data, "all_precedents")
+    assert jlen(all_precs) == info.all_precedents.len()
+    i = 0
+    while i < info.all_precedents.len() {
+        assert jat_str(all_precs, i) == engine.format_sheet_ref(info.all_precedents[i].sheet_name.clone(), info.all_precedents[i].addr)
+        i += 1
+    }
+    let all_ranges = jget(data, "all_ranges")
+    assert jlen(all_ranges) == info.all_ranges.len()
+    i = 0
+    while i < info.all_ranges.len() {
+        assert jat_str(all_ranges, i) == engine.format_sheet_range(info.all_ranges[i].sheet_name.clone(), info.all_ranges[i].range)
+        i += 1
+    }
+    let all_deps = jget(data, "all_dependents")
+    assert jlen(all_deps) == info.all_dependents.len()
+    i = 0
+    while i < info.all_dependents.len() {
+        assert jat_str(all_deps, i) == engine.format_sheet_ref(info.all_dependents[i].sheet_name.clone(), info.all_dependents[i].addr)
+        i += 1
+    }
 }
 
 /// Compare CLI explain JSON data with the UI session's engine.explain result.
@@ -354,6 +378,8 @@ priv fn assert_ui_explain_matches(st: hemo_ui.state.UiState, data: std.json.Valu
         .None => assert jget(data, "error_origin_code") == std.json.Value.Null
     }
     assert jget_bool(data, "truncated") == ex.truncated
+    assert jget_str(data, "sheet") == ex.sheet_name
+    assert jget_str(data, "ref") == engine.format_sheet_ref(ex.sheet_name.clone(), ex.addr)
     let steps = jget(data, "steps")
     assert jlen(steps) == ex.steps.len()
     let i: u64 = 0
@@ -363,10 +389,16 @@ priv fn assert_ui_explain_matches(st: hemo_ui.state.UiState, data: std.json.Valu
         assert jget_str(c, "addr") == model.format_cell_addr(s.addr)
         assert jget_u64(c, "depth") == s.depth
         assert jget_str(c, "display") == s.display
+        assert jget_str(c, "sheet") == s.sheet_name
+        assert jget_str(c, "ref") == engine.format_sheet_ref(s.sheet_name.clone(), s.addr)
         assert std.json.Value.encode(commands.input_json(s.input)) == std.json.Value.encode(jget(c, "input"))
         assert std.json.Value.encode(commands.value_json(s.value)) == std.json.Value.encode(jget(c, "value"))
         assert std.json.Value.encode(commands.error_json(s.error)) == std.json.Value.encode(jget(c, "error"))
         i += 1
+    }
+    match ex.error_origin_key {
+        .Some(k) => assert jget_str(data, "error_origin_ref") == engine.format_sheet_ref(k.sheet_name.clone(), k.addr)
+        .None => assert jget(data, "error_origin_ref") == std.json.Value.Null
     }
 }
 
@@ -493,9 +525,9 @@ test "e2e parity: budget workbook via UI keys vs CLI mutate yields identical byt
         assert ui_bytes.contains("A1: text \"Monthly budget\"")
         assert ui_bytes.contains("B5: formula \"=SUM(B2:B3)\"")
         assert ui_bytes.contains("B6: formula \"=B5*(1+B4)\"")
-        assert ui_bytes.contains("format B2 currency")
+        assert ui_bytes.contains("format B2:B3 currency")
         assert ui_bytes.contains("format B4 percent")
-        assert ui_bytes.contains("format A1 bold")
+        assert ui_bytes.contains("format A1:B1 bold")
         assert ui_bytes.contains("format C2 fill:#FFEEAA")
         assert ui_bytes.contains("width A 24")
         assert ui_bytes.contains("height 1 30")
@@ -1327,6 +1359,8 @@ test "e2e audit: no legacy product naming, pointer handlers or host effects in p
         invocations.push(i8)
         let i9: Vec<str> = ["import", "audit.csv", "audit_import.hemo"]
         invocations.push(i9)
+        let i10: Vec<str> = ["capabilities"]
+        invocations.push(i10)
 
         for inv in invocations {
             let cap = cli_capture(inv)
@@ -1580,5 +1614,109 @@ test "e2e parity: multi-sheet CLI errors, completion and exit codes" {
         let for_prefix = commands.complete_with_session(":sheet-n", session)
         assert vec_has(for_prefix, "sheet-new")
         assert vec_has(for_prefix, "sheet-next")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 10: cross-sheet inspect/explain JSON fields and engine parity
+// ---------------------------------------------------------------------------
+
+test "e2e parity: cross-sheet inspect/explain fields match engine across sheets" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        e2e_reset()
+        effects.MockFs.seed(
+            "chain.hemo",
+            "hemo 1\nsheet \"Assumptions\"\n\nA1: number 0\n\nsheet \"Model\"\n\nB2: formula \"=10/Assumptions!A1\"\n\nsheet \"Summary\"\n\nC3: formula \"=Model!B2*2\"\n",
+        )
+        let st = ui_empty()
+        ui_cmd(mut st, "e chain.hemo")
+        assert st.status_level == .Info
+        ui_cmd(mut st, "sheet Summary")
+        assert engine.active_sheet_name(st.session.engine) == "Summary"
+
+        let cap_i = cli_capture(["inspect", "chain.hemo", "C3", "--sheet", "Summary"])
+        assert cap_i.0 == 0 && cap_i.2 == ""
+        let env_i = parse_json(cap_i.1)
+        assert jget_bool(env_i, "ok")
+        let d_i = jget(env_i, "data")
+        assert jget_str(d_i, "sheet") == "Summary"
+        assert jget_str(d_i, "ref") == "Summary!C3"
+        let all_p = jget(d_i, "all_precedents")
+        assert jlen(all_p) == 1 && jat_str(all_p, 0) == "Model!B2"
+        assert_ui_inspect_matches(st, d_i, "C3")
+
+        let cap_e = cli_capture(["explain", "chain.hemo", "C3", "--sheet", "Summary"])
+        assert cap_e.0 == 0 && cap_e.2 == ""
+        let env_e = parse_json(cap_e.1)
+        assert jget_bool(env_e, "ok")
+        let d_e = jget(env_e, "data")
+        assert jget_str(d_e, "error_origin_ref") == "Model!B2"
+        let steps = jget(d_e, "steps")
+        assert jlen(steps) == 3
+        assert jget_str(jat(steps, 1), "sheet") == "Model"
+        assert jget_str(jat(steps, 1), "ref") == "Model!B2"
+        assert_ui_explain_matches(st, d_e, "C3")
+
+        ui_cmd(mut st, "sheet Assumptions")
+        let cap_d = cli_capture(["inspect", "chain.hemo", "A1", "--sheet", "Assumptions"])
+        assert cap_d.0 == 0 && cap_d.2 == ""
+        let d_d = jget(parse_json(cap_d.1), "data")
+        let all_d = jget(d_d, "all_dependents")
+        assert jlen(all_d) == 1 && jat_str(all_d, 0) == "Model!B2"
+        assert_ui_inspect_matches(st, d_d, "A1")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 11: capabilities discovery stays synced with central registries
+// ---------------------------------------------------------------------------
+
+test "e2e parity: capabilities command and function manifests stay synced with registries" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        e2e_reset()
+        let cap = cli_capture(["capabilities"])
+        assert cap.0 == 0 && cap.2 == ""
+        let env = parse_json(cap.1)
+        assert jget_bool(env, "ok")
+        assert jget_str(env, "command") == "capabilities"
+        let data = jget(env, "data")
+
+        // Every command in the central registry appears with matching metadata.
+        let specs = commands.registry()
+        let cmds = jget(data, "commands")
+        assert jlen(cmds) == specs.len()
+        assert jget_u64(data, "cli_schema_version") == 1
+        let i: u64 = 0
+        while i < specs.len() {
+            let c = jat(cmds, i)
+            assert jget_str(c, "name") == specs[i].name
+            assert jget_str(c, "usage") == specs[i].usage
+            assert jget_str(c, "help") == specs[i].help
+            assert jget_bool(c, "mutate_allowed") == commands.command_mutate_allowed(specs[i].name)
+            i += 1
+        }
+        assert jget_bool(jat(cmds, 0), "mutate_allowed") == commands.command_mutate_allowed(specs[0].name)
+
+        // Every built-in formula function comes from eval.function_specs().
+        let fspecs = eval.function_specs()
+        let fns = jget(data, "functions")
+        assert jlen(fns) == fspecs.len()
+        assert jlen(fns) == eval.function_count()
+        let saw_sum = false
+        let saw_vlookup = false
+        let j: u64 = 0
+        while j < fspecs.len() {
+            let f = jat(fns, j)
+            assert jget_str(f, "name") == fspecs[j].name
+            assert jget_u64(f, "min_args") == fspecs[j].min_args
+            if fspecs[j].name == "SUM" {
+                saw_sum = true
+            }
+            if fspecs[j].name == "VLOOKUP" {
+                saw_vlookup = true
+            }
+            j += 1
+        }
+        assert saw_sum && saw_vlookup
     }
 }

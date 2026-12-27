@@ -835,28 +835,13 @@ priv fn write_sheet_body(mut out: str, sheet: model.Sheet, wb: model.Workbook) {
         ci += 1
     }
 
-    // Format declarations sorted by (row, col).
-    let style_addrs: Vec<model.CellAddr> = []
-    for key in sheet.styles.keys_view() {
-        style_addrs.push(key)
-    }
-    sort_addrs(mut style_addrs)
+    // Format declarations coalesced per property token into deterministic ranges.
+    let recs: Vec<FormatRec> = []
+    collect_format_records(mut recs, sheet, wb)
+    recs.sort_by { (a: FormatRec, b: FormatRec) -> std.Ordering => format_rec_order(a, b) }
     let fi: u64 = 0
-    while fi < style_addrs.len() {
-        let addr: model.CellAddr = style_addrs[fi]
-        match sheet.styles.lookup(addr) {
-            .Some(sid) => {
-                let idx32: u32 = sid
-                let idx: u64 = idx32.to_u64()
-                if idx < wb.style_table.len() {
-                    match wb.style_table.get_view(idx) {
-                        .Some(style) => write_format_lines(mut out, addr, style)
-                        .None => ()
-                    }
-                }
-            }
-            .None => ()
-        }
+    while fi < recs.len() {
+        write_format_rec(mut out, recs[fi])
         fi += 1
     }
 
@@ -935,50 +920,264 @@ priv fn write_cell_line(mut out: str, addr: model.CellAddr, input: model.CellInp
     }
 }
 
-priv fn push_format_line(mut out: str, addr: model.CellAddr, token: str) {
-    std.text.push(mut out, "format ")
-    std.text.push(mut out, model.format_cell_addr(addr))
-    std.text.push(mut out, " ")
-    std.text.push(mut out, token)
-    std.text.push(mut out, "\n")
+priv struct FormatRec {
+    range: model.Range
+    token: str
+    category: u32
 }
 
-priv fn write_format_lines(mut out: str, addr: model.CellAddr, style: model.Style) {
+priv fn str_order(a: str, b: str) -> std.Ordering {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    let i: u64 = 0
+    while i < n {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x < y {
+            return .Less
+        }
+        if x > y {
+            return .Greater
+        }
+        i += 1
+    }
+    if a.len() < b.len() {
+        .Less
+    } else if a.len() > b.len() {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+// Fixed property order: number format -> bold -> align -> fill.
+priv fn token_category(token: str) -> u32 {
+    if token == "bold" {
+        return 1
+    }
+    if token.starts_with("align:") {
+        return 2
+    }
+    if token.starts_with("fill:") {
+        return 3
+    }
+    0
+}
+
+priv fn style_tokens(style: model.Style) -> Vec<str> {
+    let out: Vec<str> = []
     if style == model.Style.default() {
-        push_format_line(mut out, addr, "general")
-        return
+        out.push("general")
+        return out
     }
     match style.num_fmt {
         .General => ()
         .Number(d) => {
             if d == 0 {
-                push_format_line(mut out, addr, "number")
+                out.push("number")
             } else {
                 let tok: str = "number:"
                 std.text.push_u64(mut tok, d.to_u64())
-                push_format_line(mut out, addr, tok)
+                out.push(tok)
             }
         }
-        .Currency => push_format_line(mut out, addr, "currency")
-        .Percent => push_format_line(mut out, addr, "percent")
+        .Currency => out.push("currency")
+        .Percent => out.push("percent")
     }
     if style.bold {
-        push_format_line(mut out, addr, "bold")
+        out.push("bold")
     }
     match style.align {
         .Auto => ()
-        .Left => push_format_line(mut out, addr, "align:left")
-        .Center => push_format_line(mut out, addr, "align:center")
-        .Right => push_format_line(mut out, addr, "align:right")
+        .Left => out.push("align:left")
+        .Center => out.push("align:center")
+        .Right => out.push("align:right")
     }
     match style.fill {
         .None => ()
         .Some(color) => {
             let tok: str = "fill:"
             std.text.push(mut tok, color)
-            push_format_line(mut out, addr, tok)
+            out.push(tok)
         }
     }
+    out
+}
+
+priv fn format_rec_order(a: FormatRec, b: FormatRec) -> std.Ordering {
+    let asr: u32 = a.range.start.row
+    let bsr: u32 = b.range.start.row
+    if asr < bsr {
+        return .Less
+    }
+    if asr > bsr {
+        return .Greater
+    }
+    let asc: u32 = a.range.start.col
+    let bsc: u32 = b.range.start.col
+    if asc < bsc {
+        return .Less
+    }
+    if asc > bsc {
+        return .Greater
+    }
+    let aer: u32 = a.range.end.row
+    let ber: u32 = b.range.end.row
+    if aer < ber {
+        return .Less
+    }
+    if aer > ber {
+        return .Greater
+    }
+    let aec: u32 = a.range.end.col
+    let bec: u32 = b.range.end.col
+    if aec < bec {
+        return .Less
+    }
+    if aec > bec {
+        return .Greater
+    }
+    if a.category < b.category {
+        return .Less
+    }
+    if a.category > b.category {
+        return .Greater
+    }
+    str_order(a.token, b.token)
+}
+
+priv fn collect_format_records(mut recs: Vec<FormatRec>, sheet: model.Sheet, wb: model.Workbook) {
+    let style_addrs: Vec<model.CellAddr> = []
+    for key in sheet.styles.keys_view() {
+        style_addrs.push(key)
+    }
+    sort_addrs(mut style_addrs)
+
+    let group_index: Map<str, u64> = Map.new()
+    let group_tokens: Vec<str> = []
+    let group_cells: Vec<Vec<model.CellAddr>> = []
+    let fi: u64 = 0
+    while fi < style_addrs.len() {
+        let addr: model.CellAddr = style_addrs[fi]
+        match sheet.styles.lookup(addr) {
+            .Some(sid) => {
+                let idx32: u32 = sid
+                let idx: u64 = idx32.to_u64()
+                if idx < wb.style_table.len() {
+                    match wb.style_table.get_view(idx) {
+                        .Some(style) => {
+                            let toks = style_tokens(style)
+                            let ti: u64 = 0
+                            while ti < toks.len() {
+                                let tok: str = toks[ti].clone()
+                                match group_index.lookup(tok) {
+                                    .Some(gi) => group_cells[gi].push(addr)
+                                    .None => {
+                                        let fresh: Vec<model.CellAddr> = []
+                                        fresh.push(addr)
+                                        let gi_new: u64 = group_tokens.len()
+                                        group_tokens.push(tok.clone())
+                                        group_cells.push(fresh)
+                                        group_index.insert(tok.clone(), gi_new)
+                                    }
+                                }
+                                ti += 1
+                            }
+                        }
+                        .None => ()
+                    }
+                }
+            }
+            .None => ()
+        }
+        fi += 1
+    }
+
+    let gi_i: u64 = 0
+    while gi_i < group_tokens.len() {
+        let token: str = group_tokens[gi_i].clone()
+        let cells: Vec<model.CellAddr> = group_cells[gi_i].clone()
+        emit_group(mut recs, mut cells, token)
+        gi_i += 1
+    }
+}
+
+// Greedy deterministic 2D coalescing for one property token group.
+priv fn emit_group(mut recs: Vec<FormatRec>, mut cells: Vec<model.CellAddr>, token: str) {
+    sort_addrs(mut cells)
+    let category: u32 = token_category(token)
+    let cells_set: Set<model.CellAddr> = Set.new()
+    for a in cells {
+        cells_set.insert(a)
+    }
+    let visited: Set<model.CellAddr> = Set.new()
+    let i: u64 = 0
+    while i < cells.len() {
+        let addr: model.CellAddr = cells[i]
+        if !visited.contains(addr) {
+            let r0: u32 = addr.row
+            let c0: u32 = addr.col
+            let c1: u32 = c0
+            while c1 < 16383 {
+                let next = model.CellAddr { col: col_from_u32(c1 + 1), row: addr.row }
+                if cells_set.contains(next) && !visited.contains(next) {
+                    c1 += 1
+                } else {
+                    break
+                }
+            }
+            let r1: u32 = r0
+            let expanding = true
+            while expanding && r1 < 1048575 {
+                let next_row: model.Row = row_from_u32(r1 + 1)
+                let all = true
+                let c: u32 = c0
+                while c <= c1 {
+                    let next = model.CellAddr { col: col_from_u32(c), row: next_row }
+                    if !cells_set.contains(next) || visited.contains(next) {
+                        all = false
+                        break
+                    }
+                    c += 1
+                }
+                if all {
+                    r1 += 1
+                } else {
+                    expanding = false
+                }
+            }
+            let rr: u32 = r0
+            while rr <= r1 {
+                let row_v: model.Row = row_from_u32(rr)
+                let cc: u32 = c0
+                while cc <= c1 {
+                    visited.insert(model.CellAddr { col: col_from_u32(cc), row: row_v })
+                    cc += 1
+                }
+                rr += 1
+            }
+            recs.push(FormatRec {
+                range: model.Range {
+                    start: model.CellAddr { col: col_from_u32(c0), row: row_from_u32(r0) }
+                    end: model.CellAddr { col: col_from_u32(c1), row: row_from_u32(r1) }
+                }
+                token: token.clone()
+                category: category
+            })
+        }
+        i += 1
+    }
+}
+
+priv fn write_format_rec(mut out: str, rec: FormatRec) {
+    std.text.push(mut out, "format ")
+    std.text.push(mut out, model.format_cell_addr(rec.range.start))
+    if rec.range.start.col != rec.range.end.col || rec.range.start.row != rec.range.end.row {
+        std.text.push(mut out, ":")
+        std.text.push(mut out, model.format_cell_addr(rec.range.end))
+    }
+    std.text.push(mut out, " ")
+    std.text.push(mut out, rec.token)
+    std.text.push(mut out, "\n")
 }
 
 // ---------------------------------------------------------------------------

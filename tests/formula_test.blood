@@ -732,3 +732,87 @@ test "translate_formula preserves sheet prefixes and shifts cross-sheet refs" {
         args: [model.Expr.Error(model.ErrorCode.Ref)]
     }
 }
+
+test "exponentiation operator lexing, precedence and translation" {
+    let toks = match tokenize("=2^3") {
+        .Ok(t) => t
+        .Err(_) => []
+    }
+    assert toks.len() == 5
+    match toks[2].kind.clone() {
+        .Caret => {}
+        _ => assert false
+    }
+
+    assert ok_expr("=2^3") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Pow
+        left: model.Expr.Number(2.0)
+        right: model.Expr.Number(3.0)
+    }
+    // Left-associative: 2^3^2 parses as (2^3)^2.
+    assert ok_expr("=2^3^2") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Pow
+        left: model.Expr.BinaryOp {
+            op: model.BinaryOp.Pow
+            left: model.Expr.Number(2.0)
+            right: model.Expr.Number(3.0)
+        }
+        right: model.Expr.Number(2.0)
+    }
+    // Unary binds tighter than '^': -2^2 is (-2)^2.
+    assert ok_expr("=-2^2") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Pow
+        left: model.Expr.UnaryOp { op: model.UnaryOp.Neg, expr: model.Expr.Number(2.0) }
+        right: model.Expr.Number(2.0)
+    }
+    // '^' binds tighter than '-' and '*'.
+    assert ok_expr("=0-2^2") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Sub
+        left: model.Expr.Number(0.0)
+        right: model.Expr.BinaryOp {
+            op: model.BinaryOp.Pow
+            left: model.Expr.Number(2.0)
+            right: model.Expr.Number(2.0)
+        }
+    }
+    assert ok_expr("=2*3^2") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Mul
+        left: model.Expr.Number(2.0)
+        right: model.Expr.BinaryOp {
+            op: model.BinaryOp.Pow
+            left: model.Expr.Number(3.0)
+            right: model.Expr.Number(2.0)
+        }
+    }
+    // Exponent may be a unary expression: 2^-3 parses as 2^(-3).
+    assert ok_expr("=2^-3") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Pow
+        left: model.Expr.Number(2.0)
+        right: model.Expr.UnaryOp { op: model.UnaryOp.Neg, expr: model.Expr.Number(3.0) }
+    }
+    assert ok_expr("=(1+B1)^5") == model.Expr.BinaryOp {
+        op: model.BinaryOp.Pow
+        left: model.Expr.BinaryOp {
+            op: model.BinaryOp.Add
+            left: model.Expr.Number(1.0)
+            right: cref(1, 0, false, false)
+        }
+        right: model.Expr.Number(5.0)
+    }
+
+    // Reference translation shifts references while preserving '^' untouched.
+    let cases: Vec<(str, i32, i32, str)> = [
+        ("=A1^2", 1, 1, "=B2^2")
+        ("=A1^B1", 1, 1, "=B2^C2")
+        ("=2^A1", 1, 0, "=2^B1")
+        ("=(1+B1)^5", 0, 1, "=(1+B2)^5")
+        ("=SUM(A1:B2)^2", 0, 1, "=SUM(A2:B3)^2")
+        ("=$$A$$1^2", 5, 5, "=$$A$$1^2")
+    ]
+    let i: u64 = 0
+    while i < cases.len() {
+        let item = cases[i]
+        assert translated(item.0, item.1, item.2) == item.3
+        i += 1
+    }
+}

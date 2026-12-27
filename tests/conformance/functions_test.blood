@@ -86,6 +86,23 @@ priv fn f_parse(source: str) -> model.Expr {
     }
 }
 
+priv fn f_num_value(v: model.Value) -> f64 {
+    match v {
+        model.Value.Number(n) => n
+        _ => {
+            assert false
+            0.0
+        }
+    }
+}
+
+priv fn f_close(v: model.Value, want: f64, tol: f64) -> bool {
+    match v {
+        model.Value.Number(n) => std.f64.abs(n - want) <= tol
+        _ => false
+    }
+}
+
 priv fn f_ms_lookup() -> MultiSheetMapLookup {
     let sheet1: Map<model.CellAddr, model.Value> = Map.new()
     let sheet2: Map<model.CellAddr, model.Value> = Map.new()
@@ -127,6 +144,33 @@ priv fn f_ms_lookup() -> MultiSheetMapLookup {
 priv fn f_ms_eval(source: str) -> model.Value {
     let ctx = EvalContext.new(f_ms_lookup())
     eval_expr(f_parse(source), ctx)
+}
+
+// Five-row dataset used by the multi-criteria and SUMPRODUCT tests:
+// column A = category text, B = tag text, C = amount numbers, D = qty numbers.
+priv fn f_crit_cells() -> Map<model.CellAddr, model.Value> {
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    cells.insert(f_addr(0, 0), model.Value.Text("apple"))
+    cells.insert(f_addr(0, 1), model.Value.Text("Banana"))
+    cells.insert(f_addr(0, 2), model.Value.Text("APPLE"))
+    cells.insert(f_addr(0, 3), model.Value.Text("cherry"))
+    cells.insert(f_addr(0, 4), model.Value.Text("apple"))
+    cells.insert(f_addr(1, 0), model.Value.Text("red"))
+    cells.insert(f_addr(1, 1), model.Value.Text("blue"))
+    cells.insert(f_addr(1, 2), model.Value.Text("red"))
+    cells.insert(f_addr(1, 3), model.Value.Text("blue"))
+    cells.insert(f_addr(1, 4), model.Value.Text("blue"))
+    cells.insert(f_addr(2, 0), model.Value.Number(10.0))
+    cells.insert(f_addr(2, 1), model.Value.Number(20.0))
+    cells.insert(f_addr(2, 2), model.Value.Number(30.0))
+    cells.insert(f_addr(2, 3), model.Value.Number(40.0))
+    cells.insert(f_addr(2, 4), model.Value.Number(50.0))
+    cells.insert(f_addr(3, 0), model.Value.Number(1.0))
+    cells.insert(f_addr(3, 1), model.Value.Number(2.0))
+    cells.insert(f_addr(3, 2), model.Value.Number(1.0))
+    cells.insert(f_addr(3, 3), model.Value.Number(2.0))
+    cells.insert(f_addr(3, 4), model.Value.Number(1.0))
+    cells
 }
 
 // ---------------------------------------------------------------------------
@@ -523,7 +567,7 @@ test "conformance VLOOKUP" {
 // ---------------------------------------------------------------------------
 
 test "conformance unsupported functions return #NAME?" {
-    let names: Vec<str> = ["RAND", "NOW", "TODAY", "OFFSET", "INDIRECT", "HLOOKUP", "INDEX", "MATCH", "SUMX", "ABS2"]
+    let names: Vec<str> = ["RAND", "NOW", "TODAY", "OFFSET", "INDIRECT", "HLOOKUP", "XIRR", "MIRR", "SUMX", "ABS2"]
     for name in names {
         let expr = f_call(name, [f_num(1.0)])
         assert f_err(f_eval(expr), model.ErrorCode.Name)
@@ -714,4 +758,962 @@ test "conformance VLOOKUP sparse blank-match and error-order semantics" {
     cells2.insert(f_addr(0, 0), model.Value.Error(model.ErrorCode.Value))
     cells2.insert(f_addr(1, 0), model.Value.Number(10.0))
     assert f_err(f_eval_cells(f_parse("=VLOOKUP(Z1, A1:B2, 2, FALSE)"), cells2), model.ErrorCode.Value)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 15A: POWER, ROUNDUP, ROUNDDOWN and multi-criteria functions
+// ---------------------------------------------------------------------------
+
+test "conformance POWER and exponentiation" {
+    assert f_approx(f_eval(f_call("POWER", [f_num(2.0), f_num(10.0)])), 1024.0)
+    assert f_approx(f_eval(f_call("POWER", [f_num(9.0), f_num(0.5)])), 3.0)
+    assert f_eval(f_call("POWER", [f_num(0.0), f_num(0.0)])) == model.Value.Number(1.0)
+    assert f_eval(f_call("POWER", [f_num(0.0), f_num(2.0)])) == model.Value.Number(0.0)
+    assert f_approx(f_eval(f_call("POWER", [f_num(-2.0), f_num(3.0)])), -8.0)
+    assert f_approx(f_eval(f_call("POWER", [f_num(2.0), f_num(-3.0)])), 0.125)
+    assert f_approx(f_eval(f_call("POWER", [f_text("2"), f_bool(true)])), 2.0)
+
+    assert f_err(f_eval(f_call("POWER", [f_num(0.0), f_num(-1.0)])), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_call("POWER", [f_num(-2.0), f_num(0.5)])), model.ErrorCode.Num)
+    assert f_err(f_eval(f_call("POWER", [f_num(1.0e308), f_num(2.0)])), model.ErrorCode.Num)
+    assert f_err(f_eval(f_call("POWER", [f_text("abc"), f_num(2.0)])), model.ErrorCode.Value)
+    assert f_err(f_eval(f_parse("=POWER(1/0, 2)")), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_parse("=POWER(2, 1/0)")), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_call("POWER", [f_num(2.0)])), model.ErrorCode.Value)
+    assert f_err(f_eval(f_call("POWER", [f_num(2.0), f_num(2.0), f_num(2.0)])), model.ErrorCode.Value)
+
+    // '^' shares the same helper and parser precedence.
+    assert f_eval(f_parse("=POWER(2,10)")) == model.Value.Number(1024.0)
+    assert f_eval(f_parse("=2^3^2")) == model.Value.Number(64.0)
+    assert f_eval(f_parse("=-2^2")) == model.Value.Number(4.0)
+    assert f_eval(f_parse("=0-2^2")) == model.Value.Number(-4.0)
+    assert f_eval(f_parse("=2^-3")) == model.Value.Number(0.125)
+    assert f_err(f_eval(f_parse("=0^-1")), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_parse("=(-2)^0.5")), model.ErrorCode.Num)
+}
+
+test "conformance ROUNDUP and ROUNDDOWN" {
+    assert f_approx(f_eval(f_call("ROUNDUP", [f_num(3.2), f_num(0.0)])), 4.0)
+    assert f_approx(f_eval(f_call("ROUNDUP", [f_num(-3.2), f_num(0.0)])), -4.0)
+    assert f_approx(f_eval(f_call("ROUNDUP", [f_num(3.2), f_num(1.0)])), 3.2)
+    assert f_approx(f_eval(f_call("ROUNDUP", [f_num(3.14159), f_num(2.0)])), 3.15)
+    assert f_approx(f_eval(f_call("ROUNDUP", [f_num(-3.14159), f_num(2.0)])), -3.15)
+    assert f_approx(f_eval(f_call("ROUNDUP", [f_num(31415.9), f_num(-2.0)])), 31500.0)
+    assert f_approx(f_eval(f_call("ROUNDUP", [f_num(31415.1), f_num(-2.0)])), 31500.0)
+    assert f_approx(f_eval(f_call("ROUNDUP", [f_num(-31415.9), f_num(-2.0)])), -31500.0)
+    assert f_approx(f_eval(f_call("ROUNDUP", [f_num(7.0), f_num(0.0)])), 7.0)
+    assert f_approx(f_eval(f_call("ROUNDUP", [f_num(-7.0), f_num(0.0)])), -7.0)
+    assert f_approx(f_eval(f_call("ROUNDUP", [f_num(3.2), f_num(0.9)])), 4.0)
+    assert f_err(f_eval(f_call("ROUNDUP", [f_num(1.0e308), f_num(2.0)])), model.ErrorCode.Num)
+    assert f_err(f_eval(f_call("ROUNDUP", [f_text("x"), f_num(0.0)])), model.ErrorCode.Value)
+    assert f_err(f_eval(f_parse("=ROUNDUP(1/0, 0)")), model.ErrorCode.Div0)
+
+    assert f_approx(f_eval(f_call("ROUNDDOWN", [f_num(3.9), f_num(0.0)])), 3.0)
+    assert f_approx(f_eval(f_call("ROUNDDOWN", [f_num(-3.9), f_num(0.0)])), -3.0)
+    assert f_approx(f_eval(f_call("ROUNDDOWN", [f_num(3.14159), f_num(2.0)])), 3.14)
+    assert f_approx(f_eval(f_call("ROUNDDOWN", [f_num(-3.14159), f_num(2.0)])), -3.14)
+    assert f_approx(f_eval(f_call("ROUNDDOWN", [f_num(31415.9), f_num(-2.0)])), 31400.0)
+    assert f_approx(f_eval(f_call("ROUNDDOWN", [f_num(-31415.9), f_num(-2.0)])), -31400.0)
+    assert f_approx(f_eval(f_call("ROUNDDOWN", [f_num(7.0), f_num(0.0)])), 7.0)
+    assert f_approx(f_eval(f_call("ROUNDDOWN", [f_num(-7.0), f_num(0.0)])), -7.0)
+    assert f_approx(f_eval(f_call("ROUNDDOWN", [f_num(3.9), f_num(0.9)])), 3.0)
+    assert f_err(f_eval(f_call("ROUNDDOWN", [f_num(1.0e308), f_num(2.0)])), model.ErrorCode.Num)
+    assert f_err(f_eval(f_call("ROUNDDOWN", [f_text("x"), f_num(0.0)])), model.ErrorCode.Value)
+    assert f_err(f_eval(f_parse("=ROUNDDOWN(1/0, 0)")), model.ErrorCode.Div0)
+}
+
+test "conformance SUMIFS" {
+    let cells = f_crit_cells()
+    assert f_approx(f_eval_cells(f_parse("=SUMIFS(C1:C5, A1:A5, \"apple\")"), cells), 90.0)
+    assert f_approx(f_eval_cells(f_parse("=SUMIFS(C1:C5, A1:A5, \"apple\", B1:B5, \"red\")"), cells), 40.0)
+    assert f_approx(f_eval_cells(f_parse("=SUMIFS(C1:C5, A1:A5, \"apple\", B1:B5, \"blue\")"), cells), 50.0)
+    assert f_approx(f_eval_cells(f_parse("=SUMIFS(C1:C5, A1:A5, \"banana\", B1:B5, \"blue\")"), cells), 20.0)
+    assert f_approx(f_eval_cells(f_parse("=SUMIFS(C1:C5, A1:A5, \"a*\", B1:B5, \"red\")"), cells), 40.0)
+    assert f_approx(f_eval_cells(f_parse("=SUMIFS(C1:C5, C1:C5, \">=30\")"), cells), 120.0)
+    assert f_approx(f_eval_cells(f_parse("=SUMIFS(C1:C5, B1:B5, \"<>red\")"), cells), 110.0)
+
+    // Even argument count, dimension mismatch and non-range arguments are #VALUE!.
+    assert f_err(f_eval_cells(f_call("SUMIFS", [f_range(2, 0, 2, 4), f_range(0, 0, 0, 4), f_text("apple"), f_text("extra")]), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_call("SUMIFS", [f_range(2, 0, 2, 4), f_range(0, 0, 0, 3), f_text("apple")]), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_call("SUMIFS", [f_range(2, 0, 2, 4), f_range(0, 0, 1, 4), f_text("apple")]), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_call("SUMIFS", [f_num(1.0), f_range(0, 0, 0, 4), f_text("apple")]), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_call("SUMIFS", [f_range(2, 0, 2, 4), f_num(1.0), f_text("apple")]), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_call("SUMIFS", [f_range(2, 0, 2, 4), f_range(0, 0, 0, 4), f_parse("=#DIV/0!")]), cells), model.ErrorCode.Div0)
+
+    // Blank-matching criterion maps to a populated sum cell on a blank criteria row.
+    let bcells: Map<model.CellAddr, model.Value> = Map.new()
+    bcells.insert(f_addr(0, 0), model.Value.Text("x"))
+    bcells.insert(f_addr(1, 1), model.Value.Number(20.0))
+    assert f_approx(f_eval_cells(f_parse("=SUMIFS(B1:B2, A1:A2, \"<>x\")"), bcells), 20.0)
+    assert f_approx(f_eval_cells(f_parse("=SUMIFS(B1:B2, A1:A2, \"x\")"), bcells), 0.0)
+
+    // Errors in criteria or matching sum cells propagate; non-matching sum errors do not.
+    let ecells: Map<model.CellAddr, model.Value> = Map.new()
+    ecells.insert(f_addr(0, 0), model.Value.Number(1.0))
+    ecells.insert(f_addr(0, 1), model.Value.Error(model.ErrorCode.Div0))
+    ecells.insert(f_addr(1, 0), model.Value.Number(10.0))
+    ecells.insert(f_addr(1, 1), model.Value.Number(20.0))
+    assert f_err(f_eval_cells(f_parse("=SUMIFS(B1:B2, A1:A2, \">0\")"), ecells), model.ErrorCode.Div0)
+
+    let scells: Map<model.CellAddr, model.Value> = Map.new()
+    scells.insert(f_addr(0, 0), model.Value.Number(1.0))
+    scells.insert(f_addr(0, 1), model.Value.Number(2.0))
+    scells.insert(f_addr(1, 0), model.Value.Error(model.ErrorCode.Value))
+    scells.insert(f_addr(1, 1), model.Value.Number(10.0))
+    assert f_err(f_eval_cells(f_parse("=SUMIFS(B1:B2, A1:A2, \">0\")"), scells), model.ErrorCode.Value)
+
+    let ncells: Map<model.CellAddr, model.Value> = Map.new()
+    ncells.insert(f_addr(0, 0), model.Value.Number(0.0))
+    ncells.insert(f_addr(0, 1), model.Value.Number(1.0))
+    ncells.insert(f_addr(1, 0), model.Value.Error(model.ErrorCode.Value))
+    ncells.insert(f_addr(1, 1), model.Value.Number(10.0))
+    assert f_approx(f_eval_cells(f_parse("=SUMIFS(B1:B2, A1:A2, \">0\")"), ncells), 10.0)
+
+    let ocells: Map<model.CellAddr, model.Value> = Map.new()
+    ocells.insert(f_addr(0, 0), model.Value.Number(1.0))
+    ocells.insert(f_addr(0, 1), model.Value.Number(1.0))
+    ocells.insert(f_addr(1, 0), model.Value.Number(1.0e308))
+    ocells.insert(f_addr(1, 1), model.Value.Number(1.0e308))
+    assert f_err(f_eval_cells(f_parse("=SUMIFS(B1:B2, A1:A2, \">0\")"), ocells), model.ErrorCode.Num)
+
+    // Sparse huge ranges skip blank rows (including populated sum cells with blank criteria).
+    let hcells: Map<model.CellAddr, model.Value> = Map.new()
+    hcells.insert(f_addr(0, 0), model.Value.Text("x"))
+    hcells.insert(f_addr(1, 0), model.Value.Number(10.0))
+    hcells.insert(f_addr(1, 25000), model.Value.Number(999.0))
+    hcells.insert(f_addr(0, 50000), model.Value.Text("x"))
+    hcells.insert(f_addr(1, 50000), model.Value.Number(20.0))
+    hcells.insert(f_addr(0, 99999), model.Value.Text("x"))
+    hcells.insert(f_addr(1, 99999), model.Value.Number(30.0))
+    assert f_approx(f_eval_cells(f_parse("=SUMIFS(B1:B100000, A1:A100000, \"x\")"), hcells), 60.0)
+
+    // Cross-sheet ranges and missing sheets.
+    assert f_approx(f_ms_eval("=SUMIFS(Sheet2!B1:B5, Sheet2!A1:A5, \">=2\", Sheet2!A1:A5, \"<=3\")"), 50.0)
+    assert f_err(f_ms_eval("=SUMIFS(Missing!B1:B5, Sheet2!A1:A5, \">=1\")"), model.ErrorCode.Ref)
+    assert f_err(f_ms_eval("=SUMIFS(Sheet2!B1:B5, Missing!A1:A5, \">=1\")"), model.ErrorCode.Ref)
+}
+
+test "conformance COUNTIFS" {
+    let cells = f_crit_cells()
+    assert f_eval_cells(f_parse("=COUNTIFS(A1:A5, \"apple\", B1:B5, \"red\")"), cells) == model.Value.Number(2.0)
+    assert f_eval_cells(f_parse("=COUNTIFS(A1:A5, \"apple\")"), cells) == model.Value.Number(3.0)
+    assert f_eval_cells(f_parse("=COUNTIFS(A1:A5, \"a*\", B1:B5, \"red\")"), cells) == model.Value.Number(2.0)
+    assert f_eval_cells(f_parse("=COUNTIFS(A1:A5, \"APPLE\")"), cells) == model.Value.Number(3.0)
+    assert f_eval_cells(f_parse("=COUNTIFS(C1:C5, \">=30\", D1:D5, \">1\")"), cells) == model.Value.Number(1.0)
+    assert f_eval_cells(f_parse("=COUNTIFS(A1:A5, \"zzz\")"), cells) == model.Value.Number(0.0)
+
+    // Odd argument count, dimension mismatch and non-range arguments are #VALUE!.
+    assert f_err(f_eval_cells(f_call("COUNTIFS", [f_range(0, 0, 0, 4), f_text("apple"), f_range(1, 0, 1, 4)]), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_call("COUNTIFS", [f_range(0, 0, 0, 4), f_text("apple"), f_range(1, 0, 1, 3), f_text("red")]), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_call("COUNTIFS", [f_num(1.0), f_text("apple")]), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=COUNTIFS(A1:A5, 1/0)"), cells), model.ErrorCode.Div0)
+
+    // Blank-matching criteria count pure blank rows exactly once.
+    let bcells: Map<model.CellAddr, model.Value> = Map.new()
+    bcells.insert(f_addr(0, 0), model.Value.Text("x"))
+    bcells.insert(f_addr(1, 1), model.Value.Text("k"))
+    bcells.insert(f_addr(0, 2), model.Value.Text("y"))
+    bcells.insert(f_addr(1, 2), model.Value.Text("k"))
+    assert f_eval_cells(f_parse("=COUNTIFS(A1:A4, \"<>x\")"), bcells) == model.Value.Number(3.0)
+    assert f_eval_cells(f_parse("=COUNTIFS(A1:A4, \"<>x\", B1:B4, \"<>k\")"), bcells) == model.Value.Number(1.0)
+    assert f_eval_cells(f_parse("=COUNTIFS(A1:A4, Z1)"), bcells) == model.Value.Number(2.0)
+    assert f_eval_cells(f_parse("=COUNTIFS(A1:A4, Z1, B1:B4, Z1)"), bcells) == model.Value.Number(1.0)
+
+    // Error cells in any criteria range propagate.
+    let ecells: Map<model.CellAddr, model.Value> = Map.new()
+    ecells.insert(f_addr(0, 0), model.Value.Number(1.0))
+    ecells.insert(f_addr(0, 1), model.Value.Error(model.ErrorCode.Div0))
+    assert f_err(f_eval_cells(f_parse("=COUNTIFS(A1:A2, \">0\")"), ecells), model.ErrorCode.Div0)
+
+    // Cross-sheet counting and missing sheets.
+    assert f_ms_eval("=COUNTIFS(Sheet2!A1:A5, \">=2\", Sheet2!B1:B5, \"<>40\")") == model.Value.Number(3.0)
+    assert f_err(f_ms_eval("=COUNTIFS(Missing!A1:A5, \">=1\")"), model.ErrorCode.Ref)
+    assert f_err(f_ms_eval("=COUNTIFS(Sheet2!A1:A5, \">=1\", Missing!B1:B5, \">0\")"), model.ErrorCode.Ref)
+}
+
+test "conformance AVERAGEIF" {
+    let cells = f_crit_cells()
+    assert f_approx(f_eval_cells(f_parse("=AVERAGEIF(A1:A5, \"apple\", C1:C5)"), cells), 30.0)
+    assert f_approx(f_eval_cells(f_parse("=AVERAGEIF(A1:A5, \"a*\", C1:C5)"), cells), 30.0)
+    assert f_approx(f_eval_cells(f_parse("=AVERAGEIF(C1:C5, \">=30\")"), cells), 40.0)
+    assert f_err(f_eval_cells(f_parse("=AVERAGEIF(A1:A5, \"zzz\", C1:C5)"), cells), model.ErrorCode.Div0)
+    assert f_err(f_eval_cells(f_parse("=AVERAGEIF(A1:A5, \"apple\")"), cells), model.ErrorCode.Div0)
+
+    // Non-numeric average cells are ignored; no numeric matches is #DIV/0!.
+    let tcells: Map<model.CellAddr, model.Value> = Map.new()
+    tcells.insert(f_addr(0, 0), model.Value.Text("yes"))
+    tcells.insert(f_addr(0, 1), model.Value.Text("yes"))
+    tcells.insert(f_addr(0, 2), model.Value.Text("yes"))
+    tcells.insert(f_addr(0, 3), model.Value.Text("yes"))
+    tcells.insert(f_addr(1, 0), model.Value.Number(10.0))
+    tcells.insert(f_addr(1, 1), model.Value.Text("x"))
+    tcells.insert(f_addr(1, 2), model.Value.Number(20.0))
+    tcells.insert(f_addr(1, 3), model.Value.Bool(true))
+    assert f_approx(f_eval_cells(f_parse("=AVERAGEIF(A1:A4, \"yes\", B1:B4)"), tcells), 15.0)
+    assert f_err(f_eval_cells(f_parse("=AVERAGEIF(A1:A4, \"yes\", C1:C4)"), tcells), model.ErrorCode.Div0)
+    assert f_err(f_eval_cells(f_parse("=AVERAGEIF(A1:A4, \"zzz\", B1:B4)"), tcells), model.ErrorCode.Div0)
+
+    // Blank criteria with explicit average range over sparse cells.
+    let bcells: Map<model.CellAddr, model.Value> = Map.new()
+    bcells.insert(f_addr(0, 0), model.Value.Text("x"))
+    bcells.insert(f_addr(1, 0), model.Value.Number(10.0))
+    bcells.insert(f_addr(1, 1), model.Value.Number(20.0))
+    assert f_approx(f_eval_cells(f_parse("=AVERAGEIF(A1:A2, \"<>x\", B1:B2)"), bcells), 20.0)
+    assert f_err(f_eval_cells(f_parse("=AVERAGEIF(A1:A2, \"<>x\")"), bcells), model.ErrorCode.Div0)
+
+    // Error propagation from criteria, matching average cells, and scalar criteria.
+    let ecells: Map<model.CellAddr, model.Value> = Map.new()
+    ecells.insert(f_addr(0, 0), model.Value.Number(1.0))
+    ecells.insert(f_addr(0, 1), model.Value.Error(model.ErrorCode.Div0))
+    ecells.insert(f_addr(1, 0), model.Value.Number(10.0))
+    ecells.insert(f_addr(1, 1), model.Value.Number(20.0))
+    assert f_err(f_eval_cells(f_parse("=AVERAGEIF(A1:A2, \">0\", B1:B2)"), ecells), model.ErrorCode.Div0)
+
+    let ascells: Map<model.CellAddr, model.Value> = Map.new()
+    ascells.insert(f_addr(0, 0), model.Value.Number(1.0))
+    ascells.insert(f_addr(0, 1), model.Value.Number(2.0))
+    ascells.insert(f_addr(1, 0), model.Value.Error(model.ErrorCode.Value))
+    ascells.insert(f_addr(1, 1), model.Value.Number(20.0))
+    assert f_err(f_eval_cells(f_parse("=AVERAGEIF(A1:A2, \">0\", B1:B2)"), ascells), model.ErrorCode.Value)
+
+    let ncells: Map<model.CellAddr, model.Value> = Map.new()
+    ncells.insert(f_addr(0, 0), model.Value.Number(0.0))
+    ncells.insert(f_addr(0, 1), model.Value.Number(2.0))
+    ncells.insert(f_addr(1, 0), model.Value.Error(model.ErrorCode.Value))
+    ncells.insert(f_addr(1, 1), model.Value.Number(20.0))
+    assert f_approx(f_eval_cells(f_parse("=AVERAGEIF(A1:A2, \">0\", B1:B2)"), ncells), 20.0)
+    assert f_err(f_eval_cells(f_parse("=AVERAGEIF(A1:A2, 1/0, B1:B2)"), ascells), model.ErrorCode.Div0)
+
+    // Cross-sheet and missing sheets.
+    assert f_approx(f_ms_eval("=AVERAGEIF(Sheet2!A1:A5, \">=3\", Sheet2!B1:B5)"), 40.0)
+    assert f_approx(f_ms_eval("=AVERAGEIF(Sheet2!A1:A5, \">=3\")"), 4.0)
+    assert f_err(f_ms_eval("=AVERAGEIF(Missing!A1:A5, \">=1\")"), model.ErrorCode.Ref)
+    assert f_err(f_ms_eval("=AVERAGEIF(Sheet2!A1:A5, \">=1\", Missing!B1:B5)"), model.ErrorCode.Ref)
+    assert f_err(f_eval(f_call("AVERAGEIF", [f_range(0, 0, 0, 4)])), model.ErrorCode.Value)
+}
+
+test "conformance AVERAGEIFS" {
+    let cells = f_crit_cells()
+    assert f_approx(f_eval_cells(f_parse("=AVERAGEIFS(C1:C5, A1:A5, \"apple\", B1:B5, \"red\")"), cells), 20.0)
+    assert f_approx(f_eval_cells(f_parse("=AVERAGEIFS(C1:C5, A1:A5, \"apple\")"), cells), 30.0)
+    assert f_approx(f_eval_cells(f_parse("=AVERAGEIFS(D1:D5, A1:A5, \"apple\", B1:B5, \"blue\")"), cells), 1.0)
+    assert f_err(f_eval_cells(f_parse("=AVERAGEIFS(C1:C5, A1:A5, \"zzz\")"), cells), model.ErrorCode.Div0)
+
+    // Matching rows but no numeric average cells is #DIV/0!.
+    let ncells: Map<model.CellAddr, model.Value> = Map.new()
+    ncells.insert(f_addr(0, 0), model.Value.Text("yes"))
+    ncells.insert(f_addr(0, 1), model.Value.Text("yes"))
+    ncells.insert(f_addr(1, 0), model.Value.Text("x"))
+    ncells.insert(f_addr(1, 1), model.Value.Bool(true))
+    assert f_err(f_eval_cells(f_parse("=AVERAGEIFS(B1:B2, A1:A2, \"yes\")"), ncells), model.ErrorCode.Div0)
+
+    // Even argument count, dimension mismatch and non-range arguments are #VALUE!.
+    assert f_err(f_eval_cells(f_call("AVERAGEIFS", [f_range(2, 0, 2, 4), f_range(0, 0, 0, 4), f_text("apple"), f_text("extra")]), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_call("AVERAGEIFS", [f_range(2, 0, 2, 4), f_range(0, 0, 0, 3), f_text("apple")]), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_call("AVERAGEIFS", [f_num(1.0), f_range(0, 0, 0, 4), f_text("apple")]), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_call("AVERAGEIFS", [f_range(2, 0, 2, 4), f_num(1.0), f_text("apple")]), cells), model.ErrorCode.Value)
+
+    // Error propagation from criteria and matching average cells.
+    let ecells: Map<model.CellAddr, model.Value> = Map.new()
+    ecells.insert(f_addr(0, 0), model.Value.Number(1.0))
+    ecells.insert(f_addr(0, 1), model.Value.Error(model.ErrorCode.Div0))
+    ecells.insert(f_addr(1, 0), model.Value.Number(10.0))
+    ecells.insert(f_addr(1, 1), model.Value.Number(20.0))
+    assert f_err(f_eval_cells(f_parse("=AVERAGEIFS(B1:B2, A1:A2, \">0\")"), ecells), model.ErrorCode.Div0)
+
+    let scells: Map<model.CellAddr, model.Value> = Map.new()
+    scells.insert(f_addr(0, 0), model.Value.Number(1.0))
+    scells.insert(f_addr(0, 1), model.Value.Number(2.0))
+    scells.insert(f_addr(1, 0), model.Value.Error(model.ErrorCode.Value))
+    scells.insert(f_addr(1, 1), model.Value.Number(20.0))
+    assert f_err(f_eval_cells(f_parse("=AVERAGEIFS(B1:B2, A1:A2, \">0\")"), scells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=AVERAGEIFS(B1:B2, A1:A2, 1/0)"), scells), model.ErrorCode.Div0)
+
+    // Cross-sheet, missing sheet and sparse huge ranges.
+    assert f_approx(f_ms_eval("=AVERAGEIFS(Sheet2!B1:B5, Sheet2!A1:A5, \">=3\", Sheet2!A1:A5, \"<=4\")"), 35.0)
+    assert f_err(f_ms_eval("=AVERAGEIFS(Missing!B1:B5, Sheet2!A1:A5, \">=1\")"), model.ErrorCode.Ref)
+    assert f_err(f_ms_eval("=AVERAGEIFS(Sheet2!B1:B5, Missing!A1:A5, \">=1\")"), model.ErrorCode.Ref)
+
+    let hcells: Map<model.CellAddr, model.Value> = Map.new()
+    hcells.insert(f_addr(0, 0), model.Value.Text("x"))
+    hcells.insert(f_addr(1, 0), model.Value.Number(10.0))
+    hcells.insert(f_addr(0, 50000), model.Value.Text("x"))
+    hcells.insert(f_addr(1, 50000), model.Value.Number(20.0))
+    hcells.insert(f_addr(0, 99999), model.Value.Text("x"))
+    hcells.insert(f_addr(1, 99999), model.Value.Number(30.0))
+    assert f_approx(f_eval_cells(f_parse("=AVERAGEIFS(B1:B100000, A1:A100000, \"x\")"), hcells), 20.0)
+}
+
+test "conformance SUMPRODUCT" {
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    cells.insert(f_addr(0, 0), model.Value.Number(1.0))
+    cells.insert(f_addr(0, 1), model.Value.Number(2.0))
+    cells.insert(f_addr(0, 2), model.Value.Number(3.0))
+    cells.insert(f_addr(1, 0), model.Value.Number(4.0))
+    cells.insert(f_addr(1, 1), model.Value.Number(5.0))
+    cells.insert(f_addr(1, 2), model.Value.Number(6.0))
+    cells.insert(f_addr(2, 0), model.Value.Number(10.0))
+    cells.insert(f_addr(2, 1), model.Value.Number(1.0))
+    cells.insert(f_addr(2, 2), model.Value.Number(2.0))
+
+    assert f_eval_cells(f_parse("=SUMPRODUCT(A1:A3, B1:B3)"), cells) == model.Value.Number(32.0)
+    assert f_eval_cells(f_parse("=SUMPRODUCT(A1:A3)"), cells) == model.Value.Number(6.0)
+    assert f_eval_cells(f_parse("=SUMPRODUCT(A1:A3, B1:B3, C1:C3)"), cells) == model.Value.Number(86.0)
+    assert f_eval(f_call("SUMPRODUCT", [f_num(2.0), f_num(3.0)])) == model.Value.Number(6.0)
+    assert f_eval(f_call("SUMPRODUCT", [f_text("x"), f_num(2.0)])) == model.Value.Number(0.0)
+    assert f_eval_cells(f_parse("=SUMPRODUCT(A1:A100000, B1:B100000)"), Map.new<model.CellAddr, model.Value>()) == model.Value.Number(0.0)
+    assert f_err(f_eval(f_call("SUMPRODUCT", [])), model.ErrorCode.Value)
+
+    // Dimension mismatch (including scalar 1x1 vs larger range) is #VALUE!.
+    assert f_err(f_eval_cells(f_parse("=SUMPRODUCT(A1:A2, B1:B3)"), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=SUMPRODUCT(A1:A2, 2)"), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=SUMPRODUCT(2, A1:A2)"), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=SUMPRODUCT(A1:A2, B1:C1)"), cells), model.ErrorCode.Value)
+
+    // Non-numeric range cells (Empty, Text, Bool) act as zero.
+    let tmap: Map<model.CellAddr, model.Value> = Map.new()
+    tmap.insert(f_addr(0, 0), model.Value.Number(1.0))
+    tmap.insert(f_addr(0, 1), model.Value.Text("x"))
+    tmap.insert(f_addr(0, 2), model.Value.Bool(true))
+    tmap.insert(f_addr(1, 0), model.Value.Number(2.0))
+    tmap.insert(f_addr(1, 1), model.Value.Number(3.0))
+    tmap.insert(f_addr(1, 2), model.Value.Number(4.0))
+    tmap.insert(f_addr(1, 3), model.Value.Number(5.0))
+    assert f_eval_cells(f_parse("=SUMPRODUCT(A1:A4, B1:B4)"), tmap) == model.Value.Number(2.0)
+    assert f_eval_cells(f_parse("=SUMPRODUCT(A1:A4)"), tmap) == model.Value.Number(1.0)
+
+    // Errors in any array cell propagate, even where the product would be zero.
+    let emap: Map<model.CellAddr, model.Value> = Map.new()
+    emap.insert(f_addr(0, 0), model.Value.Number(0.0))
+    emap.insert(f_addr(0, 1), model.Value.Number(5.0))
+    emap.insert(f_addr(1, 0), model.Value.Error(model.ErrorCode.Div0))
+    emap.insert(f_addr(1, 1), model.Value.Number(2.0))
+    assert f_err(f_eval_cells(f_parse("=SUMPRODUCT(A1:A2, B1:B2)"), emap), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_call("SUMPRODUCT", [f_call("RAND", []), f_num(2.0)])), model.ErrorCode.Name)
+
+    // Overflow to non-finite result is #NUM!.
+    let omap: Map<model.CellAddr, model.Value> = Map.new()
+    omap.insert(f_addr(0, 0), model.Value.Number(1.0e308))
+    omap.insert(f_addr(1, 0), model.Value.Number(1.0e308))
+    assert f_err(f_eval_cells(f_parse("=SUMPRODUCT(A1:A1, B1:B1)"), omap), model.ErrorCode.Num)
+
+    // Sparse huge ranges only touch populated offsets.
+    let hmap: Map<model.CellAddr, model.Value> = Map.new()
+    hmap.insert(f_addr(0, 0), model.Value.Number(2.0))
+    hmap.insert(f_addr(1, 0), model.Value.Number(5.0))
+    hmap.insert(f_addr(0, 25000), model.Value.Number(100.0))
+    hmap.insert(f_addr(0, 49999), model.Value.Number(3.0))
+    hmap.insert(f_addr(1, 49999), model.Value.Number(6.0))
+    hmap.insert(f_addr(0, 99999), model.Value.Number(4.0))
+    hmap.insert(f_addr(1, 99999), model.Value.Number(7.0))
+    assert f_eval_cells(f_parse("=SUMPRODUCT(A1:A100000, B1:B100000)"), hmap) == model.Value.Number(56.0)
+
+    // Cross-sheet ranges, mixed 1x1 scalar/range and missing sheets.
+    assert f_approx(f_ms_eval("=SUMPRODUCT(Sheet2!A1:A5, Sheet2!B1:B5)"), 550.0)
+    assert f_approx(f_ms_eval("=SUMPRODUCT(Sheet2!A1:A1, 3)"), 3.0)
+    assert f_ms_eval("=SUMPRODUCT(Sheet2!C1:C3)") == model.Value.Number(0.0)
+    assert f_err(f_ms_eval("=SUMPRODUCT(Missing!A1:A2)"), model.ErrorCode.Ref)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 15B: INDEX, MATCH, XLOOKUP, NPV, IRR, PMT, PV, FV
+// ---------------------------------------------------------------------------
+
+test "conformance INDEX and MATCH two-dimensional table lookup" {
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    cells.insert(f_addr(1, 0), model.Value.Text("2025"))
+    cells.insert(f_addr(2, 0), model.Value.Text("2026"))
+    cells.insert(f_addr(3, 0), model.Value.Text("2027"))
+    cells.insert(f_addr(4, 0), model.Value.Text("2028"))
+    cells.insert(f_addr(0, 1), model.Value.Text("Revenue"))
+    cells.insert(f_addr(0, 2), model.Value.Text("COGS"))
+    cells.insert(f_addr(0, 3), model.Value.Text("Gross Profit"))
+    cells.insert(f_addr(0, 4), model.Value.Text("OpEx"))
+    cells.insert(f_addr(0, 5), model.Value.Text("EBITDA"))
+    cells.insert(f_addr(0, 6), model.Value.Text("D&A"))
+    cells.insert(f_addr(0, 7), model.Value.Text("EBIT"))
+    cells.insert(f_addr(0, 8), model.Value.Text("Tax"))
+    cells.insert(f_addr(0, 9), model.Value.Text("Net Income"))
+    cells.insert(f_addr(3, 5), model.Value.Number(1250.5))
+    cells.insert(f_addr(1, 5), model.Value.Number(9000.0))
+
+    assert f_approx(
+        f_eval_cells(
+            f_parse("=INDEX(B2:E10, MATCH(\"EBITDA\", A2:A10, 0), MATCH(\"2027\", B1:E1, 0))"),
+            cells,
+        ),
+        1250.5,
+    )
+    assert f_approx(
+        f_eval_cells(
+            f_parse("=INDEX(B2:E10, MATCH(\"EBITDA\", A2:A10, 0), MATCH(\"2025\", B1:E1, 0))"),
+            cells,
+        ),
+        9000.0,
+    )
+}
+
+test "conformance INDEX modes, truncation and error preservation" {
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    cells.insert(f_addr(0, 0), model.Value.Number(10.0))
+    cells.insert(f_addr(1, 0), model.Value.Number(20.0))
+    cells.insert(f_addr(2, 0), model.Value.Number(30.0))
+    cells.insert(f_addr(0, 1), model.Value.Text("two"))
+    cells.insert(f_addr(1, 1), model.Value.Bool(true))
+    cells.insert(f_addr(2, 1), model.Value.Error(model.ErrorCode.Div0))
+
+    assert f_eval_cells(f_parse("=INDEX(A1:C1, 2)"), cells) == model.Value.Number(20.0)
+    assert f_eval_cells(f_parse("=INDEX(A1:C1, 3)"), cells) == model.Value.Number(30.0)
+    assert f_err(f_eval_cells(f_parse("=INDEX(A1:C1, 4)"), cells), model.ErrorCode.Ref)
+    assert f_err(f_eval_cells(f_parse("=INDEX(A1:C1, 0)"), cells), model.ErrorCode.Value)
+    assert f_eval_cells(f_parse("=INDEX(A1:A3, 2)"), cells) == model.Value.Text("two")
+    assert f_err(f_eval_cells(f_parse("=INDEX(A1:A3, 4)"), cells), model.ErrorCode.Ref)
+    assert f_eval_cells(f_parse("=INDEX(A1:C2, 2)"), cells) == model.Value.Text("two")
+    assert f_eval_cells(f_parse("=INDEX(A1:C2, 1.9, 2.8)"), cells) == model.Value.Number(20.0)
+    assert f_eval_cells(f_parse("=INDEX(A1:C2, 2, 2)"), cells) == model.Value.Bool(true)
+    assert f_err(f_eval_cells(f_parse("=INDEX(A1:C2, 2, 3)"), cells), model.ErrorCode.Div0)
+    assert f_eval_cells(f_parse("=INDEX(A1:C3, 3, 1)"), cells) == model.Value.Empty
+    assert f_err(f_eval_cells(f_parse("=INDEX(A1:C2, 0, 1)"), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=INDEX(A1:C2, 1, -1)"), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=INDEX(A1:C2, 3, 1)"), cells), model.ErrorCode.Ref)
+    assert f_err(f_eval_cells(f_parse("=INDEX(A1:C2, 1, 4)"), cells), model.ErrorCode.Ref)
+    assert f_err(f_eval_cells(f_parse("=INDEX(5, 1)"), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=INDEX(A1:C2, 1/0, 1)"), cells), model.ErrorCode.Div0)
+    assert f_err(f_eval_cells(f_parse("=INDEX(A1:C2, 1, 1/0)"), cells), model.ErrorCode.Div0)
+    assert f_err(f_eval_cells(f_parse("=INDEX(A1:C2)"), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=INDEX(A1:C2, 1, 1, 1)"), cells), model.ErrorCode.Value)
+}
+
+test "conformance MATCH modes, wildcards, sparse search and errors" {
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    cells.insert(f_addr(0, 0), model.Value.Number(10.0))
+    cells.insert(f_addr(0, 1), model.Value.Number(20.0))
+    cells.insert(f_addr(0, 2), model.Value.Number(30.0))
+    cells.insert(f_addr(0, 3), model.Value.Number(40.0))
+
+    cells.insert(f_addr(1, 0), model.Value.Text("apple"))
+    cells.insert(f_addr(1, 1), model.Value.Text("Banana"))
+    cells.insert(f_addr(1, 2), model.Value.Text("APPLE"))
+    cells.insert(f_addr(1, 3), model.Value.Text("cherry"))
+    cells.insert(f_addr(1, 4), model.Value.Text("apricot"))
+
+    cells.insert(f_addr(2, 0), model.Value.Number(40.0))
+    cells.insert(f_addr(2, 1), model.Value.Number(30.0))
+    cells.insert(f_addr(2, 2), model.Value.Number(20.0))
+    cells.insert(f_addr(2, 3), model.Value.Number(10.0))
+
+    cells.insert(f_addr(3, 0), model.Value.Number(10.0))
+    cells.insert(f_addr(3, 1), model.Value.Error(model.ErrorCode.Div0))
+
+    cells.insert(f_addr(6, 0), model.Value.Number(1.0))
+    cells.insert(f_addr(7, 0), model.Value.Number(2.0))
+    cells.insert(f_addr(8, 0), model.Value.Number(3.0))
+    cells.insert(f_addr(9, 0), model.Value.Number(4.0))
+
+    cells.insert(f_addr(25, 0), model.Value.Text("a"))
+    cells.insert(f_addr(25, 2499), model.Value.Text("m"))
+    cells.insert(f_addr(25, 99999), model.Value.Text("k"))
+
+    assert f_eval_cells(f_parse("=MATCH(20, A1:A4, 0)"), cells) == model.Value.Number(2.0)
+    assert f_err(f_eval_cells(f_parse("=MATCH(25, A1:A4, 0)"), cells), model.ErrorCode.Na)
+    assert f_eval_cells(f_parse("=MATCH(25, A1:A4)"), cells) == model.Value.Number(2.0)
+    assert f_eval_cells(f_parse("=MATCH(20, A1:A4, 1)"), cells) == model.Value.Number(2.0)
+    assert f_eval_cells(f_parse("=MATCH(50, A1:A4, 1)"), cells) == model.Value.Number(4.0)
+    assert f_err(f_eval_cells(f_parse("=MATCH(5, A1:A4, 1)"), cells), model.ErrorCode.Na)
+
+    assert f_eval_cells(f_parse("=MATCH(30, C1:C4, -1)"), cells) == model.Value.Number(2.0)
+    assert f_eval_cells(f_parse("=MATCH(25, C1:C4, -1)"), cells) == model.Value.Number(2.0)
+    assert f_eval_cells(f_parse("=MATCH(5, C1:C4, -1)"), cells) == model.Value.Number(4.0)
+    assert f_err(f_eval_cells(f_parse("=MATCH(50, C1:C4, -1)"), cells), model.ErrorCode.Na)
+
+    assert f_eval_cells(f_parse("=MATCH(\"app*\", B1:B5, 0)"), cells) == model.Value.Number(1.0)
+    assert f_eval_cells(f_parse("=MATCH(\"b?????\", B1:B5, 0)"), cells) == model.Value.Number(2.0)
+    assert f_eval_cells(f_parse("=MATCH(\"APPLE\", B1:B5, 0)"), cells) == model.Value.Number(1.0)
+    assert f_err(f_eval_cells(f_parse("=MATCH(\"missing\", B1:B5, 0)"), cells), model.ErrorCode.Na)
+
+    assert f_eval_cells(f_parse("=MATCH(3, G1:J1, 0)"), cells) == model.Value.Number(3.0)
+    assert f_err(f_eval_cells(f_parse("=MATCH(20, A1:B4, 0)"), cells), model.ErrorCode.Na)
+    assert f_err(f_eval_cells(f_parse("=MATCH(20, A1:A4, 2)"), cells), model.ErrorCode.Value)
+
+    assert f_eval_cells(f_parse("=MATCH(10, D1:D2, 0)"), cells) == model.Value.Number(1.0)
+    assert f_err(f_eval_cells(f_parse("=MATCH(99, D1:D2, 0)"), cells), model.ErrorCode.Div0)
+    assert f_err(f_eval_cells(f_parse("=MATCH(99, D1:D2, 1)"), cells), model.ErrorCode.Div0)
+
+    assert f_eval_cells(f_parse("=MATCH(\"k\", Z1:Z100000, 0)"), cells) == model.Value.Number(100000.0)
+    assert f_err(f_eval_cells(f_parse("=MATCH(10, A1:A4, 1/0)"), cells), model.ErrorCode.Div0)
+}
+
+test "conformance XLOOKUP matching, modes and fallbacks" {
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    cells.insert(f_addr(0, 0), model.Value.Text("Red"))
+    cells.insert(f_addr(0, 1), model.Value.Text("Green"))
+    cells.insert(f_addr(0, 2), model.Value.Text("Blue"))
+    cells.insert(f_addr(0, 3), model.Value.Text("Green"))
+    cells.insert(f_addr(0, 4), model.Value.Text("Yellow"))
+    cells.insert(f_addr(1, 0), model.Value.Number(1.0))
+    cells.insert(f_addr(1, 1), model.Value.Number(2.0))
+    cells.insert(f_addr(1, 2), model.Value.Number(3.0))
+    cells.insert(f_addr(1, 3), model.Value.Number(4.0))
+    cells.insert(f_addr(1, 4), model.Value.Number(5.0))
+
+    cells.insert(f_addr(2, 0), model.Value.Number(10.0))
+    cells.insert(f_addr(2, 1), model.Value.Number(25.0))
+    cells.insert(f_addr(2, 2), model.Value.Number(5.0))
+    cells.insert(f_addr(2, 3), model.Value.Number(30.0))
+    cells.insert(f_addr(2, 4), model.Value.Number(20.0))
+    cells.insert(f_addr(3, 0), model.Value.Number(1.0))
+    cells.insert(f_addr(3, 1), model.Value.Number(2.0))
+    cells.insert(f_addr(3, 2), model.Value.Number(3.0))
+    cells.insert(f_addr(3, 3), model.Value.Number(4.0))
+    cells.insert(f_addr(3, 4), model.Value.Number(5.0))
+
+    cells.insert(f_addr(4, 0), model.Value.Text("a*b"))
+    cells.insert(f_addr(4, 1), model.Value.Text("axb"))
+    cells.insert(f_addr(4, 2), model.Value.Text("*star"))
+    cells.insert(f_addr(4, 3), model.Value.Text("alpha"))
+    cells.insert(f_addr(5, 0), model.Value.Number(10.0))
+    cells.insert(f_addr(5, 1), model.Value.Number(20.0))
+    cells.insert(f_addr(5, 2), model.Value.Number(30.0))
+    cells.insert(f_addr(5, 3), model.Value.Number(40.0))
+
+    cells.insert(f_addr(6, 0), model.Value.Text("b1"))
+    cells.insert(f_addr(6, 1), model.Value.Text("t1"))
+    cells.insert(f_addr(6, 2), model.Value.Text("e1"))
+    cells.insert(f_addr(7, 0), model.Value.Bool(true))
+    cells.insert(f_addr(7, 1), model.Value.Text("txt"))
+    cells.insert(f_addr(7, 2), model.Value.Error(model.ErrorCode.Div0))
+
+    cells.insert(f_addr(10, 0), model.Value.Error(model.ErrorCode.Value))
+    cells.insert(f_addr(10, 1), model.Value.Number(5.0))
+    cells.insert(f_addr(11, 0), model.Value.Number(1.0))
+    cells.insert(f_addr(11, 1), model.Value.Number(2.0))
+
+    assert f_eval_cells(f_parse("=XLOOKUP(\"Green\", A1:A5, B1:B5)"), cells) == model.Value.Number(2.0)
+    assert f_eval_cells(f_parse("=XLOOKUP(\"green\", A1:A5, B1:B5)"), cells) == model.Value.Number(2.0)
+    assert f_eval_cells(f_parse("=XLOOKUP(\"Green\", A1:A5, B1:B5, \"none\", 0, -1)"), cells) == model.Value.Number(4.0)
+    assert f_err(f_eval_cells(f_parse("=XLOOKUP(\"Purple\", A1:A5, B1:B5)"), cells), model.ErrorCode.Na)
+    assert f_eval_cells(f_parse("=XLOOKUP(\"Purple\", A1:A5, B1:B5, \"missing\")"), cells) == model.Value.Text("missing")
+    assert f_eval_cells(f_parse("=XLOOKUP(\"Purple\", A1:A5, B1:B5, 0)"), cells) == model.Value.Number(0.0)
+    assert f_eval_cells(f_parse("=XLOOKUP(\"Red\", A1:A5, B1:B5, 1/0)"), cells) == model.Value.Number(1.0)
+
+    assert f_eval_cells(f_parse("=XLOOKUP(22, C1:C5, D1:D5, \"no\", -1)"), cells) == model.Value.Number(5.0)
+    assert f_eval_cells(f_parse("=XLOOKUP(12, C1:C5, D1:D5, \"no\", -1)"), cells) == model.Value.Number(1.0)
+    assert f_eval_cells(f_parse("=XLOOKUP(25, C1:C5, D1:D5, \"no\", -1)"), cells) == model.Value.Number(2.0)
+    assert f_eval_cells(f_parse("=XLOOKUP(3, C1:C5, D1:D5, \"no\", -1)"), cells) == model.Value.Text("no")
+    assert f_eval_cells(f_parse("=XLOOKUP(3, C1:C5, D1:D5, \"no\", -1, 1)"), cells) == model.Value.Text("no")
+    assert f_eval_cells(f_parse("=XLOOKUP(3, C1:C5, D1:D5, \"no\", 1)"), cells) == model.Value.Number(3.0)
+    assert f_eval_cells(f_parse("=XLOOKUP(22, C1:C5, D1:D5, \"no\", 1)"), cells) == model.Value.Number(2.0)
+    assert f_eval_cells(f_parse("=XLOOKUP(26, C1:C5, D1:D5, \"no\", 1)"), cells) == model.Value.Number(4.0)
+    assert f_eval_cells(f_parse("=XLOOKUP(40, C1:C5, D1:D5, \"no\", 1)"), cells) == model.Value.Text("no")
+
+    assert f_eval_cells(f_parse("=XLOOKUP(\"a*\", E1:E4, F1:F4, \"no\", 2)"), cells) == model.Value.Number(10.0)
+    assert f_eval_cells(f_parse("=XLOOKUP(\"a~*b\", E1:E4, F1:F4, \"no\", 2)"), cells) == model.Value.Number(10.0)
+    assert f_eval_cells(f_parse("=XLOOKUP(\"*star\", E1:E4, F1:F4, \"no\", 2)"), cells) == model.Value.Number(30.0)
+    assert f_eval_cells(f_parse("=XLOOKUP(\"a*\", E1:E4, F1:F4, \"no\", 2, -1)"), cells) == model.Value.Number(40.0)
+    assert f_eval_cells(f_parse("=XLOOKUP(\"a*\", E1:E4, F1:F4, \"no\", 0)"), cells) == model.Value.Text("no")
+    assert f_eval_cells(f_parse("=XLOOKUP(\"a*b\", E1:E4, F1:F4, \"no\", 0)"), cells) == model.Value.Number(10.0)
+
+    assert f_err(f_eval_cells(f_parse("=XLOOKUP(\"Red\", A1:A5, B1:B5, \"no\", 3)"), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=XLOOKUP(\"Red\", A1:A5, B1:B5, \"no\", -2)"), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=XLOOKUP(\"Red\", A1:A5, B1:B5, \"no\", 0, 0)"), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=XLOOKUP(\"Red\", A1:A5, B1:B5, \"no\", 0, 2)"), cells), model.ErrorCode.Value)
+
+    assert f_err(f_eval_cells(f_parse("=XLOOKUP(10, C1:C5, D1:D4)"), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=XLOOKUP(\"Red\", A1:A5, A1:B2)"), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=XLOOKUP(\"Red\", A1:B2, B1:B4)"), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=XLOOKUP(\"Red\", 5, A1:A2)"), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=XLOOKUP(1/0, A1:A5, B1:B5)"), cells), model.ErrorCode.Div0)
+    assert f_err(f_eval_cells(f_parse("=XLOOKUP(5, K1:K2, L1:L2)"), cells), model.ErrorCode.Value)
+
+    assert f_eval_cells(f_parse("=XLOOKUP(\"b1\", G1:G3, H1:H3)"), cells) == model.Value.Bool(true)
+    assert f_eval_cells(f_parse("=XLOOKUP(\"t1\", G1:G3, H1:H3)"), cells) == model.Value.Text("txt")
+    assert f_err(f_eval_cells(f_parse("=XLOOKUP(\"e1\", G1:G3, H1:H3)"), cells), model.ErrorCode.Div0)
+}
+
+test "conformance cross-sheet INDEX, MATCH and XLOOKUP" {
+    assert f_ms_eval("=XLOOKUP(3, Sheet2!A1:A5, Sheet2!B1:B5)") == model.Value.Number(30.0)
+    assert f_ms_eval("=XLOOKUP(\"B\", 'Data Sheet'!A1:A3, 'Data Sheet'!C1:C3)") == model.Value.Text("y")
+    assert f_err(f_ms_eval("=XLOOKUP(1, Sheet2!A1:A5, Sheet2!B1:B4)"), model.ErrorCode.Value)
+    assert f_err(f_ms_eval("=XLOOKUP(1, Missing!A1:A5, Sheet2!B1:B5)"), model.ErrorCode.Ref)
+    assert f_err(f_ms_eval("=XLOOKUP(1, Sheet2!A1:A5, Missing!B1:B5)"), model.ErrorCode.Ref)
+    assert f_ms_eval("=INDEX(Sheet2!B1:B5, MATCH(4, Sheet2!A1:A5, 0))") == model.Value.Number(40.0)
+    assert f_err(f_ms_eval("=MATCH(4, Missing!A1:A5, 0)"), model.ErrorCode.Ref)
+}
+
+test "conformance NPV precision and range rules" {
+    assert f_close(f_eval(f_parse("=NPV(0.10, -10000, 3000, 4200, 6800)")), 1188.4434123352212, 1.0e-6)
+
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    cells.insert(f_addr(1, 0), model.Value.Number(-10000.0))
+    cells.insert(f_addr(1, 1), model.Value.Number(3000.0))
+    cells.insert(f_addr(1, 2), model.Value.Number(4200.0))
+    cells.insert(f_addr(1, 3), model.Value.Number(6800.0))
+    assert f_close(f_eval_cells(f_parse("=B1 + NPV(0.10, B2:B4)"), cells), 1307.287753568744, 1.0e-6)
+
+    let skip: Map<model.CellAddr, model.Value> = Map.new()
+    skip.insert(f_addr(0, 0), model.Value.Number(100.0))
+    skip.insert(f_addr(0, 1), model.Value.Text("x"))
+    skip.insert(f_addr(0, 2), model.Value.Bool(true))
+    skip.insert(f_addr(0, 4), model.Value.Number(200.0))
+    skip.insert(f_addr(0, 5), model.Value.Text("300"))
+    assert f_close(f_eval_cells(f_parse("=NPV(0.1, A1:A6)"), skip), 256.19834710743805, 1.0e-6)
+    assert f_close(f_eval_cells(f_parse("=NPV(0.1, 100, Z1, 200)"), skip), 256.19834710743805, 1.0e-6)
+    assert f_close(f_eval_cells(f_parse("=NPV(0.1, 100, TRUE, \"200\")"), skip), 241.99849737039818, 1.0e-6)
+
+    assert f_err(f_eval(f_parse("=NPV(-1, 100)")), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_parse("=NPV(-1.5, 100)")), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_parse("=NPV(1/0, 100)")), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_parse("=NPV(0.1, 1/0)")), model.ErrorCode.Div0)
+
+    let bad: Map<model.CellAddr, model.Value> = Map.new()
+    bad.insert(f_addr(0, 0), model.Value.Number(100.0))
+    bad.insert(f_addr(0, 1), model.Value.Error(model.ErrorCode.Div0))
+    assert f_err(f_eval_cells(f_parse("=NPV(0.1, A1:A2)"), bad), model.ErrorCode.Div0)
+
+    assert f_err(
+        f_eval(f_call("NPV", [f_num(-0.9999999999999999), f_num(1.0e308)])),
+        model.ErrorCode.Num,
+    )
+    assert f_err(f_eval(f_parse("=NPV(0.1)")), model.ErrorCode.Value)
+    assert f_close(f_ms_eval("=NPV(0.1, Sheet2!A1:A5)"), 10.652588310535169, 1.0e-6)
+    assert f_err(f_ms_eval("=NPV(0.1, Missing!A1:A5)"), model.ErrorCode.Ref)
+}
+
+test "conformance IRR residual, negative rate and guesses" {
+    let cells: Map<model.CellAddr, model.Value> = Map.new()
+    cells.insert(f_addr(0, 0), model.Value.Number(-1000.0))
+    cells.insert(f_addr(0, 1), model.Value.Number(300.0))
+    cells.insert(f_addr(0, 2), model.Value.Number(400.0))
+    cells.insert(f_addr(0, 3), model.Value.Number(500.0))
+    cells.insert(f_addr(1, 0), model.Value.Number(-1000.0))
+    cells.insert(f_addr(1, 1), model.Value.Number(250.0))
+    cells.insert(f_addr(1, 2), model.Value.Number(300.0))
+    cells.insert(f_addr(1, 3), model.Value.Number(300.0))
+    cells.insert(f_addr(2, 0), model.Value.Number(100.0))
+    cells.insert(f_addr(2, 1), model.Value.Number(200.0))
+    cells.insert(f_addr(2, 2), model.Value.Number(300.0))
+    cells.insert(f_addr(3, 0), model.Value.Number(-100.0))
+    cells.insert(f_addr(3, 1), model.Value.Number(-200.0))
+    cells.insert(f_addr(4, 0), model.Value.Error(model.ErrorCode.Value))
+    cells.insert(f_addr(4, 1), model.Value.Number(100.0))
+    cells.insert(f_addr(5, 0), model.Value.Number(-1000.0))
+    cells.insert(f_addr(5, 2), model.Value.Number(300.0))
+    cells.insert(f_addr(5, 3), model.Value.Text("x"))
+    cells.insert(f_addr(5, 4), model.Value.Bool(true))
+    cells.insert(f_addr(5, 5), model.Value.Number(400.0))
+    cells.insert(f_addr(5, 6), model.Value.Number(500.0))
+    cells.insert(f_addr(10, 0), model.Value.Number(1.0))
+    cells.insert(f_addr(10, 1), model.Value.Number(-1.0e300))
+
+    let irr_val = f_eval_cells(f_parse("=IRR(A1:A4)"), cells)
+    assert f_close(irr_val, 0.08896339469335002, 1.0e-6)
+    let irr_num = f_num_value(irr_val)
+    let residual_cells: Map<model.CellAddr, model.Value> = cells.clone()
+    residual_cells.insert(f_addr(0, 4), model.Value.Number(irr_num))
+    let residual = f_num_value(f_eval_cells(f_parse("=A1 + NPV(A5, A2:A4)"), residual_cells))
+    assert std.f64.abs(residual) < 1.0e-8
+
+    assert f_close(f_eval_cells(f_parse("=IRR(A1:A4, 0.5)"), cells), 0.08896339469335002, 1.0e-6)
+    assert f_close(f_eval_cells(f_parse("=IRR(B1:B4)"), cells), -0.07502597946889517, 1.0e-6)
+    assert f_close(f_eval_cells(f_parse("=IRR(B1:B4, -0.5)"), cells), -0.07502597946889517, 1.0e-6)
+    assert f_close(f_eval_cells(f_parse("=IRR(F1:F7)"), cells), 0.08896339469335002, 1.0e-6)
+
+    assert f_err(f_eval_cells(f_parse("=IRR(C1:C3)"), cells), model.ErrorCode.Num)
+    assert f_err(f_eval_cells(f_parse("=IRR(D1:D2)"), cells), model.ErrorCode.Num)
+    assert f_err(f_eval_cells(f_parse("=IRR(E1:E2)"), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=IRR(K1:K2)"), cells), model.ErrorCode.Num)
+    assert f_err(f_eval_cells(f_parse("=IRR(5)"), cells), model.ErrorCode.Value)
+    assert f_err(f_eval_cells(f_parse("=IRR(A1:A4, 1/0)"), cells), model.ErrorCode.Div0)
+    assert f_err(f_ms_eval("=IRR(Missing!A1:A2)"), model.ErrorCode.Ref)
+}
+
+test "conformance PMT, PV and FV precision and round trips" {
+    assert f_close(
+        f_eval(f_parse("=PMT(0.05/12, 360, 300000)")),
+        -1610.4648690364195,
+        1.0e-6,
+    )
+    assert f_close(
+        f_eval(f_parse("=PMT(0.05/12, 360, 300000, 0, 1)")),
+        -1603.7824421939447,
+        1.0e-6,
+    )
+    assert f_close(f_eval(f_parse("=PMT(0, 12, 1200)")), -100.0, 1.0e-6)
+    assert f_close(f_eval(f_parse("=PMT(0, 10, 1000, 500)")), -150.0, 1.0e-6)
+    assert f_close(f_eval(f_parse("=PMT(0, 10, -1000)")), 100.0, 1.0e-6)
+    assert f_err(f_eval(f_parse("=PMT(0.05, 0, 1000)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=PMT(1/0, 10, 1000)")), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_parse("=PMT(0.1, 10, 1/0)")), model.ErrorCode.Div0)
+    assert f_err(
+        f_eval(f_call("PMT", [f_num(1.0e308), f_num(1.0e308), f_num(1.0)])),
+        model.ErrorCode.Num,
+    )
+
+    assert f_close(f_eval(f_parse("=PV(0, 10, -100)")), 1000.0, 1.0e-6)
+    assert f_close(f_eval(f_parse("=PV(0, 10, -100, 500)")), 500.0, 1.0e-6)
+    assert f_close(
+        f_eval(f_parse("=PV(0.05/12, 360, PMT(0.05/12, 360, 300000))")),
+        300000.0,
+        1.0e-6,
+    )
+    assert f_close(
+        f_eval(f_parse("=PV(0.08, 10, PMT(0.08, 10, 100000, 0, 0), 0, 0)")),
+        100000.0,
+        1.0e-6,
+    )
+    assert f_close(
+        f_eval(f_parse("=PV(0.08, 10, PMT(0.08, 10, -100000, 0, 0), 0, 0)")),
+        -100000.0,
+        1.0e-6,
+    )
+    assert f_close(f_eval(f_parse("=PV(0.05, 10, -100, 0, 1)")), 810.7821675644058, 1.0e-6)
+    assert f_err(f_eval(f_parse("=PV(1/0, 10, 100)")), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_parse("=PV(0.1, 10, 1/0)")), model.ErrorCode.Div0)
+    assert f_err(
+        f_eval(f_call("PV", [f_num(1.0e308), f_num(1.0e308), f_num(1.0)])),
+        model.ErrorCode.Num,
+    )
+
+    assert f_close(f_eval(f_parse("=FV(0, 10, -100)")), 1000.0, 1.0e-6)
+    assert f_close(f_eval(f_parse("=FV(0, 10, -100, 500)")), 500.0, 1.0e-6)
+    assert f_close(
+        f_eval(f_parse("=FV(0.08, 10, PMT(0.08, 10, -100000, 50000, 0), -100000, 0)")),
+        50000.0,
+        1.0e-6,
+    )
+    assert f_close(f_eval(f_parse("=FV(0.05, 10, -100, 0, 0)")), 1257.789253554884, 1.0e-6)
+    assert f_close(f_eval(f_parse("=FV(0.05, 10, -100, 0, 1)")), 1320.6787162326282, 1.0e-6)
+    assert f_err(f_eval(f_parse("=FV(1/0, 10, 100)")), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_parse("=FV(0.1, 10, 1/0)")), model.ErrorCode.Div0)
+    assert f_err(
+        f_eval(f_call("FV", [f_num(1.0e308), f_num(1.0e308), f_num(1.0)])),
+        model.ErrorCode.Num,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Phase 15C: DATE / YEAR / MONTH / DAY / EDATE / EOMONTH
+// ---------------------------------------------------------------------------
+
+test "conformance DATE serial anchors and calendar rollover" {
+    // Standard 1900-epoch anchors (including the serial-60 phantom offset).
+    assert f_eval(f_parse("=DATE(1900,1,1)")) == model.Value.Number(1.0)
+    assert f_eval(f_parse("=DATE(1900,2,28)")) == model.Value.Number(59.0)
+    assert f_eval(f_parse("=DATE(1900,3,1)")) == model.Value.Number(61.0)
+    assert f_eval(f_parse("=DATE(2000,1,1)")) == model.Value.Number(36526.0)
+    assert f_eval(f_parse("=DATE(2024,2,29)")) == model.Value.Number(45351.0)
+    assert f_eval(f_parse("=DATE(2026,12,31)")) == model.Value.Number(46387.0)
+
+    // Two-digit years 0..1899 add 1900; 100..1899 are treated the same way.
+    assert f_eval(f_parse("=DATE(0,1,1)")) == model.Value.Number(1.0)
+    assert f_eval(f_parse("=DATE(99,12,31)")) == f_eval(f_parse("=DATE(1999,12,31)"))
+    assert f_eval(f_parse("=DATE(100,1,1)")) == model.Value.Number(36526.0)
+
+    // Month/day overflow and underflow normalise naturally.
+    assert f_eval(f_parse("=DATE(2026,13,1)")) == f_eval(f_parse("=DATE(2027,1,1)"))
+    assert f_eval(f_parse("=DATE(2026,1,0)")) == f_eval(f_parse("=DATE(2025,12,31)"))
+    assert f_eval(f_parse("=DATE(2026,3,0)")) == f_eval(f_parse("=DATE(2026,2,28)"))
+    assert f_eval(f_parse("=DATE(2026,0,1)")) == f_eval(f_parse("=DATE(2025,12,1)"))
+    assert f_eval(f_parse("=DATE(2024,2,30)")) == f_eval(f_parse("=DATE(2024,3,1)"))
+    assert f_eval(f_parse("=DATE(2026,1,32)")) == f_eval(f_parse("=DATE(2026,2,1)"))
+
+    // Arguments are truncated toward zero and numeric-coerced.
+    assert f_eval(f_parse("=DATE(2026.9,12.9,31.9)")) == model.Value.Number(46387.0)
+    assert f_eval(f_parse("=DATE(\"2026\",\"12\",\"31\")")) == model.Value.Number(46387.0)
+    assert f_eval(f_call("DATE", [f_text("2026"), f_text("12"), f_num(31.0)])) == model.Value.Number(46387.0)
+
+    // Invalid years and out-of-grid dates are #NUM!.
+    assert f_err(f_eval(f_parse("=DATE(-1,1,1)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=DATE(10000,1,1)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=DATE(9999,12,32)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=DATE(1900,0,0)")), model.ErrorCode.Num)
+
+    // Coercion/arity and error propagation.
+    assert f_err(f_eval(f_parse("=DATE(\"x\",1,1)")), model.ErrorCode.Value)
+    assert f_err(f_eval(f_parse("=DATE(1/0,1,1)")), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_call("DATE", [f_num(2026.0), f_num(1.0)])), model.ErrorCode.Value)
+    assert f_err(
+        f_eval(f_call("DATE", [f_num(2026.0), f_num(1.0), f_num(1.0), f_num(1.0)])),
+        model.ErrorCode.Value,
+    )
+}
+
+test "conformance YEAR MONTH DAY round-trip and serial validation" {
+    assert f_eval(f_parse("=YEAR(DATE(2026,12,31))")) == model.Value.Number(2026.0)
+    assert f_eval(f_parse("=MONTH(DATE(2026,12,31))")) == model.Value.Number(12.0)
+    assert f_eval(f_parse("=DAY(DATE(2026,12,31))")) == model.Value.Number(31.0)
+
+    assert f_eval(f_parse("=YEAR(1)")) == model.Value.Number(1900.0)
+    assert f_eval(f_parse("=MONTH(1)")) == model.Value.Number(1.0)
+    assert f_eval(f_parse("=DAY(1)")) == model.Value.Number(1.0)
+    assert f_eval(f_parse("=YEAR(59)")) == model.Value.Number(1900.0)
+    assert f_eval(f_parse("=MONTH(59)")) == model.Value.Number(2.0)
+    assert f_eval(f_parse("=DAY(59)")) == model.Value.Number(28.0)
+    assert f_eval(f_parse("=YEAR(61)")) == model.Value.Number(1900.0)
+    assert f_eval(f_parse("=MONTH(61)")) == model.Value.Number(3.0)
+    assert f_eval(f_parse("=DAY(61)")) == model.Value.Number(1.0)
+
+    // The historical phantom leap day serial 60 renders as 1900-02-29.
+    assert f_eval(f_parse("=YEAR(60)")) == model.Value.Number(1900.0)
+    assert f_eval(f_parse("=MONTH(60)")) == model.Value.Number(2.0)
+    assert f_eval(f_parse("=DAY(60)")) == model.Value.Number(29.0)
+
+    assert f_eval(f_parse("=YEAR(36526)")) == model.Value.Number(2000.0)
+    assert f_eval(f_parse("=MONTH(36526)")) == model.Value.Number(1.0)
+    assert f_eval(f_parse("=DAY(36526)")) == model.Value.Number(1.0)
+    assert f_eval(f_parse("=YEAR(45351)")) == model.Value.Number(2024.0)
+    assert f_eval(f_parse("=MONTH(45351)")) == model.Value.Number(2.0)
+    assert f_eval(f_parse("=DAY(45351)")) == model.Value.Number(29.0)
+    assert f_eval(f_parse("=YEAR(46387)")) == model.Value.Number(2026.0)
+    assert f_eval(f_parse("=MONTH(46387)")) == model.Value.Number(12.0)
+    assert f_eval(f_parse("=DAY(46387)")) == model.Value.Number(31.0)
+
+    // Fractional serials truncate toward zero; serial 0 is 1899-12-31.
+    assert f_eval(f_parse("=YEAR(45351.9)")) == model.Value.Number(2024.0)
+    assert f_eval(f_parse("=MONTH(45351.9)")) == model.Value.Number(2.0)
+    assert f_eval(f_parse("=DAY(45351.9)")) == model.Value.Number(29.0)
+    assert f_eval(f_parse("=YEAR(0)")) == model.Value.Number(1899.0)
+
+    // Negative and out-of-range serials are #NUM!.
+    assert f_err(f_eval(f_parse("=YEAR(0-1)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=MONTH(0-1)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=DAY(0-1)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=YEAR(0-0.5)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=YEAR(2958466)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=MONTH(2958466)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=DAY(2958466)")), model.ErrorCode.Num)
+
+    // Coercion, error propagation and arity.
+    assert f_err(f_eval(f_parse("=YEAR(1/0)")), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_parse("=MONTH(\"x\")")), model.ErrorCode.Value)
+    assert f_err(f_eval(f_parse("=DAY(1/0)")), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_call("YEAR", [])), model.ErrorCode.Value)
+    assert f_err(f_eval(f_call("MONTH", [])), model.ErrorCode.Value)
+    assert f_err(f_eval(f_call("DAY", [])), model.ErrorCode.Value)
+    assert f_err(f_eval(f_call("YEAR", [f_num(1.0), f_num(2.0)])), model.ErrorCode.Value)
+    assert f_err(f_eval(f_call("MONTH", [f_num(1.0), f_num(2.0)])), model.ErrorCode.Value)
+    assert f_err(f_eval(f_call("DAY", [f_num(1.0), f_num(2.0)])), model.ErrorCode.Value)
+}
+
+test "conformance EDATE and EOMONTH month shifts and clamping" {
+    // EDATE clamps the day to the target month's last day.
+    assert f_eval(f_parse("=EDATE(DATE(2024,1,31),1)")) == f_eval(f_parse("=DATE(2024,2,29)"))
+    assert f_eval(f_parse("=EDATE(DATE(2025,1,31),1)")) == f_eval(f_parse("=DATE(2025,2,28)"))
+    assert f_eval(f_parse("=EDATE(DATE(2024,2,29),12)")) == f_eval(f_parse("=DATE(2025,2,28)"))
+    assert f_eval(f_parse("=EDATE(DATE(2026,12,31),-1)")) == f_eval(f_parse("=DATE(2026,11,30)"))
+    assert f_eval(f_parse("=EDATE(DATE(2024,1,31),-1)")) == f_eval(f_parse("=DATE(2023,12,31)"))
+    assert f_eval(f_parse("=EDATE(DATE(2026,1,15),0)")) == f_eval(f_parse("=DATE(2026,1,15)"))
+    assert f_eval(f_parse("=EDATE(DATE(2026,1,15),1.9)")) == f_eval(f_parse("=DATE(2026,2,15)"))
+    assert f_eval(f_parse("=EDATE(DATE(2026,1,15),-1.9)")) == f_eval(f_parse("=DATE(2025,12,15)"))
+
+    // EOMONTH returns the last day of the shifted month (positive/zero/negative offsets).
+    assert f_eval(f_parse("=EOMONTH(DATE(2026,1,15),0)")) == f_eval(f_parse("=DATE(2026,1,31)"))
+    assert f_eval(f_parse("=EOMONTH(DATE(2024,1,15),1)")) == f_eval(f_parse("=DATE(2024,2,29)"))
+    assert f_eval(f_parse("=EOMONTH(DATE(2025,1,15),1)")) == f_eval(f_parse("=DATE(2025,2,28)"))
+    assert f_eval(f_parse("=EOMONTH(DATE(2026,3,10),-1)")) == f_eval(f_parse("=DATE(2026,2,28)"))
+    assert f_eval(f_parse("=EOMONTH(DATE(2024,3,10),-1)")) == f_eval(f_parse("=DATE(2024,2,29)"))
+    assert f_eval(f_parse("=EOMONTH(DATE(2026,12,15),1)")) == f_eval(f_parse("=DATE(2027,1,31)"))
+    assert f_eval(f_parse("=EOMONTH(DATE(2026,1,15),0.9)")) == f_eval(f_parse("=DATE(2026,1,31)"))
+    assert f_eval(f_parse("=EOMONTH(DATE(2026,1,15),-0.9)")) == f_eval(f_parse("=DATE(2026,1,31)"))
+
+    // Month argument coercion and truncation.
+    assert f_eval(f_parse("=EDATE(DATE(2026,1,15),\"2\")")) == f_eval(f_parse("=DATE(2026,3,15)"))
+    assert f_eval(f_parse("=EOMONTH(DATE(2026,1,15),\"1\")")) == f_eval(f_parse("=DATE(2026,2,28)"))
+
+    // Negative serials, out-of-range shifts and error propagation.
+    assert f_err(f_eval(f_parse("=EDATE(0-1,1)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=EOMONTH(0-1,0)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=EDATE(0-0.5,1)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=EDATE(DATE(9999,12,31),1)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=EOMONTH(DATE(9999,12,1),1)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=EDATE(DATE(2026,1,1),100000000)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=EOMONTH(DATE(2026,1,1),-100000000)")), model.ErrorCode.Num)
+    assert f_err(f_eval(f_parse("=EDATE(1/0,1)")), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_parse("=EOMONTH(1/0,1)")), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_parse("=EDATE(DATE(2026,1,1),1/0)")), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_parse("=EOMONTH(DATE(2026,1,1),1/0)")), model.ErrorCode.Div0)
+    assert f_err(f_eval(f_parse("=EDATE(\"x\",1)")), model.ErrorCode.Value)
+    assert f_err(f_eval(f_parse("=EOMONTH(\"x\",1)")), model.ErrorCode.Value)
+    assert f_err(f_eval(f_call("EDATE", [f_num(45351.0)])), model.ErrorCode.Value)
+    assert f_err(f_eval(f_call("EOMONTH", [f_num(45351.0)])), model.ErrorCode.Value)
+    assert f_err(f_eval(f_call("EDATE", [f_num(45351.0), f_num(1.0), f_num(1.0)])), model.ErrorCode.Value)
+    assert f_err(f_eval(f_call("EOMONTH", [f_num(45351.0), f_num(1.0), f_num(1.0)])), model.ErrorCode.Value)
+}
+
+test "conformance registry reports 48 functions including date arities" {
+    assert function_count() == 48
+    assert lookup_function("DATE") == .Some(.Date)
+    assert lookup_function("date") == .Some(.Date)
+    assert lookup_function("YEAR") == .Some(.Year)
+    assert lookup_function("month") == .Some(.Month)
+    assert lookup_function("Day") == .Some(.Day)
+    assert lookup_function("EDATE") == .Some(.Edate)
+    assert lookup_function("eomonth") == .Some(.Eomonth)
+
+    match find_function("DATE") {
+        .Some(spec) => {
+            assert spec.name == "DATE"
+            assert spec.min_args == 3
+            match spec.max_args {
+                .Some(m) => assert m == 3
+                .None => assert false
+            }
+        }
+        .None => assert false
+    }
+    match find_function("YEAR") {
+        .Some(spec) => {
+            assert spec.name == "YEAR"
+            assert spec.min_args == 1
+            match spec.max_args {
+                .Some(m) => assert m == 1
+                .None => assert false
+            }
+        }
+        .None => assert false
+    }
+    match find_function("MONTH") {
+        .Some(spec) => {
+            assert spec.name == "MONTH"
+            assert spec.min_args == 1
+            match spec.max_args {
+                .Some(m) => assert m == 1
+                .None => assert false
+            }
+        }
+        .None => assert false
+    }
+    match find_function("DAY") {
+        .Some(spec) => {
+            assert spec.name == "DAY"
+            assert spec.min_args == 1
+            match spec.max_args {
+                .Some(m) => assert m == 1
+                .None => assert false
+            }
+        }
+        .None => assert false
+    }
+    match find_function("EDATE") {
+        .Some(spec) => {
+            assert spec.name == "EDATE"
+            assert spec.min_args == 2
+            match spec.max_args {
+                .Some(m) => assert m == 2
+                .None => assert false
+            }
+        }
+        .None => assert false
+    }
+    match find_function("EOMONTH") {
+        .Some(spec) => {
+            assert spec.name == "EOMONTH"
+            assert spec.min_args == 2
+            match spec.max_args {
+                .Some(m) => assert m == 2
+                .None => assert false
+            }
+        }
+        .None => assert false
+    }
 }

@@ -350,6 +350,24 @@ priv fn ranges_json(ranges: Vec<model.Range>) -> std.json.Value {
     jlist(items)
 }
 
+priv fn sheet_cells_json(cells: Vec<engine.SheetCellInfo>) -> std.json.Value {
+    let items: Vec<std.json.Value> = []
+    for c in cells {
+        let s = engine.format_sheet_ref(c.sheet_name.clone(), c.addr)
+        items.push(jstr(s))
+    }
+    jlist(items)
+}
+
+priv fn sheet_ranges_json(ranges: Vec<engine.SheetRangeRef>) -> std.json.Value {
+    let items: Vec<std.json.Value> = []
+    for r in ranges {
+        let s = engine.format_sheet_range(r.sheet_name.clone(), r.range)
+        items.push(jstr(s))
+    }
+    jlist(items)
+}
+
 /// JSON list of all sheet names in workbook order (shared by UI payloads and the CLI).
 pub fn sheet_names_json(eng: engine.Engine) -> std.json.Value {
     let items: Vec<std.json.Value> = []
@@ -925,6 +943,19 @@ pub fn registry() -> Vec<CommandSpec> {
 
 pub fn commands() -> Vec<CommandSpec> {
     registry()
+}
+
+/// Machine-readable command metadata for capability discovery (Task P14C).
+pub fn command_specs() -> Vec<CommandSpec> {
+    registry()
+}
+
+/// True when a semantic command is permitted inside a headless `hemo mutate` batch.
+pub fn command_mutate_allowed(name: str) -> bool {
+    name == "set" || name == "clear" || name == "copy" || name == "paste" || name == "undo" || name == "redo"
+        || name == "format" || name == "width" || name == "height" || name == "goto"
+        || name == "sheet" || name == "sheet-new" || name == "sheet-rename" || name == "sheet-delete"
+        || name == "sheet-next" || name == "sheet-prev"
 }
 
 pub fn command_names() -> Vec<str> {
@@ -1851,6 +1882,11 @@ priv fn cmd_inspect(session: CommandSession, args: Vec<str>, spec: CommandSpec) 
     o.push("precedents", addrs_json(info.precedents))
     o.push("ranges", ranges_json(info.ranges))
     o.push("dependents", addrs_json(info.dependents))
+    o.push("sheet", jstr(info.sheet_name.clone()))
+    o.push("ref", jstr(engine.format_sheet_ref(info.sheet_name.clone(), info.addr)))
+    o.push("all_precedents", sheet_cells_json(info.all_precedents))
+    o.push("all_ranges", sheet_ranges_json(info.all_ranges))
+    o.push("all_dependents", sheet_cells_json(info.all_dependents))
     make_result(session, 0, [], o.finish())
 }
 
@@ -1873,6 +1909,8 @@ priv fn cmd_explain(session: CommandSession, args: Vec<str>, spec: CommandSpec) 
         so.push("value", value_json(s.value))
         so.push("display", jstr(s.display))
         so.push("error", error_json(s.error))
+        so.push("sheet", jstr(s.sheet_name.clone()))
+        so.push("ref", jstr(engine.format_sheet_ref(s.sheet_name.clone(), s.addr)))
         step_values.push(so.finish())
     }
     let o = std.json.object()
@@ -1888,6 +1926,12 @@ priv fn cmd_explain(session: CommandSession, args: Vec<str>, spec: CommandSpec) 
     o.push("error_origin_code", error_json(ex.error_origin_code))
     o.push("steps", jlist(step_values))
     o.push("truncated", jbool(ex.truncated))
+    o.push("sheet", jstr(ex.sheet_name.clone()))
+    o.push("ref", jstr(engine.format_sheet_ref(ex.sheet_name.clone(), ex.addr)))
+    match ex.error_origin_key {
+        .Some(k) => o.push("error_origin_ref", jstr(engine.format_sheet_ref(k.sheet_name.clone(), k.addr)))
+        .None => o.push("error_origin_ref", std.json.Value.Null)
+    }
     make_result(session, 0, [], o.finish())
 }
 

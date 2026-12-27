@@ -1366,3 +1366,212 @@ Each agent MUST append an entry here before ending its session.
   - Zero semantic drift for criteria: `criterion_matches(crit, Value.Empty)` decides whether empty cells count. With the existing evaluator's parser, text criteria `""` and `"="` parse to target `Text("")`, which does not match `Value.Empty`; `"<>foo"` and a raw blank/Empty criterion do match blanks. Tests document `COUNTIF(A1:A100000, "") == 0` and verify `"<>x"`/raw-blank empty accounting. `SUMIF` with a blank-matching criterion and explicit `sum_range` keeps an exact dense fallback only for that case so blank criteria positions mapping to populated/error `sum_range` cells retain row-major interleaving; all normal criteria and all no-sum-range cases stay sparse.
   - `NumericRangeStats` is an additive trait hook used by `SUM`/`AVERAGE`/`MIN`/`MAX`/`COUNT`; multi-column ranges collect sorted populated cells for row-major first-error semantics, single-column engine ranges scan cached column slices directly with binary-searched start row. Merging multiple range arguments adds range subtotals into the running sum (only a possible associativity difference for multiple numeric range arguments; single-range and all existing conformance/property tests are exact/pass).
   - Benchmark config note: P13A/P13B/P13C JSON results used 3 timed iterations; P13D used 5 timed iterations + 1 warmup as required. The P13C `large_subs` BFS overflow list for ranges spanning >64 buckets remains in `src/deps/deps.blood` (not in P13D Allowed Files) and is the main remaining W3 dependency-graph cost; a future deps task could shard/skip non-intersecting large subs or add a row-range interval tree if W3 needs more headroom. Peak RAM could be reduced later by not mirroring full `Value` strings in the column cache (e.g. compact numeric/error columns + fallback map for non-numeric ranges) if memory becomes a priority; that would trade away some range-populated hash-probe avoidance.
+
+
+## [Plan-P14] - Phase 14 Task Specs (`P14A`–`P14C`)
+- **Date / Agent:** 2026-12-25 / Antigravity
+- **Task ID & Module:** Planning - `tasks/P14A_coalesced_format_codec.md`, `tasks/P14B_cross_sheet_inspect_explain.md`, `tasks/P14C_agent_cli_batch_discovery.md`
+- **Files Created / Modified:**
+  - `tasks/P14A_coalesced_format_codec.md` (deterministic 2D range-coalesced `format` serialization in `.hemo 1` + W2/W3 size/line-count eval)
+  - `tasks/P14B_cross_sheet_inspect_explain.md` (cross-sheet `InspectResult`/`ExplainResult` with `CellKey` traces & `error_origin_ref` + `docs/CONTRACTS.md` update)
+  - `tasks/P14C_agent_cli_batch_discovery.md` (`hemo mutate --stdin`/`--script`, `hemo capabilities` manifest from single semantic core, `hemo read --compact` + 500-cmd batch & byte-reduction eval)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:** Planning/documentation only (no `src/` or `tests/` modified).
+- **Assumptions or Contract Questions:** Verified `effects.read_stdin()` already exists in `src/effects/stdio.blood`. Additive JSON/contract updates are explicitly owned by `P14A`, `P14B`, and `P14C` in `docs/CONTRACTS.md`.
+
+## [P14A] - Deterministic Range-Coalesced `format` Serialization in `.hemo 1`
+- **Date / Agent:** 2026-12-25 / DeepSeek V4.1 Flash 1214 worker subagent
+- **Task ID & Module:** P14A - `src/codec/` deterministic 2D greedy range coalescing for `format` declarations, contract update, tests, and W2/W3 file-size evaluation.
+- **Files Created / Modified:**
+  - `src/codec/codec.blood` (replaces per-cell `write_format_lines` with deterministic 2D greedy coalescing: collects cells with explicit style entries in sorted `(row, col)` order, decomposes each style into canonical tokens with the exact existing spelling and explicit-default `general` rule, groups by exact token string, greedy-expands horizontally then vertically over unvisited cells, emits `<A1>` for single cells or `<A1>:<A2>` for rectangles, sorts records by `(start.row, start.col, end.row, end.col, property_category, token)` with category order number format -> `bold` -> `align:*` -> `fill:*`. Pure codec, no host effects.)
+  - `docs/CONTRACTS.md` (§2 Canonical Save Order bullet 4 now documents coalesced format declarations, rectangle spelling and deterministic sort order.)
+  - `tests/codec_test.blood` (adds 9 tests: vertical column, horizontal row, 2D rectangle, L-shape, hole splitting, multi-property cells, explicit-default `general` range, isolated single-cell output unchanged, large coalesced `format B2:B25001 currency` parse/rewrite.)
+  - `tests/conformance/hemo_roundtrip_test.blood` (adds 1 coalescing canonicalization + round-trip/idempotence test; updated the product-guide canonical fixture to `format B2:B3 currency`.)
+  - `tests/property/codec_fuzz_test.blood` (adds 1 seeded dense-grid property test covering round-trip `parse(write(wb)) == wb`, strict idempotence `write(parse(write(wb))) == write(wb)`, and confirmation that dense grids produce coalesced ranges.)
+  - `tests/e2e/parity_test.blood` (minimal assertion updates only: `format B2 currency` -> `format B2:B3 currency` and `format A1 bold` -> `format A1:B1 bold` for contiguous formatted cells.)
+  - `HANDOFF_LOG.md`
+  - No files outside the P14A Allowed Files were modified; `src/model/`, `src/formula/`, `src/deps/`, `src/eval/`, `src/engine/`, `src/commands/`, `src/cli/`, `src/ui/`, `AGENTS.md` and `tasks/**` were untouched.
+  - Existing exact-string canonical-save assertions updated minimally due to contiguous coalescing: (1) `tests/codec_test.blood` product-guide expected output `format B2 currency` + `format B3 currency` -> `format B2:B3 currency`; (2) `tests/codec_test.blood` out-of-order expected output `format A1 bold` + `format B1 bold` + `format B2 bold` -> `format A1:B1 bold` + `format B2 bold`; (3) `tests/conformance/hemo_roundtrip_test.blood` canonical fixture `format B2 currency` + `format B3 currency` -> `format B2:B3 currency`; (4) `tests/e2e/parity_test.blood` `contains("format B2 currency")` -> `contains("format B2:B3 currency")` and `contains("format A1 bold")` -> `contains("format A1:B1 bold")`.
+- **Tests Run & Exact Results (Windows Blood 0.0.19, `C:\Users\rober\blood-win\blood.exe`):**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `ok listed=0 picked=315 executed=132 passed=315 failed=0 skipped=0 refused=0 cached=183` (exit 0; 304 prior + 9 codec + 1 conformance + 1 property = 315)
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> exit 0 (`ok: built cli.main -> hemo.exe`, `hemo.exe built in release (opt=3, lto=thin) mode.`, `Hemogrid.exe` built)
+- **W2/W3 File-Size Evaluation (release `hemo.exe format` on temp copies under `C:\Users\rober\AppData\Local\Temp\opencode\p14a_eval`; originals untouched; gzip via .NET `GZipStream` over raw file bytes; line count = physical lines / newline count):**
+  - `w2_medium_model.hemo`: raw `297,118 -> 281,340` bytes (`-15,778`, `-5.3103%`); gzip `52,195 -> 50,173` bytes (`-2,022`, `-3.8739%`); lines `10,972 -> 10,179` (`-793`, `-7.2275%`; nonblank lines `10,968 -> 10,172`, `-796`, `-7.2575%`); `format` declaration lines `799 -> 3` (e.g. `format B2:B31 percent`, `format B2:M65 currency`, `format B2:B551 currency`). `hemo.exe format` exit 0 both passes, SHA-256 identical across passes (idempotent), `hemo.exe check` exit 0 (`valid:true`, 0 diagnostics).
+  - `w3_large_dataset.hemo`: raw `2,198,825 -> 2,198,826` bytes (`+1`, `+0.00005%` / `0.0000%` reduction); gzip `425,028 -> 425,030` bytes (`+2`); lines `100,517 -> 100,518` (`+1`); `format` declaration lines `0 -> 0`. W3 contains no `format` declarations, so coalescing has no size effect; the `+1` byte/line is canonical formatting inserting the required blank line after `sheet "Summary"` (the source fixture lacked it). `hemo.exe format` exit 0 both passes, SHA-256 identical across passes (idempotent), `hemo.exe check` exit 0 (`valid:true`, 0 diagnostics).
+- **Assumptions / Contract Questions:**
+  - `parse_format_decl` iterates a range row-major with `Map` lookup/insert per cell (`O(area)` expected), no artificial range limit or O(N^2) loop; the new 25,000-cell test (`format B2:B25001 currency`) parses, round-trips, and rewrites as one line.
+  - Coalescing is the task's deterministic greedy expansion (horizontal right, then vertical down across the full width) over each exact token group; it is not claimed to be a globally minimum rectangle cover, but output is deterministic and idempotent.
+  - Out-of-lane impact flagged for review: `tests/winapp/03_visual_clipboard_undo.ps1` still asserts `Contains('format B2 currency')` / `Contains('format B3 currency')` and `ExpectedText 'format B3 currency'` after formatting contiguous `B2:B3`; those will now save as `format B2:B3 currency`. It was NOT edited because `tests/winapp/**` is outside P14A Allowed Files. `tests/winapp/04_commands_menus_overlays.ps1` formats only single-cell `B2` and is unaffected.
+  - `docs/PRODUCT_GUIDE.md` §5 still shows the minimal budget example with separate `format B2 currency` and `format B3 currency` lines; it is not an exact canonical-output test and was not edited because P14A Allowed Files only include `docs/CONTRACTS.md` (flag for docs owner if the example should show `format B2:B3 currency`).
+  - Gzip byte counts are single-run .NET `GZipStream` sizes; tiny variations across runtimes/compression levels are possible, but the raw byte and line-count deltas are exact.
+
+## [P14B] - Cross-Sheet `inspect` & `explain` (`CellKey` Traces Across Sheets)
+- **Date / Agent:** 2026-12-25 / DeepSeek V4.1 Flash 1214 worker subagent
+- **Task ID & Module:** P14B - cross-sheet engine inspect/explain, command JSON payloads, contract docs, tests and real `hemo.exe` smoke.
+- **Files Created / Modified:**
+  - `src/engine/engine.blood` (`SheetRangeRef`, `SheetCellInfo`; additive `InspectResult` fields `sheet`, `sheet_name`, `all_precedents`, `all_ranges`, `all_dependents`; additive `ExplainStep` `sheet`/`sheet_name`; additive `ExplainResult` `sheet`/`sheet_name`/`error_origin_key` with existing `error_origin` preserved; pure `format_sheet_ref`/`format_sheet_range` helpers matching formula sheet grammar including internal `'` doubling; `preceded_keys`/`range_populated_keys` traverse cross-sheet direct precedents and sparse `col_index` range members; `trace_explain`/`find_error_origin` now use `model.CellKey`, visited `Set<CellKey>`, `MAX_EXPLAIN_STEPS=256`, `MAX_EXPLAIN_DEPTH=32`; per-sheet style/value/input lookup helpers)
+  - `src/commands/commands.blood` (`sheet_cells_json`/`sheet_ranges_json`; `inspect` keeps all existing keys and appends `sheet`, `ref`, `all_precedents`, `all_ranges`, `all_dependents`; `explain` keeps all existing keys and appends `sheet`, `ref`, `error_origin_ref` (string or `null`) plus per-step `sheet` and `ref`)
+  - `docs/CONTRACTS.md` (§3 and §4 document the additive sheet-qualified `inspect`/`explain` JSON fields and reference formatting rules)
+  - `tests/engine_test.blood` (3 new tests: 3-sheet `#DIV/0!` inspect/explain chain with `error_origin_key` on `Model!B2`, quoted cross-sheet range trace with error origin `'Q1 Data'!B4` + reference-formatting assertions, cross-sheet circular trace terminating with `#CIRC!`; existing tests unchanged)
+  - `tests/commands_test.blood` (1 new test: cross-sheet command payloads including `sheet`/`ref`/`all_precedents`/`all_dependents`/`all_ranges`/`error_origin_ref` and step `sheet`/`ref` with quoted sheet name)
+  - `tests/cli_test.blood` (1 new test: `hemo inspect <file> C3 --sheet Summary` and `hemo explain <file> C3 --sheet Summary` JSON fields, cross-sheet range case and cross-sheet circular `#CIRC!` termination)
+  - `tests/e2e/parity_test.blood` (extended `assert_ui_inspect_matches`/`assert_ui_explain_matches` for cross-sheet fields; 1 new parity test comparing CLI `--sheet Summary` C3/A1 JSON with engine observations)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:**
+  - `C:\Users\rober\blood-win\blood.exe check` -> `ok: check` (exit 0)
+  - `C:\Users\rober\blood-win\blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `C:\Users\rober\blood-win\blood.exe test` -> `ok listed=0 picked=321 executed=148 passed=321 failed=0 skipped=0 refused=0 cached=173` (exit 0; 315 prior + 3 engine + 1 commands + 1 cli + 1 parity = 321)
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> exit 0 (`ok: built cli.main -> hemo.exe`, `hemo.exe built in release (opt=3, lto=thin) mode.`, `Hemogrid.exe` built)
+- **Real `hemo.exe` Smoke Output (temp workbooks under `C:\Users\rober\AppData\Local\Temp\opencode\p14b_eval`):**
+  - `hemo.exe explain chain.hemo C3 --sheet Summary` -> exit 0; stdout data: `addr="C3"`, `sheet="Summary"`, `ref="Summary!C3"`, `display="#DIV/0!"`, `error_origin="B2"`, `error_origin_ref="Model!B2"`, `error_origin_code="#DIV/0!"`, `truncated=false`; steps: `{sheet:"Summary", ref:"Summary!C3", addr:"C3", depth:0}`, `{sheet:"Model", ref:"Model!B2", addr:"B2", depth:1}`, `{sheet:"Assumptions", ref:"Assumptions!A1", addr:"A1", depth:2}`.
+  - `hemo.exe inspect chain.hemo C3 --sheet Summary` -> exit 0; `sheet="Summary"`, `ref="Summary!C3"`, `all_precedents=["Model!B2"]`, `all_ranges=[]`, `all_dependents=[]` (existing `precedents`/`ranges`/`dependents` empty).
+  - `hemo.exe inspect chain.hemo A1 --sheet Assumptions` -> exit 0; `sheet="Assumptions"`, `ref="Assumptions!A1"`, `all_dependents=["Model!B2"]`.
+  - `hemo.exe explain range.hemo A1 --sheet Summary` (`=SUM('Q1 Data'!B2:B5)` with `'Q1 Data'!B4 = =1/0`) -> exit 0; `error_origin_ref="'Q1 Data'!B4"`, step 1 `{sheet:"Q1 Data", ref:"'Q1 Data'!B4", addr:"B4", depth:1}`, `display="#DIV/0!"`.
+  - `hemo.exe explain circ.hemo A1 --sheet Sheet1` (cross-sheet circular `Sheet1!A1 = =Sheet2!A1`, `Sheet2!A1 = =Sheet1!A1`) -> exit 0; `display="#CIRC!"`, `error_origin_code="#CIRC!"`, `error_origin_ref="Sheet1!A1"`, 2 steps `{sheet:"Sheet1", ref:"Sheet1!A1"}` -> `{sheet:"Sheet2", ref:"Sheet2!A1"}`, `truncated=false`; `hemo.exe check circ.hemo` -> exit 1 with `E_CIRCULAR_REF` diagnostics (unchanged).
+- **Assumptions / Contract Questions:**
+  - `format_sheet_ref`/`format_sheet_range` live in `src/engine/engine.blood`; `format_sheet_range` emits `Sheet!A1` for a degenerate single-cell range (consistent with existing `commands.format_range`), otherwise `Sheet!A1:B2`. Quoting uses single quotes with internal `'` doubled, matching the formula tokenizer's quoted sheet prefix grammar.
+  - `InspectResult.all_precedents`/`all_dependents` are sorted `(sheet, row, col)` and `all_ranges` `(sheet, start, end)` via the deterministic order already returned by `deps.DepGraph.precedent_keys`/`dependents`; same-sheet `precedents`/`ranges`/`dependents` are filtered from the same keys and remain unchanged.
+  - Cross-sheet range tracing enumerates populated cells from `Engine.col_index` (skipping cached `Value.Empty`), matching the evaluator's sparse range semantics; `ExplainStep` display/style resolution reads the step's own sheet style table rather than the active sheet's.
+  - `error_origin` stays the unqualified active-style `CellAddr` for backward compatibility; `error_origin_key` and CLI `error_origin_ref` carry the sheet identity. No changes to `src/cli/main.blood` were needed (`--sheet` selection and command payload passthrough already handle the additive fields).
+
+## [P14C] - Agent Batching (`--stdin`/`--script`), `hemo capabilities` & `hemo read --compact`
+- **Date / Agent:** 2026-12-25 / DeepSeek V4.1 Flash 1214 worker subagent
+- **Task ID & Module:** P14C - `src/cli/` batch mutation input, capability discovery subcommand and compact range reads; `src/commands/` metadata helper exports; docs, tests and real binary evaluation.
+- **Files Created / Modified:**
+  - `src/cli/main.blood` (`Mutate` action gains `stdin: bool` and `script: Option<str>`; `--stdin`/`--script` parsing with mutual-exclusion/duplicate/`--cmd`-combination/empty-list usage validation; `split_command_lines` strips CR, trims, ignores blank/`#` comment lines; `handle_mutate` resolves stdin via `effects.read_stdin()` or script via `effects.read_text(path)` before loading the workbook and executes the same single atomic `apply_mutations` transaction; `Read` action gains `compact: bool` and duplicate `--compact` rejection; `cell_compact_json`/`compact_value_json` emit `addr/display/value` plus optional `formula/error/style`; new `Capabilities` action and `handle_capabilities` emitting schema versions, limits, `eval.function_specs()`, `commands.command_specs()` and `format_tokens`; `execute_invocation` gains `effects.Stdio`; `run_cli` signature unchanged.)
+  - `src/commands/commands.blood` (adds `command_specs()` alias of `registry()` and `command_mutate_allowed(name)` central allowlist helper; CLI delegates to it.)
+  - `docs/CONTRACTS.md` (§4 documents `capabilities`, `mutate --stdin/--script` rules and `read --compact` cell shape.)
+  - `README.md` (documents new flags/subcommand and updated data shapes.)
+  - `tests/cli_test.blood` (adds 5 tests: capabilities manifest, parse_cli batch/compact flags, mutate `--stdin` with comments/blank/CRLF/rollback/rejection/empty usage errors, mutate `--script` 500-command exact-state batch + empty script, read `--compact` vs default preservation and >=40% size reduction; extends existing parse usage-error and pattern-match assertions; adds local `cli_capture_read` helper.)
+  - `tests/e2e/parity_test.blood` (adds 1 end-to-end test verifying `hemo capabilities` commands match `commands.registry()`/`command_mutate_allowed` and functions match `eval.function_specs()`/`function_count()`; adds `capabilities` to legacy-free CLI output audit.)
+  - `HANDOFF_LOG.md`
+  - No files outside the P14C Allowed Files were modified; `src/model/`, `src/formula/`, `src/deps/`, `src/eval/`, `src/codec/`, `src/engine/`, `src/effects/`, `src/ui/`, `AGENTS.md` and `tasks/**` were untouched.
+- **Tests Run & Exact Results (Windows Blood 0.0.19, `C:\Users\rober\blood-win\blood.exe`):**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `ok listed=0 picked=327 executed=140 passed=327 failed=0 skipped=0 refused=0 cached=187` (exit 0; 321 prior + 5 cli + 1 parity = 327)
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> exit 0 (`ok: built cli.main -> hemo.exe`, `hemo.exe built in release (opt=3, lto=thin) mode.`, `Hemogrid.exe` built)
+- **Real Binary Evaluation (release `hemo.exe`, temp files under `C:\Users\rober\AppData\Local\Temp\opencode\p14c_eval`):**
+  - `hemo.exe capabilities`: exit 0, valid single-line JSON, `ok:true`, functions `26` (`== eval.function_count()`), commands `28` (`== commands.registry().len()`), format_tokens `10`, `cli_schema_version=1`, `hemo_format_version=1`, limits `max_ast_depth=64`, `max_range_cells=100000`, `max_col=XFD`, `max_row=1048576`.
+  - `hemo.exe read benchmarks/workbooks/w2_medium_model.hemo --range A1:F50`: exit 0, `40,568` JSON bytes (trimmed stdout JSON UTF-8); with `--compact`: exit 0, `12,681` bytes; reduction `27,887` bytes = `68.7414%`.
+  - Real PowerShell pipe into `hemo.exe mutate <temp.hemo> --stdin`: simple CRLF batch with `#` comment (`set A1 10`, `set A2 20`, `set A3 "=SUM(A1:A2)"`) exit 0, `hemo.exe check` exit 0, saved formula verified; 500-command piped batch (`Get-Content piped_commands.txt | hemo.exe mutate piped.hemo --stdin`) exit 0, response `commands=500`, `mutations_applied=500`, `results=500`, `hemo.exe check` exit 0 (`valid:true`, sheets 2, cells 498, formulas 250), `hemo.exe read --sheet Totals --range A1:B1` exit 0 with displays `30876` and `61752`.
+- **Assumptions / Contract Questions:**
+  - Combining `--cmd` with `--stdin`/`--script` is explicitly disallowed with `E_CLI_USAGE` (exit 2) as specified; `--stdin`/`--script` are mutually exclusive, duplicate flags rejected, and an empty/comment-only batch fails with `E_CLI_USAGE` before loading or writing the workbook.
+  - Compact `value` uses JSON number/string/bool/`null` for scalar values and `{"error":"#..."}` for error values, with the top-level `"error":"#..."` key also emitted only on error cells; formulas emit `"formula":"=..."` and omit `"input"`; `"style"` is emitted only when resolved style differs from `model.Style.default()`. Documented in `CONTRACTS.md` §4.
+  - `commands.command_specs()` and `commands.command_mutate_allowed(name)` were added as thin exports over the existing central registry/allowlist so capability discovery and mutate validation share one source of truth; `cli.mutate_command_allowed` delegates to the commands helper.
+  - `execute_invocation` now needs `effects.Stdio` (for `--stdin`); `run_cli` keeps `needs { effects.FileSystem, effects.Clock, effects.Stdio }` unchanged, and `main` already provides those effects.
+  - `hemo_format_version` is emitted as literal `1` matching the `hemo 1` header (no exported codec version constant exists); `format_tokens` is the documented static token manifest, while functions and commands are always derived from registries so Phase 15 additions stay in sync automatically.
+
+
+## [P14-Review] - Post-Phase-14 Verification & WinApp Format Coalescing Update
+- **Date / Agent:** 2026-12-26 / Antigravity
+- **Task ID & Module:** P14-Review - `tests/winapp/03_visual_clipboard_undo.ps1`
+- **Files Created / Modified:**
+  - `tests/winapp/03_visual_clipboard_undo.ps1` (updated `VisualFormatCommand` canonical assertion from separate `format B2 currency` / `format B3 currency` lines to coalesced `format B2:B3 currency` matching P14A; verified no other WinApp test asserts contiguous per-cell formats)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `327 passed, 0 failed, 0 skipped` (exit 0)
+  - `hemo.exe capabilities` -> exit 0 (26 functions, 28 commands, 10 format tokens)
+  - Hygiene scan across `src/codec/`, `src/engine/`, `src/commands/`, `src/cli/` -> 0 matches
+- **Assumptions or Contract Questions:** None. Phase 14 passes review gate cleanly.
+
+
+## [Plan-P15] - Phase 15 Task Specs (`P15A`–`P15C`, Financial Analyst Function Pack)
+- **Date / Agent:** 2026-12-26 / Antigravity
+- **Task ID & Module:** Planning - `tasks/P15A_pow_and_multicriteria.md`, `tasks/P15B_financial_and_lookups.md`, `tasks/P15C_dates_and_finmodel_conformance.md`
+- **Files Created / Modified:**
+  - `tasks/P15A_pow_and_multicriteria.md` (`BinaryOp.Pow` `^` operator in `src/model/`/`src/formula/`/`src/eval/`/`docs/CONTRACTS.md` + `POWER`, `SUMIFS`, `COUNTIFS`, `AVERAGEIF`, `AVERAGEIFS`, `SUMPRODUCT`, `ROUNDUP`, `ROUNDDOWN`; 26 -> 34 functions)
+  - `tasks/P15B_financial_and_lookups.md` (`INDEX`, `MATCH`, `XLOOKUP`, `NPV`, `IRR`, `PMT`, `PV`, `FV` with precision conformance tests; 34 -> 42 functions)
+  - `tasks/P15C_dates_and_finmodel_conformance.md` (`DATE`, `YEAR`, `MONTH`, `DAY`, `EDATE`, `EOMONTH` 1900-epoch serial dates + golden 5-sheet 3-Statement & 5-Year DCF conformance test; 42 -> 48 functions, reaching Gate 1)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:** Planning/documentation only (no `src/` or `tests/` modified).
+- **Assumptions or Contract Questions:** `P15A` explicitly owns adding `BinaryOp.Pow` to `src/model/ast.blood` and `docs/CONTRACTS.md` §1. `hemo capabilities` automatically reflects all 48 functions via `eval.function_specs()`.
+
+## [P15A] - Exponentiation (`^` / `Pow`) and Multi-Criteria / Math Functions
+- **Date / Agent:** 2026-12-26 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P15A - `src/model/ast.blood`, `src/formula/formula.blood`, `src/eval/eval.blood`, `src/eval/functions.blood`, tests
+- **Files Created / Modified:**
+  - `docs/CONTRACTS.md` (§1 `BinaryOp` adds `Pow`)
+  - `src/model/ast.blood` (`BinaryOp.Pow`)
+  - `src/formula/formula.blood` (`TokenKind.Caret`, lexer `^`, `parse_pow` between `parse_mul` and `parse_unary`: left-associative, unary binds tighter)
+  - `src/eval/eval.blood` (`pow_numbers` shared helper and `BinaryOp.Pow` evaluation via `std.f64.pow` with explicit `0^0`, `0^-n`, non-real/non-finite handling)
+  - `src/eval/functions.blood` (registered `POWER`, `ROUNDUP`, `ROUNDDOWN`, `SUMIFS`, `COUNTIFS`, `AVERAGEIF`, `AVERAGEIFS`, `SUMPRODUCT`; 26 -> 34 functions; sparse union-offset criteria scan and criteria matcher reuse)
+  - `tests/formula_test.blood` (`^` lex/precedence/associativity/unary/translate tests)
+  - `tests/eval_test.blood` (`BinaryOp.Pow` evaluation/error tests; registry count 26 -> 34)
+  - `tests/conformance/functions_test.blood` (conformance tests for all 8 new functions including cross-sheet, sparse huge ranges, dimension mismatch, blank criteria, errors and overflow)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check`
+  - `blood.exe lint` -> `ok: 0 lint findings`
+  - `blood.exe test` -> `passed=336 failed=0 skipped=0 refused=0` (exact summary: `listed=0 picked=336 executed=221 passed=336 failed=0 skipped=0 refused=0 cached=115`)
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> exit 0 (`hemo.exe` + `Hemogrid.exe` built)
+  - `hemo.exe capabilities` -> `ok:true`, `functions=34` (names/arity include `POWER 2-2`, `ROUNDUP 2-2`, `ROUNDDOWN 2-2`, `SUMIFS 3-`, `COUNTIFS 2-`, `AVERAGEIF 2-3`, `AVERAGEIFS 3-`, `SUMPRODUCT 1-`)
+  - Smoke on temp `.hemo` (`hemo check` ok): `read`/`mutate` evaluated `=POWER(2,10)=1024`, `=2^3^2=64`, `=-2^2=4`, `=0-2^2=-4`, `=SUMPRODUCT(B1:B3,C1:C3)=56`, `=SUMIFS(C1:C3,B1:B3,">2")=13`, `=POWER(2,5)^2=1024`, `=ROUNDDOWN(3.9,0)=3`, `=2^5+ROUNDUP(3.2,0)=36`
+- **Assumptions / Contract Questions:**
+  - `0^0 == 1.0` and `POWER(0,0) == 1.0`; `0` to any negative power -> `#DIV/0!`; negative base with non-integer exponent or any non-finite result -> `#NUM!`.
+  - `SUMIFS`/`AVERAGEIFS` require odd arg count, `COUNTIFS` even; all listed ranges must be ranges with identical `(height,width)` else `#VALUE!`. `AVERAGEIF` keeps the existing `SUMIF` top-left/clamped offset behavior for optional `average_range` (no strict dimension rejection was specified for it).
+  - `SUMPRODUCT` treats scalar arguments as 1x1 arrays (so scalar + larger range is a dimension mismatch `#VALUE!`) and treats non-Number cells/elements (`Empty`, `Text`, `Bool`) as zero while propagating errors even where the product would be zero.
+  - Multi-criteria scans use the sorted union of populated offsets across all participating ranges; this preserves row-major dense error order including blank-matching criteria mapping onto populated sum/average cells, and checks all criteria cells for errors at each candidate position before evaluating matches.
+
+## [P15B] - Financial Math & Modern Lookups (`INDEX`, `MATCH`, `XLOOKUP`, `NPV`, `IRR`, `PMT`, `PV`, `FV`)
+- **Date / Agent:** 2026-12-26 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P15B - `src/eval/` lookup and financial functions, conformance/registry tests
+- **Files Created / Modified:**
+  - `src/eval/functions.blood` (registered `INDEX`, `MATCH`, `XLOOKUP`, `NPV`, `IRR`, `PMT`, `PV`, `FV` in `FunctionId`/`function_specs()`: 34 -> 42 functions; 1D range geometry helpers, strict XLOOKUP matcher, sparse blank-position scan for exact/empty lookups, bounded Newton-Raphson `IRR` with bisection fallback on `[-0.9999, 10.0]`, financial formulas with non-finite/zero-denominator `#NUM!` guards)
+  - `src/eval/coerce.blood` (shared wildcard matcher tokenized to support `~` escaping of `*`, `?`, `~`; used by existing exact matchers and XLOOKUP `match_mode=2`)
+  - `tests/conformance/functions_test.blood` (8 new tests: 2D `INDEX`+`MATCH` table lookup, `INDEX` modes/truncation/errors/Empty preservation, `MATCH` 0/1/-1/wildcards/sparse/errors, `XLOOKUP` modes/`~` wildcards/search direction/fallback/invalid modes/dimension mismatch, cross-sheet lookups, `NPV`, `IRR` residual/negative/custom guess/non-convergence `#NUM!`, `PMT`/`PV`/`FV` precision/round-trips/error guards; updated unsupported-name list to remove now-supported `INDEX`/`MATCH`)
+  - `tests/eval_test.blood` (registry count 34 -> 42 plus case-insensitive/arity assertions for the 8 new functions)
+  - `HANDOFF_LOG.md`
+  - No files outside P15B Allowed Files were modified; `src/model/`, `src/formula/`, `src/deps/`, `src/codec/`, `src/engine/`, `src/commands/`, `src/cli/`, `src/effects/`, `src/ui/`, `AGENTS.md` and `tasks/**` were untouched.
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test` -> `ok listed=0 picked=344 executed=141 passed=344 failed=0 skipped=0 refused=0 cached=203` (exit 0; 336 prior + 8 conformance tests = 344)
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> exit 0 (`ok: built cli.main -> hemo.exe`, `hemo.exe built in release (opt=3, lto=thin) mode.`, `Hemogrid.exe` built)
+  - `hemo.exe capabilities` -> `ok:true`, `functions=42`; new entries `INDEX 2-3`, `MATCH 2-3`, `XLOOKUP 3-6`, `NPV 2+` (max null), `IRR 1-2`, `PMT 3-5`, `PV 3-5`, `FV 3-5`
+- **Real `hemo.exe` Smoke Output (temp workbook under `C:\Users\rober\AppData\Local\Temp\opencode\p15b_eval\smoke.hemo`, `hemo check` ok):**
+  - `=IRR(A1:A4)` -> `0.08896339469334472`; `=A1+NPV(A5,A2:A4)` residual -> `1.000444171950221e-11` (< `1e-8`)
+  - `=PMT(0.05/12,360,300000)` -> `-1610.4648690364195`
+  - `=PV(0.08,10,PMT(0.08,10,-100000,0,0),0,0)` -> `-100000` (magnitude round-trip 100000); `=PV(0.08,10,PMT(0.08,10,100000,0,0),0,0)` -> `100000` (covered in conformance)
+  - `=FV(0.08,10,PMT(0.08,10,-100000,50000,0),-100000,0)` -> `50000`
+  - `=INDEX(D1:D5, MATCH(25,C1:C5,0))` -> `2`; `=XLOOKUP(22,C1:C5,D1:D5,"no",-1)` -> `5`; `=MATCH(25,C1:C5,0)` -> `2`; `=NPV(0.10, -10000, 3000, 4200, 6800)` -> `1188.4434123352216`
+- **Assumptions / Contract Questions:**
+  - `INDEX`: 2-arg call on a 1-row range indexes across columns; otherwise `col_num` defaults to 1. Truncation toward zero, `<1` -> `#VALUE!`, out-of-bounds -> `#REF!`, scalar array -> `#VALUE!`.
+  - `MATCH`: non-1D range -> `#N/A`; unsupported match_type (not `0, 1, -1`) -> `#VALUE!`; approximate modes propagate range errors and pick the largest `<=` / smallest `>=` same-type value (later position on ties). Empty lookup uses a sparse blank-position scan.
+  - `XLOOKUP`: non-1D or mismatched-length arrays -> `#VALUE!`; non-1D uses `#VALUE!` (not `#N/A`) as specified. `match_mode`/`search_mode` are truncated to integers; any value outside `0/-1/1/2` and `1/-1` -> `#VALUE!`. `match_mode 0` compares text literally (no wildcards); `match_mode 2` uses the shared wildcard matcher now supporting `~` escapes. `if_not_found` is eagerly evaluated by the evaluator but only returned when unmatched (an error-valued fallback is ignored on a hit).
+  - `NPV`: `rate <= -1` -> `#DIV/0!`; range cells that are `Empty`/`Text`/`Bool` are ignored without advancing `t`; scalar arguments coerce via `to_number` consistent with existing aggregates. `IRR`: requires a range with at least one positive and one negative flow else `#NUM!`; accepts an optional scalar guess; Newton tolerance `1e-10` with bisection fallback `[-0.9999, 10.0]`; `IRR(1, -1e300)` non-convergence returns `#NUM!`.
+  - `PMT`/`PV`/`FV`: zero/negative-zero denominator or non-finite result -> `#NUM!`; `nper == 0` in `PMT` -> `#NUM!`. Note the task's stated PV round-trip `PV(r,n,PMT(r,n,-100000,0,0),0,0) ≈ 100000` is sign-inverted relative to the specified standard formulas (`PV(...)` returns `-100000`, magnitude 100000); tests assert both the explicit `-100000` and the positive-loan round-trip `PV(r,n,PMT(r,n,100000,0,0),0,0) ≈ 100000`. Flagging for review in case the task text intended `abs(...) ≈ 100000`.
+
+## [P15C] - Date Serial Functions (`DATE`/`YEAR`/`MONTH`/`DAY`/`EDATE`/`EOMONTH`) and Golden 3-Statement + DCF Conformance
+- **Date / Agent:** 2026-12-26 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P15C - `src/eval/functions.blood` date serial pack + `tests/conformance/` golden financial model evaluation (Gate 1 / Stage 1 Financial Parity evidence)
+- **Files Created / Modified:**
+  - `src/eval/functions.blood` (`FunctionId` + `function_specs()` add `DATE` 3-3, `YEAR` 1-1, `MONTH` 1-1, `DAY` 1-1, `EDATE` 2-2, `EOMONTH` 2-2; 42 -> 48 functions; pure 1900-epoch serial helpers using Howard Hinnant civil-from-days/days-from-civil over i64, phantom serial-60 handling, leap-aware month-end clamping, negative/out-of-range `#NUM!` guards)
+  - `tests/conformance/functions_test.blood` (4 new date conformance tests: anchors 1900-01-01=1, 1900-02-28=59, 1900-03-01=61, 2000-01-01=36526, 2024-02-29=45351, 2026-12-31=46387; DATE rollover/underflow/two-digit-year/truncation/invalid years; YEAR/MONTH/DAY round-trip, phantom serial 60, serial 0 and negative/out-of-range errors; EDATE leap/non-leap clamping and EOMONTH positive/zero/negative offsets; registry count 48 + arities)
+  - `tests/conformance/finmodel_test.blood` (new: inline 5-sheet `.hemo 1` golden model `Assumptions`/`IncomeStatement`/`BalanceSheet`/`CashFlow`/`DCF`; 4 tests covering load/tie-out/analytics/lookup summary, live sensitivity + bit-for-bit full-recalc parity, cross-sheet `explain` + injected WACC=g error origin, canonical save/parse round-trip and format coalescing)
+  - `tests/eval_test.blood` (one-line function registry count assertion 42 -> 48; this file is outside P15C Allowed Files, so flagged and explicitly approved before editing)
+  - `HANDOFF_LOG.md`
+  - No changes needed to `tests/e2e/parity_test.blood` (its function manifest assertions already compare dynamically against `eval.function_count()`; `src/` file count unchanged at 24). No files in `src/model/`, `src/formula/`, `src/deps/`, `src/codec/`, `src/engine/`, `src/commands/`, `src/cli/`, `src/effects/`, `src/ui/`, `AGENTS.md` or `tasks/**` were touched.
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check`
+  - `blood.exe lint` -> `ok: 0 lint findings`
+  - `blood.exe test` -> `ok listed=0 picked=352 executed=171 passed=352 failed=0 skipped=0 refused=0 cached=181` (344 prior + 4 date conformance + 4 finmodel conformance)
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> exit 0 (`hemo.exe` + `Hemogrid.exe` built)
+  - `hemo.exe capabilities` -> `ok:true`, `functions=48` (42 prior + 6); new entries `DATE 3-3`, `YEAR 1-1`, `MONTH 1-1`, `DAY 1-1`, `EDATE 2-2`, `EOMONTH 2-2`
+  - Real `hemo.exe` smoke (temp `dates.hemo`, `check` ok): anchors `DATE(1900,1,1)=1`, `DATE(1900,2,28)=59`, `DATE(1900,3,1)=61`, `DATE(2000,1,1)=36526`, `DATE(2024,2,29)=45351`, `DATE(2026,12,31)=46387`; `DATE(2026,13,1)=46388`, `DATE(2026,3,0)=46081`; `EDATE(DATE(2024,1,31),1)=45351`; `EDATE(DATE(2025,1,31),1)=45716`; `EOMONTH(DATE(2026,1,15),0)=46053`; `EOMONTH(DATE(2024,1,15),1)=45351`; `YEAR(0-1)=#NUM!`
+- **Golden FinModel Evaluation Results (real `hemo.exe` on generated `finmodel.hemo`, `check` ok, 5 sheets):**
+  - Load: `codec.parse_hemo` ok with 0 diagnostics; `Engine.from_workbook` 0 diagnostics; IncomeStatement headers 2026..2030 via `YEAR(EOMONTH(Assumptions!$B$14, ...))` with `Assumptions!B14 = DATE(2026,12,31) = 46387`.
+  - Balance Sheet tie-out (`BalanceSheet!B9:F9 = ROUND(TotalAssets - TotalLE, 6)`): `[0.0, 0.0, 0.0, 0.0, 0.0]` (display `$0.00` in all 5 years; two cells compute signed `-0.0` internally, numerically 0.0).
+  - Base DCF (WACC 10%, g 2.5%, base revenue 2,000,000, growth 10%): `NPV of FCF = 1975000.0` (Sum PV row `B6 = 1975000.0`); `Terminal Value B8 = 8694069.816666665`; `PV of Terminal Value B9 = 5398333.33333333`; `Enterprise Value B10 = 7373333.33333333`; `Equity IRR B12 = 0.3264926678894408`; lookup summary `B22=7373333.33333333`, `C22=3`, `B23=0.3264926678894408`, `C23=4`, `B24=8694069.816666665`, `C24="Terminal Value"`.
+  - Live sensitivity (incremental `Engine.set_input` on active `Assumptions` sheet; also confirmed via real `hemo.exe mutate`): growth `Assumptions!B3` 10% -> 12% moves EV to `7992638.782451108` (delta `+619305.4491177779` from base), WACC `Assumptions!B12` 10% -> 11% (with growth 12%) moves EV to `7010720.28469894` (delta `-981918.4977521682`, i.e. lower as WACC rises). Both mutations keep Balance Check `0.0` in all 5 years; incremental `e.values` match fresh `Engine.new(e.workbook.clone())` bit-for-bit (`std.f64.to_bits`).
+  - Cross-sheet audit (`Engine.explain` on `DCF!B10`): clean EV has no error and traversal steps span `DCF`, `Assumptions` and `IncomeStatement`. Injecting `Assumptions!B12 = 0.025` (= terminal growth) yields `DCF!B10` error `#DIV/0!` (display `#DIV/0!`), `error_origin_code = #DIV/0!`, `error_origin = B8`, `error_origin_key = DCF!B8` (CLI `error_origin_ref = "DCF!B8"`), 53 explain steps with `Assumptions!B12` and `Assumptions!B13` present.
+  - Round trip: `codec.write_hemo` -> `codec.parse_hemo` preserves workbook equality and reloaded values bit-for-bit; canonical save emits coalesced `format B2:F12 currency` (and `format B2:F4 currency` on DCF) and second save is byte-identical.
+- **Assumptions / Contract Questions:**
+  - 1900-system convention: serial 1 = 1900-01-01, 59 = 1900-02-28, 61 = 1900-03-01; serial 60 is the phantom 1900-02-29 recognized by YEAR/MONTH/DAY but never emitted by `DATE` (`DATE(1900,2,29)` normalizes to 1900-03-01 = 61). Serial 0 maps to 1899-12-31; maximum serial 2958465 (9999-12-31) enforced; negative/fractional-negative serial args -> `#NUM!`.
+  - `DATE` args truncate toward zero; raw year `< 0` or `>= 10000` -> `#NUM!`; `0 <= year < 1900` adds 1900; month/day overflow/underflow normalizes; `EDATE`/`EOMONTH` truncate months toward zero and clamp to target month's last day (leap-aware).
+  - Lane note: only the one-line count update in `tests/eval_test.blood` exceeded the P15C Allowed Files list; it was explicitly approved before editing. `README.md` was not changed (brief note was optional; existing CLI docs already cover capabilities).
+  - **Gate 1 (Financial Modeling Parity) status:** Stage 1 financial function/trace coverage and a verified 3-statement + 5-year DCF golden conformance test are complete; the model loads, ties out, recalculates incrementally with full parity, explains cross-sheet errors, and supports live sensitivity. This provides the Hemogrid side of Gate 1; formal Pillar 1 FinModel-Bench pilot runs against external baselines remain a separate benchmark activity per `docs/EVALUATION_FRAMEWORK.md`.

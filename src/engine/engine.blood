@@ -429,7 +429,21 @@ pub struct Clipboard {
     pub cells: Vec<ClipCell>
 }
 
+pub struct SheetRangeRef {
+    pub sheet: model.SheetId
+    pub sheet_name: str
+    pub range: model.Range
+}
+
+pub struct SheetCellInfo {
+    pub sheet: model.SheetId
+    pub sheet_name: str
+    pub addr: model.CellAddr
+}
+
 pub struct InspectResult {
+    pub sheet: model.SheetId
+    pub sheet_name: str
     pub addr: model.CellAddr
     pub input: model.CellInput
     pub value: model.Value
@@ -438,11 +452,16 @@ pub struct InspectResult {
     pub precedents: Vec<model.CellAddr>
     pub ranges: Vec<model.Range>
     pub dependents: Vec<model.CellAddr>
+    pub all_precedents: Vec<SheetCellInfo>
+    pub all_ranges: Vec<SheetRangeRef>
+    pub all_dependents: Vec<SheetCellInfo>
     pub style: model.Style
     pub style_id: model.StyleId
 }
 
 pub struct ExplainStep {
+    pub sheet: model.SheetId
+    pub sheet_name: str
     pub addr: model.CellAddr
     pub depth: u64
     pub input: model.CellInput
@@ -452,12 +471,15 @@ pub struct ExplainStep {
 }
 
 pub struct ExplainResult {
+    pub sheet: model.SheetId
+    pub sheet_name: str
     pub addr: model.CellAddr
     pub input: model.CellInput
     pub value: model.Value
     pub display: str
     pub error: Option<model.ErrorCode>
     pub error_origin: Option<model.CellAddr>
+    pub error_origin_key: Option<SheetCellInfo>
     pub error_origin_code: Option<model.ErrorCode>
     pub steps: Vec<ExplainStep>
     pub truncated: bool
@@ -520,6 +542,70 @@ priv fn ascii_lower(s: str) -> str {
         i += 1
     }
     std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn is_simple_sheet_ident(name: str) -> bool {
+    if name.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while i < name.len() {
+        let b = name.byte(i)
+        let is_alpha = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_'
+        let is_digit = b >= '0' && b <= '9'
+        if i == 0 {
+            if !is_alpha {
+                return false
+            }
+        } else if !is_alpha && !is_digit {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+// Sheet-qualified reference in Hemogrid formula grammar: `Sheet2!A1` for simple
+// identifiers, otherwise `'Q1 Budget'!A1` with internal `'` doubled as `''`.
+pub fn format_sheet_ref(sheet_name: str, addr: model.CellAddr) -> str {
+    let out: str = ""
+    if is_simple_sheet_ident(sheet_name) {
+        std.text.push(mut out, sheet_name)
+    } else {
+        std.text.push(mut out, "'")
+        let i: u64 = 0
+        while i < sheet_name.len() {
+            if sheet_name.byte(i) == '\'' {
+                std.text.push(mut out, "''")
+            } else {
+                std.text.push(mut out, sheet_name[i..i + 1])
+            }
+            i += 1
+        }
+        std.text.push(mut out, "'")
+    }
+    std.text.push(mut out, "!")
+    std.text.push(mut out, model.format_cell_addr(addr))
+    out
+}
+
+pub fn format_sheet_range(sheet_name: str, range: model.Range) -> str {
+    if range.start == range.end {
+        return format_sheet_ref(sheet_name, range.start)
+    }
+    let out: str = format_sheet_ref(sheet_name, range.start)
+    std.text.push(mut out, ":")
+    std.text.push(mut out, model.format_cell_addr(range.end))
+    out
+}
+
+priv fn sheet_name_by_id(e: Engine, sheet: model.SheetId) -> str {
+    let si = sheet.to_u64()
+    if si < e.workbook.sheets.len() {
+        e.workbook.sheets[si].name.clone()
+    } else {
+        ""
+    }
 }
 
 // Rebuild the cached lowercase sheet-name index from the workbook sheet list.
@@ -776,16 +862,20 @@ pub fn cell_value(e: Engine, addr: model.CellAddr) -> model.Value {
     }
 }
 
-pub fn raw_style_id(e: Engine, addr: model.CellAddr) -> model.StyleId {
-    let idx = active_index(e)
-    match e.workbook.sheets[idx].styles.lookup(addr) {
-        .Some(sid) => sid
-        .None => zero_style()
+priv fn raw_style_id_at(e: Engine, sheet: model.SheetId, addr: model.CellAddr) -> model.StyleId {
+    let si = sheet.to_u64()
+    if si < e.workbook.sheets.len() {
+        match e.workbook.sheets[si].styles.lookup(addr) {
+            .Some(sid) => sid
+            .None => zero_style()
+        }
+    } else {
+        zero_style()
     }
 }
 
-pub fn resolved_style(e: Engine, addr: model.CellAddr) -> model.Style {
-    let sid = raw_style_id(e, addr)
+priv fn resolved_style_at(e: Engine, sheet: model.SheetId, addr: model.CellAddr) -> model.Style {
+    let sid = raw_style_id_at(e, sheet, addr)
     let si = sid.to_u64()
     if si < e.workbook.style_table.len() {
         match e.workbook.style_table.get_cloned(si) {
@@ -794,6 +884,33 @@ pub fn resolved_style(e: Engine, addr: model.CellAddr) -> model.Style {
         }
     } else {
         model.Style.default()
+    }
+}
+
+pub fn raw_style_id(e: Engine, addr: model.CellAddr) -> model.StyleId {
+    raw_style_id_at(e, sheet_id_of(active_index(e)), addr)
+}
+
+pub fn resolved_style(e: Engine, addr: model.CellAddr) -> model.Style {
+    resolved_style_at(e, sheet_id_of(active_index(e)), addr)
+}
+
+priv fn key_input(e: Engine, key: model.CellKey) -> model.CellInput {
+    let si = key.sheet.to_u64()
+    if si < e.workbook.sheets.len() {
+        match e.workbook.sheets[si].inputs.get_cloned(key.addr) {
+            .Some(v) => v
+            .None => model.CellInput.Empty
+        }
+    } else {
+        model.CellInput.Empty
+    }
+}
+
+priv fn key_value(e: Engine, key: model.CellKey) -> model.Value {
+    match e.values.get_cloned(key) {
+        .Some(v) => v
+        .None => input_value(key_input(e, key))
     }
 }
 
@@ -1758,79 +1875,143 @@ pub fn Engine.inspect(e: Engine, addr: model.CellAddr) -> InspectResult {
     let display = format_value(value, style)
     let error = error_of(value)
     let key = active_key(e, addr)
-    let pre = e.graph.precedents(key)
+    let pre = e.graph.precedent_keys(key)
     let dep_keys = e.graph.dependents(key)
+    let precedents: Vec<model.CellAddr> = []
+    let all_precedents: Vec<SheetCellInfo> = []
+    for k in pre.0 {
+        all_precedents.push(SheetCellInfo {
+            sheet: k.sheet
+            sheet_name: sheet_name_by_id(e, k.sheet)
+            addr: k.addr
+        })
+        if k.sheet == key.sheet {
+            precedents.push(k.addr)
+        }
+    }
+    let ranges: Vec<model.Range> = []
+    let all_ranges: Vec<SheetRangeRef> = []
+    for entry in pre.1 {
+        let sid = entry.0
+        let r = entry.1
+        all_ranges.push(SheetRangeRef {
+            sheet: sid
+            sheet_name: sheet_name_by_id(e, sid)
+            range: r
+        })
+        if sid == key.sheet {
+            ranges.push(r)
+        }
+    }
     let dependents: Vec<model.CellAddr> = []
+    let all_dependents: Vec<SheetCellInfo> = []
     for d in dep_keys {
+        all_dependents.push(SheetCellInfo {
+            sheet: d.sheet
+            sheet_name: sheet_name_by_id(e, d.sheet)
+            addr: d.addr
+        })
         if d.sheet == key.sheet {
             dependents.push(d.addr)
         }
     }
     InspectResult {
+        sheet: key.sheet
+        sheet_name: sheet_name_by_id(e, key.sheet)
         addr: addr
         input: input
         value: value
         display: display
         error: error
-        precedents: pre.0
-        ranges: pre.1
+        precedents: precedents
+        ranges: ranges
         dependents: dependents
+        all_precedents: all_precedents
+        all_ranges: all_ranges
+        all_dependents: all_dependents
         style: style
         style_id: style_id
     }
 }
 
-priv fn preceded_cells(e: Engine, addr: model.CellAddr) -> Vec<model.CellAddr> {
-    let key = active_key(e, addr)
-    let (direct, ranges) = e.graph.precedents(key)
-    let found: Set<model.CellAddr> = Set.new()
-    for a in direct {
-        found.insert(a)
-    }
-    if ranges.len() > 0 {
-        let idx = active_index(e)
-        for r in ranges {
-            for a in e.workbook.sheets[idx].inputs.keys_view() {
-                if model.Range.contains(r, a) {
-                    found.insert(a)
+// Insert every populated cell inside `r` on `sheet` into `found`, walking the
+// sparse column index by (column, row) and skipping cached Empty placeholders.
+priv fn range_populated_keys(
+    e: Engine,
+    sheet: model.SheetId,
+    r: model.Range,
+    mut found: Set<model.CellKey>,
+) {
+    let c_start: u32 = r.start.col
+    let c_end: u32 = r.end.col
+    let row_start: u32 = r.start.row
+    let row_end: u32 = r.end.row
+    let c: u32 = c_start
+    while c <= c_end {
+        let col_key = SheetColKey { sheet: sheet, col: col_of(c) }
+        match e.col_index.cells.get_view(col_key) {
+            .Some(cc) => {
+                let rows: [u32] = cc.rows.view_of()
+                let lo = lower_bound_u32(rows, row_start)
+                let i: u64 = lo
+                while i < rows.len && rows[i] <= row_end {
+                    let v: model.Value = cc.vals[i].clone()
+                    if !(v is .Empty) {
+                        found.insert(model.CellKey { sheet: sheet, addr: addr_of(c, rows[i]) })
+                    }
+                    i += 1
                 }
             }
-            for k in e.values.keys_view() {
-                if k.sheet == e.workbook.active_sheet && model.Range.contains(r, k.addr) {
-                    found.insert(k.addr)
-                }
-            }
+            .None => {}
         }
+        c += 1
+    }
+}
+
+// Cross-sheet precedents of one cell: direct referenced keys plus every
+// populated cell in each subscribed range on its own sheet.
+priv fn preceded_keys(e: Engine, key: model.CellKey) -> Vec<model.CellKey> {
+    let (direct, ranges) = e.graph.precedent_keys(key)
+    let found: Set<model.CellKey> = Set.new()
+    for k in direct {
+        found.insert(k)
+    }
+    for entry in ranges {
+        let sid = entry.0
+        let r = entry.1
+        range_populated_keys(e, sid, r, mut found)
     }
     let out = found.items()
-    out.sort_by { a, b => cmp_addr(a, b) }
+    out.sort_by { a, b => cmp_cell_key(a, b) }
     out
 }
 
 priv fn trace_explain(
     e: Engine,
-    addr: model.CellAddr,
+    key: model.CellKey,
     depth: u64,
     mut steps: Vec<ExplainStep>,
-    mut visited: Set<model.CellAddr>,
+    mut visited: Set<model.CellKey>,
     mut truncated: bool,
 ) {
     if steps.len() >= MAX_EXPLAIN_STEPS || depth > MAX_EXPLAIN_DEPTH {
         truncated = true
         return
     }
-    if visited.contains(addr) {
+    if visited.contains(key) {
         return
     }
-    visited.insert(addr)
-    let input = cell_input(e, addr)
+    visited.insert(key)
+    let input = key_input(e, key)
     let is_formula = input is .Formula(_)
-    let value = cell_value(e, addr)
-    let style = resolved_style(e, addr)
+    let value = key_value(e, key)
+    let style = resolved_style_at(e, key.sheet, key.addr)
     let display = format_value(value, style)
     let error = error_of(value)
     steps.push(ExplainStep {
-        addr: addr
+        sheet: key.sheet
+        sheet_name: sheet_name_by_id(e, key.sheet)
+        addr: key.addr
         depth: depth
         input: input
         value: value
@@ -1838,7 +2019,7 @@ priv fn trace_explain(
         error: error
     })
     if is_formula {
-        let preds = preceded_cells(e, addr)
+        let preds = preceded_keys(e, key)
         for p in preds {
             if visited.contains(p) {
                 continue
@@ -1854,21 +2035,21 @@ priv fn trace_explain(
 
 priv fn find_error_origin(
     e: Engine,
-    addr: model.CellAddr,
+    key: model.CellKey,
     code: model.ErrorCode,
     depth: u64,
-    mut seen: Set<model.CellAddr>,
-) -> model.CellAddr {
+    mut seen: Set<model.CellKey>,
+) -> model.CellKey {
     if depth > MAX_EXPLAIN_DEPTH {
-        return addr
+        return key
     }
-    if seen.contains(addr) {
-        return addr
+    if seen.contains(key) {
+        return key
     }
-    seen.insert(addr)
-    let preds = preceded_cells(e, addr)
+    seen.insert(key)
+    let preds = preceded_keys(e, key)
     for p in preds {
-        match cell_value(e, p) {
+        match key_value(e, p) {
             .Error(e2) => {
                 if e2 == code {
                     return find_error_origin(e, p, code, depth + 1, mut seen)
@@ -1877,38 +2058,48 @@ priv fn find_error_origin(
             _ => {}
         }
     }
-    addr
+    key
 }
 
 pub fn Engine.explain(e: Engine, addr: model.CellAddr) -> ExplainResult {
-    let input = cell_input(e, addr)
-    let value = cell_value(e, addr)
-    let style = resolved_style(e, addr)
+    let key = active_key(e, addr)
+    let input = key_input(e, key)
+    let value = key_value(e, key)
+    let style = resolved_style_at(e, key.sheet, key.addr)
     let display = format_value(value, style)
     let error_opt = error_of(value)
     let error = error_opt
     let error_origin: Option<model.CellAddr> = .None
+    let error_origin_key: Option<SheetCellInfo> = .None
     let error_origin_code: Option<model.ErrorCode> = .None
     match error_opt {
         .Some(code) => {
-            let seen: Set<model.CellAddr> = Set.new()
-            let origin = find_error_origin(e, addr, code, 0, mut seen)
-            error_origin = .Some(origin)
+            let seen: Set<model.CellKey> = Set.new()
+            let origin = find_error_origin(e, key, code, 0, mut seen)
+            error_origin = .Some(origin.addr)
+            error_origin_key = .Some(SheetCellInfo {
+                sheet: origin.sheet
+                sheet_name: sheet_name_by_id(e, origin.sheet)
+                addr: origin.addr
+            })
             error_origin_code = .Some(code)
         }
         .None => {}
     }
     let steps: Vec<ExplainStep> = []
-    let visited: Set<model.CellAddr> = Set.new()
+    let visited: Set<model.CellKey> = Set.new()
     let truncated = false
-    trace_explain(e, addr, 0, mut steps, mut visited, mut truncated)
+    trace_explain(e, key, 0, mut steps, mut visited, mut truncated)
     ExplainResult {
+        sheet: key.sheet
+        sheet_name: sheet_name_by_id(e, key.sheet)
         addr: addr
         input: input
         value: value
         display: display
         error: error
         error_origin: error_origin
+        error_origin_key: error_origin_key
         error_origin_code: error_origin_code
         steps: steps
         truncated: truncated

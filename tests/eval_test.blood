@@ -234,6 +234,36 @@ test "arithmetic operators and coercion" {
     assert t_err(t_eval_empty(huge), model.ErrorCode.Num)
 }
 
+test "exponentiation operator BinaryOp.Pow evaluation and errors" {
+    assert t_eval_empty(t_bin(.Pow, t_num(2.0), t_num(3.0))) == model.Value.Number(8.0)
+    assert t_eval_empty(t_bin(.Pow, t_num(2.0), t_num(-3.0))) == model.Value.Number(0.125)
+    assert t_eval_empty(t_bin(.Pow, t_num(-2.0), t_num(3.0))) == model.Value.Number(-8.0)
+    assert t_eval_empty(t_bin(.Pow, t_num(-2.0), t_num(2.0))) == model.Value.Number(4.0)
+    assert t_eval_empty(t_bin(.Pow, t_num(0.0), t_num(0.0))) == model.Value.Number(1.0)
+    assert t_eval_empty(t_bin(.Pow, t_num(9.0), t_num(0.5))) == model.Value.Number(3.0)
+    assert t_eval_empty(t_bin(.Pow, t_text("2"), t_text("4"))) == model.Value.Number(16.0)
+    assert t_eval_empty(t_bin(.Pow, t_bool(true), t_num(5.0))) == model.Value.Number(1.0)
+    assert t_eval_empty(t_bin(.Pow, t_cell(0, 0), t_num(3.0))) == model.Value.Number(0.0)
+
+    // Parse precedence feeds the evaluator: unary binds tighter, pow is left-assoc.
+    let ctx = EvalContext.new(MapLookup { cells: Map.new() })
+    assert eval_expr(t_parse("=2^3^2"), ctx) == model.Value.Number(64.0)
+    assert eval_expr(t_parse("=-2^2"), ctx) == model.Value.Number(4.0)
+    assert eval_expr(t_parse("=0-2^2"), ctx) == model.Value.Number(-4.0)
+    assert eval_expr(t_parse("=2^-3"), ctx) == model.Value.Number(0.125)
+    assert eval_expr(t_parse("=2*3^2"), ctx) == model.Value.Number(18.0)
+
+    // Edge and error cases.
+    assert t_err(t_eval_empty(t_bin(.Pow, t_num(0.0), t_num(-1.0))), model.ErrorCode.Div0)
+    assert t_err(t_eval_empty(t_bin(.Pow, t_num(-2.0), t_num(0.5))), model.ErrorCode.Num)
+    assert t_err(t_eval_empty(t_bin(.Pow, t_num(1.0e308), t_num(2.0))), model.ErrorCode.Num)
+    assert t_err(t_eval_empty(t_bin(.Pow, t_text("abc"), t_num(2.0))), model.ErrorCode.Value)
+    assert t_err(t_eval_empty(t_bin(.Pow, t_num(2.0), t_text("abc"))), model.ErrorCode.Value)
+    let div0 = t_bin(.Div, t_num(1.0), t_num(0.0))
+    assert t_err(t_eval_empty(t_bin(.Pow, div0, t_num(2.0))), model.ErrorCode.Div0)
+    assert t_err(t_eval_empty(t_bin(.Pow, t_num(2.0), div0)), model.ErrorCode.Div0)
+}
+
 test "text concatenation coercion" {
     assert t_eval_empty(t_bin(.Concat, t_text("a"), t_text("b"))) == model.Value.Text("ab")
     assert t_eval_empty(t_bin(.Concat, t_num(1.0), t_num(2.0))) == model.Value.Text("12")
@@ -307,11 +337,38 @@ test "IF and IFERROR are lazy and catch errors" {
 }
 
 test "function registry is case-insensitive and table-driven" {
-    assert function_count() == 26
+    assert function_count() == 48
     assert lookup_function("SUM") == .Some(.Sum)
     assert lookup_function("sum") == .Some(.Sum)
     assert lookup_function("SuM") == .Some(.Sum)
     assert lookup_function("vLookUp") == .Some(.Vlookup)
+    assert lookup_function("index") == .Some(.Index)
+    assert lookup_function("Match") == .Some(.Match)
+    assert lookup_function("xLookUp") == .Some(.Xlookup)
+    assert lookup_function("npv") == .Some(.Npv)
+    assert lookup_function("Irr") == .Some(.Irr)
+    assert lookup_function("pmt") == .Some(.Pmt)
+    assert lookup_function("Pv") == .Some(.Pv)
+    assert lookup_function("fv") == .Some(.Fv)
+    match find_function("xlookup") {
+        .Some(spec) => {
+            assert spec.name == "XLOOKUP"
+            assert spec.min_args == 3
+            match spec.max_args {
+                .Some(m) => assert m == 6
+                .None => assert false
+            }
+        }
+        .None => assert false
+    }
+    match find_function("npv") {
+        .Some(spec) => {
+            assert spec.name == "NPV"
+            assert spec.min_args == 2
+            assert spec.max_args.is_none()
+        }
+        .None => assert false
+    }
     assert lookup_function("rand") == .None
     assert lookup_function("") == .None
     match find_function("average") {

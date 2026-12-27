@@ -791,6 +791,74 @@ test "commands: width and height validate bounds and set layout" {
     }
 }
 
+test "commands: cross-sheet inspect and explain payloads expose sheet-qualified fields" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+        assert execute(mut s, "sheet-rename Assumptions").diagnostics.len() == 0
+        assert execute(mut s, "set A1 0").diagnostics.len() == 0
+        assert execute(mut s, "sheet-new Model").diagnostics.len() == 0
+        assert execute(mut s, "set B2 \"=10/Assumptions!A1\"").diagnostics.len() == 0
+        assert execute(mut s, "sheet-new Summary").diagnostics.len() == 0
+        assert execute(mut s, "set C3 \"=Model!B2*2\"").diagnostics.len() == 0
+
+        let ins = execute(mut s, "inspect C3")
+        assert ins.diagnostics.len() == 0
+        assert jget_str(ins.payload, "addr") == "C3"
+        assert jget_str(ins.payload, "sheet") == "Summary"
+        assert jget_str(ins.payload, "ref") == "Summary!C3"
+        assert jget_str(ins.payload, "display") == "#DIV/0!"
+        assert jlen(jget(ins.payload, "precedents")) == 0
+        let all_pre = jget(ins.payload, "all_precedents")
+        assert jlen(all_pre) == 1 && jat_str(all_pre, 0) == "Model!B2"
+        assert jlen(jget(ins.payload, "all_ranges")) == 0
+        assert jlen(jget(ins.payload, "all_dependents")) == 0
+
+        assert execute(mut s, "sheet Assumptions").diagnostics.len() == 0
+        let dep = execute(mut s, "inspect A1")
+        assert jget_str(dep.payload, "sheet") == "Assumptions"
+        assert jget_str(dep.payload, "ref") == "Assumptions!A1"
+        assert jlen(jget(dep.payload, "dependents")) == 0
+        let all_dep = jget(dep.payload, "all_dependents")
+        assert jlen(all_dep) == 1 && jat_str(all_dep, 0) == "Model!B2"
+
+        assert execute(mut s, "sheet Summary").diagnostics.len() == 0
+        let ex = execute(mut s, "explain C3")
+        assert ex.diagnostics.len() == 0
+        assert jget_str(ex.payload, "addr") == "C3"
+        assert jget_str(ex.payload, "sheet") == "Summary"
+        assert jget_str(ex.payload, "ref") == "Summary!C3"
+        assert jget_str(ex.payload, "error_origin") == "B2"
+        assert jget_str(ex.payload, "error_origin_ref") == "Model!B2"
+        assert jget_str(ex.payload, "error_origin_code") == "#DIV/0!"
+        let steps = jget(ex.payload, "steps")
+        assert jlen(steps) == 3
+        assert jget_str(jat(steps, 0), "sheet") == "Summary"
+        assert jget_str(jat(steps, 0), "ref") == "Summary!C3"
+        assert jget_str(jat(steps, 0), "addr") == "C3"
+        assert jget_str(jat(steps, 1), "sheet") == "Model"
+        assert jget_str(jat(steps, 1), "ref") == "Model!B2"
+        assert jget_str(jat(steps, 1), "addr") == "B2"
+        assert jget_str(jat(steps, 2), "sheet") == "Assumptions"
+        assert jget_str(jat(steps, 2), "ref") == "Assumptions!A1"
+
+        // Quoted sheet names use single quotes with doubled internal quotes.
+        assert execute(mut s, "sheet-new \"Q1 Data\"").diagnostics.len() == 0
+        assert execute(mut s, "set B4 \"=1/0\"").diagnostics.len() == 0
+        assert execute(mut s, "sheet Summary").diagnostics.len() == 0
+        assert execute(mut s, "set A1 \"=SUM('Q1 Data'!B2:B5)\"").diagnostics.len() == 0
+        let range_ins = execute(mut s, "inspect A1")
+        assert jget_str(range_ins.payload, "ref") == "Summary!A1"
+        let all_ranges = jget(range_ins.payload, "all_ranges")
+        assert jlen(all_ranges) == 1 && jat_str(all_ranges, 0) == "'Q1 Data'!B2:B5"
+        let range_ex = execute(mut s, "explain A1")
+        assert jget_str(range_ex.payload, "error_origin_ref") == "'Q1 Data'!B4"
+        let range_steps = jget(range_ex.payload, "steps")
+        assert jlen(range_steps) == 2
+        assert jget_str(jat(range_steps, 1), "sheet") == "Q1 Data"
+        assert jget_str(jat(range_steps, 1), "ref") == "'Q1 Data'!B4"
+    }
+}
+
 test "commands: inspect and explain payloads expose dependencies, styles and error origins" {
     provide { effects.MockFs } {
         let s = CommandSession.empty()

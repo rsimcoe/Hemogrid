@@ -3,7 +3,7 @@ namespace codec
 // Conformance tests for the frozen `.hemo 1` contract (docs/CONTRACTS.md Section 2).
 
 test "hemo conformance: canonical document parses, writes and is idempotent" {
-    let canonical = "hemo 1\nsheet \"Budget\"\n\nA1: text \"Monthly budget\"\nA2: text \"Rent\"\nB2: number 1200\nB3: formula \"=SUM(B2:B2)\"\nformat B2 currency\nformat B3 currency\nwidth A 24\n"
+    let canonical = "hemo 1\nsheet \"Budget\"\n\nA1: text \"Monthly budget\"\nA2: text \"Rent\"\nB2: number 1200\nB3: formula \"=SUM(B2:B2)\"\nformat B2:B3 currency\nwidth A 24\n"
     let wb = match parse_hemo(canonical) {
         .Ok(v) => v
         .Err(_) => {
@@ -81,6 +81,28 @@ test "hemo conformance: multi-sheet document parses, writes and is idempotent" {
     assert wb.active_sheet == 0
     assert write_hemo(wb) == canonical
     let reparsed = match parse_hemo(write_hemo(wb)) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    assert reparsed == wb
+    assert write_hemo(reparsed) == canonical
+}
+
+test "hemo conformance: format declarations coalesce canonically and stay idempotent" {
+    let per_cell = "hemo 1\nsheet \"S\"\nformat A1 currency\nformat A2 currency\nformat A1 bold\nformat B1 bold\nformat A2 bold\nformat B2 bold\n"
+    let canonical = "hemo 1\nsheet \"S\"\n\nformat A1:A2 currency\nformat A1:B2 bold\n"
+    let wb = match parse_hemo(per_cell) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    assert write_hemo(wb) == canonical
+    let reparsed = match parse_hemo(canonical) {
         .Ok(v) => v
         .Err(_) => {
             assert false

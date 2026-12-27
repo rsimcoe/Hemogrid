@@ -1,0 +1,669 @@
+namespace tests.conformance.finmodel
+
+// Task P15C: Golden 3-statement + 5-year DCF conformance evaluation.
+// The inline `.hemo 1` fixture below builds a complete five-sheet model
+// (Assumptions, IncomeStatement, BalanceSheet, CashFlow, DCF) using the Phase
+// 15 function set: `^` exponentiation, DATE/EOMONTH/YEAR date serials, PMT
+// debt amortisation, NPV/IRR valuation, and INDEX/MATCH/XLOOKUP summaries.
+// All expected numbers were independently verified analytically:
+// - Base revenue 2,000,000, growth 10%, COGS 40%, OpEx 25%, tax 25%,
+//   CapEx 8%, D&A 6%, debt 1,500,000 at 6% over 6 years (PMT 305043.942712343),
+//   initial cash 600,000, initial PP&E 1,400,000, common equity 500,000,
+//   WACC 10%, terminal growth 2.5%.
+// - Base Enterprise Value = 7,373,333.33333333 (NPV 1,975,000.00 +
+//   PV of Terminal Value 5,398,333.33333333, Terminal Value 8,694,069.816666665).
+// - Base Equity IRR on outlay -500,000 plus equity cash flows
+//   [151956.057287657, 192180.39814697194, 236556.1994578456,
+//    285506.348847372, 339496.4872002696] = 0.32649266788944076.
+// - Sensitivity: growth 12% -> EV 7,992,638.782451108;
+//   growth 12% + WACC 11% -> EV 7,010,720.28469894.
+// - With WACC = terminal growth (0.025), DCF!B8 divides by zero and
+//   DCF!B10 Enterprise Value becomes #DIV/0! with error origin DCF!B8.
+
+priv fn fm_addr(s: str) -> model.CellAddr {
+    match model.parse_cell_addr(s) {
+        .Ok(a) => a
+        .Err(_) => {
+            assert false
+            model.CellAddr { col: 0, row: 0 }
+        }
+    }
+}
+
+priv fn fm_sheet(index: u32) -> model.SheetId {
+    match model.SheetId.check(index) {
+        .Some(v) => v
+        .None => {
+            assert false
+            let z: model.SheetId = 0
+            z
+        }
+    }
+}
+
+priv fn fm_at(e: engine.Engine, sheet: model.SheetId, at: str) -> model.Value {
+    let key = model.CellKey { sheet: sheet, addr: fm_addr(at) }
+    match e.values.get_cloned(key) {
+        .Some(v) => v
+        .None => model.Value.Empty
+    }
+}
+
+priv fn fm_close(v: model.Value, want: f64, tol: f64) -> bool {
+    match v {
+        model.Value.Number(n) => std.f64.abs(n - want) <= tol
+        _ => false
+    }
+}
+
+priv fn fm_num_of(v: model.Value) -> f64 {
+    match v {
+        model.Value.Number(n) => n
+        _ => {
+            assert false
+            0.0
+        }
+    }
+}
+
+priv fn fm_value_bits_eq(a: model.Value, b: model.Value) -> bool {
+    match a {
+        .Empty => match b {
+            .Empty => true
+            _ => false
+        }
+        .Number(x) => match b {
+            .Number(y) => std.f64.to_bits(x) == std.f64.to_bits(y)
+            _ => false
+        }
+        .Text(x) => match b {
+            .Text(y) => x == y
+            _ => false
+        }
+        .Bool(x) => match b {
+            .Bool(y) => x == y
+            _ => false
+        }
+        .Error(x) => match b {
+            .Error(y) => x == y
+            _ => false
+        }
+    }
+}
+
+priv fn fm_values_bit_equal(
+    a: Map<model.CellKey, model.Value>,
+    b: Map<model.CellKey, model.Value>,
+) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for k in a.keys_view() {
+        let av = match a.get_cloned(k) {
+            .Some(x) => x
+            .None => return false
+        }
+        let bv = match b.get_cloned(k) {
+            .Some(x) => x
+            .None => return false
+        }
+        if !fm_value_bits_eq(av, bv) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn fm_use_sheet(mut e: engine.Engine, index: u32) {
+    match engine.select_sheet(mut e, fm_sheet(index)) {
+        .Ok(_) => {}
+        .Err(_) => assert false
+    }
+}
+
+priv fn fm_assert_tieout(e: engine.Engine, bs: model.SheetId) {
+    assert fm_close(fm_at(e, bs, "B9"), 0.0, 1.0e-9)
+    assert fm_close(fm_at(e, bs, "C9"), 0.0, 1.0e-9)
+    assert fm_close(fm_at(e, bs, "D9"), 0.0, 1.0e-9)
+    assert fm_close(fm_at(e, bs, "E9"), 0.0, 1.0e-9)
+    assert fm_close(fm_at(e, bs, "F9"), 0.0, 1.0e-9)
+}
+
+priv fn fm_assert_full_parity(e: engine.Engine) {
+    let full = engine.Engine.new(e.workbook.clone())
+    assert fm_values_bit_equal(e.values, full.values)
+}
+
+priv fn fm_load_engine() -> engine.Engine {
+    let wb = match codec.parse_hemo(fm_fixture()) {
+        .Ok(w) => w
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    let (e, diags) = engine.Engine.from_workbook(wb)
+    assert diags.len() == 0
+    e
+}
+
+priv fn fm_fixture() -> str {
+    let out: str = "hemo 1\n"
+
+    // --- Assumptions -------------------------------------------------------
+    std.text.push(mut out, "sheet \"Assumptions\"\n\n")
+    std.text.push(mut out, "A1: text \"Assumption\"\n")
+    std.text.push(mut out, "B1: text \"Value\"\n")
+    std.text.push(mut out, "A2: text \"Base Revenue\"\n")
+    std.text.push(mut out, "B2: number 2000000\n")
+    std.text.push(mut out, "A3: text \"Revenue Growth\"\n")
+    std.text.push(mut out, "B3: number 0.1\n")
+    std.text.push(mut out, "A4: text \"COGS % of Revenue\"\n")
+    std.text.push(mut out, "B4: number 0.4\n")
+    std.text.push(mut out, "A5: text \"OpEx % of Revenue\"\n")
+    std.text.push(mut out, "B5: number 0.25\n")
+    std.text.push(mut out, "A6: text \"Tax Rate\"\n")
+    std.text.push(mut out, "B6: number 0.25\n")
+    std.text.push(mut out, "A7: text \"CapEx % of Revenue\"\n")
+    std.text.push(mut out, "B7: number 0.08\n")
+    std.text.push(mut out, "A8: text \"D&A % of Revenue\"\n")
+    std.text.push(mut out, "B8: number 0.06\n")
+    std.text.push(mut out, "A9: text \"Debt Balance\"\n")
+    std.text.push(mut out, "B9: number 1500000\n")
+    std.text.push(mut out, "A10: text \"Interest Rate\"\n")
+    std.text.push(mut out, "B10: number 0.06\n")
+    std.text.push(mut out, "A11: text \"Loan Term (Years)\"\n")
+    std.text.push(mut out, "B11: number 6\n")
+    std.text.push(mut out, "A12: text \"WACC\"\n")
+    std.text.push(mut out, "B12: number 0.1\n")
+    std.text.push(mut out, "A13: text \"Terminal Growth Rate\"\n")
+    std.text.push(mut out, "B13: number 0.025\n")
+    std.text.push(mut out, "A14: text \"Start Date\"\n")
+    std.text.push(mut out, "B14: formula \"=DATE(2026,12,31)\"\n")
+    std.text.push(mut out, "A15: text \"Initial Cash\"\n")
+    std.text.push(mut out, "B15: number 600000\n")
+    std.text.push(mut out, "A16: text \"Initial PP&E\"\n")
+    std.text.push(mut out, "B16: number 1400000\n")
+    std.text.push(mut out, "A17: text \"Common Equity\"\n")
+    std.text.push(mut out, "B17: formula \"=B15+B16-B9\"\n")
+    std.text.push(mut out, "format B2 currency\n")
+    std.text.push(mut out, "format B3:B8 percent\n")
+    std.text.push(mut out, "format B9 currency\n")
+    std.text.push(mut out, "format B10:B13 percent\n")
+    std.text.push(mut out, "format B15:B17 currency\n")
+
+    // --- IncomeStatement ---------------------------------------------------
+    std.text.push(mut out, "\nsheet \"IncomeStatement\"\n\n")
+    std.text.push(mut out, "A1: text \"Line Item\"\n")
+    std.text.push(mut out, "B1: formula \"=YEAR(EOMONTH(Assumptions!$$B$$14,0))\"\n")
+    std.text.push(mut out, "C1: formula \"=YEAR(EOMONTH(Assumptions!$$B$$14,12))\"\n")
+    std.text.push(mut out, "D1: formula \"=YEAR(EOMONTH(Assumptions!$$B$$14,24))\"\n")
+    std.text.push(mut out, "E1: formula \"=YEAR(EOMONTH(Assumptions!$$B$$14,36))\"\n")
+    std.text.push(mut out, "F1: formula \"=YEAR(EOMONTH(Assumptions!$$B$$14,48))\"\n")
+    std.text.push(mut out, "A2: text \"Revenue\"\n")
+    std.text.push(mut out, "B2: formula \"=Assumptions!$$B$$2*(1+Assumptions!$$B$$3)^1\"\n")
+    std.text.push(mut out, "C2: formula \"=Assumptions!$$B$$2*(1+Assumptions!$$B$$3)^2\"\n")
+    std.text.push(mut out, "D2: formula \"=Assumptions!$$B$$2*(1+Assumptions!$$B$$3)^3\"\n")
+    std.text.push(mut out, "E2: formula \"=Assumptions!$$B$$2*(1+Assumptions!$$B$$3)^4\"\n")
+    std.text.push(mut out, "F2: formula \"=Assumptions!$$B$$2*(1+Assumptions!$$B$$3)^5\"\n")
+    std.text.push(mut out, "A3: text \"COGS\"\n")
+    std.text.push(mut out, "B3: formula \"=B2*Assumptions!$$B$$4\"\n")
+    std.text.push(mut out, "C3: formula \"=C2*Assumptions!$$B$$4\"\n")
+    std.text.push(mut out, "D3: formula \"=D2*Assumptions!$$B$$4\"\n")
+    std.text.push(mut out, "E3: formula \"=E2*Assumptions!$$B$$4\"\n")
+    std.text.push(mut out, "F3: formula \"=F2*Assumptions!$$B$$4\"\n")
+    std.text.push(mut out, "A4: text \"Gross Profit\"\n")
+    std.text.push(mut out, "B4: formula \"=B2-B3\"\n")
+    std.text.push(mut out, "C4: formula \"=C2-C3\"\n")
+    std.text.push(mut out, "D4: formula \"=D2-D3\"\n")
+    std.text.push(mut out, "E4: formula \"=E2-E3\"\n")
+    std.text.push(mut out, "F4: formula \"=F2-F3\"\n")
+    std.text.push(mut out, "A5: text \"OpEx\"\n")
+    std.text.push(mut out, "B5: formula \"=B2*Assumptions!$$B$$5\"\n")
+    std.text.push(mut out, "C5: formula \"=C2*Assumptions!$$B$$5\"\n")
+    std.text.push(mut out, "D5: formula \"=D2*Assumptions!$$B$$5\"\n")
+    std.text.push(mut out, "E5: formula \"=E2*Assumptions!$$B$$5\"\n")
+    std.text.push(mut out, "F5: formula \"=F2*Assumptions!$$B$$5\"\n")
+    std.text.push(mut out, "A6: text \"EBITDA\"\n")
+    std.text.push(mut out, "B6: formula \"=B4-B5\"\n")
+    std.text.push(mut out, "C6: formula \"=C4-C5\"\n")
+    std.text.push(mut out, "D6: formula \"=D4-D5\"\n")
+    std.text.push(mut out, "E6: formula \"=E4-E5\"\n")
+    std.text.push(mut out, "F6: formula \"=F4-F5\"\n")
+    std.text.push(mut out, "A7: text \"D&A\"\n")
+    std.text.push(mut out, "B7: formula \"=B2*Assumptions!$$B$$8\"\n")
+    std.text.push(mut out, "C7: formula \"=C2*Assumptions!$$B$$8\"\n")
+    std.text.push(mut out, "D7: formula \"=D2*Assumptions!$$B$$8\"\n")
+    std.text.push(mut out, "E7: formula \"=E2*Assumptions!$$B$$8\"\n")
+    std.text.push(mut out, "F7: formula \"=F2*Assumptions!$$B$$8\"\n")
+    std.text.push(mut out, "A8: text \"EBIT\"\n")
+    std.text.push(mut out, "B8: formula \"=B6-B7\"\n")
+    std.text.push(mut out, "C8: formula \"=C6-C7\"\n")
+    std.text.push(mut out, "D8: formula \"=D6-D7\"\n")
+    std.text.push(mut out, "E8: formula \"=E6-E7\"\n")
+    std.text.push(mut out, "F8: formula \"=F6-F7\"\n")
+    std.text.push(mut out, "A9: text \"Interest Expense\"\n")
+    std.text.push(mut out, "B9: formula \"=Assumptions!$$B$$9*Assumptions!$$B$$10\"\n")
+    std.text.push(mut out, "C9: formula \"=BalanceSheet!B5*Assumptions!$$B$$10\"\n")
+    std.text.push(mut out, "D9: formula \"=BalanceSheet!C5*Assumptions!$$B$$10\"\n")
+    std.text.push(mut out, "E9: formula \"=BalanceSheet!D5*Assumptions!$$B$$10\"\n")
+    std.text.push(mut out, "F9: formula \"=BalanceSheet!E5*Assumptions!$$B$$10\"\n")
+    std.text.push(mut out, "A10: text \"EBT\"\n")
+    std.text.push(mut out, "B10: formula \"=B8-B9\"\n")
+    std.text.push(mut out, "C10: formula \"=C8-C9\"\n")
+    std.text.push(mut out, "D10: formula \"=D8-D9\"\n")
+    std.text.push(mut out, "E10: formula \"=E8-E9\"\n")
+    std.text.push(mut out, "F10: formula \"=F8-F9\"\n")
+    std.text.push(mut out, "A11: text \"Taxes\"\n")
+    std.text.push(mut out, "B11: formula \"=B10*Assumptions!$$B$$6\"\n")
+    std.text.push(mut out, "C11: formula \"=C10*Assumptions!$$B$$6\"\n")
+    std.text.push(mut out, "D11: formula \"=D10*Assumptions!$$B$$6\"\n")
+    std.text.push(mut out, "E11: formula \"=E10*Assumptions!$$B$$6\"\n")
+    std.text.push(mut out, "F11: formula \"=F10*Assumptions!$$B$$6\"\n")
+    std.text.push(mut out, "A12: text \"Net Income\"\n")
+    std.text.push(mut out, "B12: formula \"=B10-B11\"\n")
+    std.text.push(mut out, "C12: formula \"=C10-C11\"\n")
+    std.text.push(mut out, "D12: formula \"=D10-D11\"\n")
+    std.text.push(mut out, "E12: formula \"=E10-E11\"\n")
+    std.text.push(mut out, "F12: formula \"=F10-F11\"\n")
+    std.text.push(mut out, "format B2:F2 currency\n")
+    std.text.push(mut out, "format B3:F12 currency\n")
+
+    // --- BalanceSheet ------------------------------------------------------
+    std.text.push(mut out, "\nsheet \"BalanceSheet\"\n\n")
+    std.text.push(mut out, "A1: text \"Line Item\"\n")
+    std.text.push(mut out, "B1: formula \"=IncomeStatement!B1\"\n")
+    std.text.push(mut out, "C1: formula \"=IncomeStatement!C1\"\n")
+    std.text.push(mut out, "D1: formula \"=IncomeStatement!D1\"\n")
+    std.text.push(mut out, "E1: formula \"=IncomeStatement!E1\"\n")
+    std.text.push(mut out, "F1: formula \"=IncomeStatement!F1\"\n")
+    std.text.push(mut out, "A2: text \"Cash\"\n")
+    std.text.push(mut out, "B2: formula \"=CashFlow!B10\"\n")
+    std.text.push(mut out, "C2: formula \"=CashFlow!C10\"\n")
+    std.text.push(mut out, "D2: formula \"=CashFlow!D10\"\n")
+    std.text.push(mut out, "E2: formula \"=CashFlow!E10\"\n")
+    std.text.push(mut out, "F2: formula \"=CashFlow!F10\"\n")
+    std.text.push(mut out, "A3: text \"PP&E\"\n")
+    std.text.push(mut out, "B3: formula \"=Assumptions!$$B$$16+IncomeStatement!B2*Assumptions!$$B$$7-IncomeStatement!B7\"\n")
+    std.text.push(mut out, "C3: formula \"=B3+IncomeStatement!C2*Assumptions!$$B$$7-IncomeStatement!C7\"\n")
+    std.text.push(mut out, "D3: formula \"=C3+IncomeStatement!D2*Assumptions!$$B$$7-IncomeStatement!D7\"\n")
+    std.text.push(mut out, "E3: formula \"=D3+IncomeStatement!E2*Assumptions!$$B$$7-IncomeStatement!E7\"\n")
+    std.text.push(mut out, "F3: formula \"=E3+IncomeStatement!F2*Assumptions!$$B$$7-IncomeStatement!F7\"\n")
+    std.text.push(mut out, "A4: text \"Total Assets\"\n")
+    std.text.push(mut out, "B4: formula \"=B2+B3\"\n")
+    std.text.push(mut out, "C4: formula \"=C2+C3\"\n")
+    std.text.push(mut out, "D4: formula \"=D2+D3\"\n")
+    std.text.push(mut out, "E4: formula \"=E2+E3\"\n")
+    std.text.push(mut out, "F4: formula \"=F2+F3\"\n")
+    std.text.push(mut out, "A5: text \"Debt\"\n")
+    std.text.push(mut out, "B5: formula \"=Assumptions!$$B$$9+CashFlow!B7\"\n")
+    std.text.push(mut out, "C5: formula \"=B5+CashFlow!C7\"\n")
+    std.text.push(mut out, "D5: formula \"=C5+CashFlow!D7\"\n")
+    std.text.push(mut out, "E5: formula \"=D5+CashFlow!E7\"\n")
+    std.text.push(mut out, "F5: formula \"=E5+CashFlow!F7\"\n")
+    std.text.push(mut out, "A6: text \"Common Equity\"\n")
+    std.text.push(mut out, "B6: formula \"=Assumptions!$$B$$17\"\n")
+    std.text.push(mut out, "C6: formula \"=Assumptions!$$B$$17\"\n")
+    std.text.push(mut out, "D6: formula \"=Assumptions!$$B$$17\"\n")
+    std.text.push(mut out, "E6: formula \"=Assumptions!$$B$$17\"\n")
+    std.text.push(mut out, "F6: formula \"=Assumptions!$$B$$17\"\n")
+    std.text.push(mut out, "A7: text \"Retained Earnings\"\n")
+    std.text.push(mut out, "B7: formula \"=IncomeStatement!B12\"\n")
+    std.text.push(mut out, "C7: formula \"=B7+IncomeStatement!C12\"\n")
+    std.text.push(mut out, "D7: formula \"=C7+IncomeStatement!D12\"\n")
+    std.text.push(mut out, "E7: formula \"=D7+IncomeStatement!E12\"\n")
+    std.text.push(mut out, "F7: formula \"=E7+IncomeStatement!F12\"\n")
+    std.text.push(mut out, "A8: text \"Total Liabilities and Equity\"\n")
+    std.text.push(mut out, "B8: formula \"=B5+B6+B7\"\n")
+    std.text.push(mut out, "C8: formula \"=C5+C6+C7\"\n")
+    std.text.push(mut out, "D8: formula \"=D5+D6+D7\"\n")
+    std.text.push(mut out, "E8: formula \"=E5+E6+E7\"\n")
+    std.text.push(mut out, "F8: formula \"=F5+F6+F7\"\n")
+    std.text.push(mut out, "A9: text \"Balance Check\"\n")
+    std.text.push(mut out, "B9: formula \"=ROUND(B4-B8,6)\"\n")
+    std.text.push(mut out, "C9: formula \"=ROUND(C4-C8,6)\"\n")
+    std.text.push(mut out, "D9: formula \"=ROUND(D4-D8,6)\"\n")
+    std.text.push(mut out, "E9: formula \"=ROUND(E4-E8,6)\"\n")
+    std.text.push(mut out, "F9: formula \"=ROUND(F4-F8,6)\"\n")
+    std.text.push(mut out, "format B2:F9 currency\n")
+
+    // --- CashFlow ----------------------------------------------------------
+    std.text.push(mut out, "\nsheet \"CashFlow\"\n\n")
+    std.text.push(mut out, "A1: text \"Line Item\"\n")
+    std.text.push(mut out, "B1: formula \"=IncomeStatement!B1\"\n")
+    std.text.push(mut out, "C1: formula \"=IncomeStatement!C1\"\n")
+    std.text.push(mut out, "D1: formula \"=IncomeStatement!D1\"\n")
+    std.text.push(mut out, "E1: formula \"=IncomeStatement!E1\"\n")
+    std.text.push(mut out, "F1: formula \"=IncomeStatement!F1\"\n")
+    std.text.push(mut out, "A2: text \"Net Income\"\n")
+    std.text.push(mut out, "B2: formula \"=IncomeStatement!B12\"\n")
+    std.text.push(mut out, "C2: formula \"=IncomeStatement!C12\"\n")
+    std.text.push(mut out, "D2: formula \"=IncomeStatement!D12\"\n")
+    std.text.push(mut out, "E2: formula \"=IncomeStatement!E12\"\n")
+    std.text.push(mut out, "F2: formula \"=IncomeStatement!F12\"\n")
+    std.text.push(mut out, "A3: text \"D&A\"\n")
+    std.text.push(mut out, "B3: formula \"=IncomeStatement!B7\"\n")
+    std.text.push(mut out, "C3: formula \"=IncomeStatement!C7\"\n")
+    std.text.push(mut out, "D3: formula \"=IncomeStatement!D7\"\n")
+    std.text.push(mut out, "E3: formula \"=IncomeStatement!E7\"\n")
+    std.text.push(mut out, "F3: formula \"=IncomeStatement!F7\"\n")
+    std.text.push(mut out, "A4: text \"CFO\"\n")
+    std.text.push(mut out, "B4: formula \"=B2+B3\"\n")
+    std.text.push(mut out, "C4: formula \"=C2+C3\"\n")
+    std.text.push(mut out, "D4: formula \"=D2+D3\"\n")
+    std.text.push(mut out, "E4: formula \"=E2+E3\"\n")
+    std.text.push(mut out, "F4: formula \"=F2+F3\"\n")
+    std.text.push(mut out, "A5: text \"CapEx\"\n")
+    std.text.push(mut out, "B5: formula \"=IncomeStatement!B2*Assumptions!$$B$$7\"\n")
+    std.text.push(mut out, "C5: formula \"=IncomeStatement!C2*Assumptions!$$B$$7\"\n")
+    std.text.push(mut out, "D5: formula \"=IncomeStatement!D2*Assumptions!$$B$$7\"\n")
+    std.text.push(mut out, "E5: formula \"=IncomeStatement!E2*Assumptions!$$B$$7\"\n")
+    std.text.push(mut out, "F5: formula \"=IncomeStatement!F2*Assumptions!$$B$$7\"\n")
+    std.text.push(mut out, "A6: text \"CFI\"\n")
+    std.text.push(mut out, "B6: formula \"=-B5\"\n")
+    std.text.push(mut out, "C6: formula \"=-C5\"\n")
+    std.text.push(mut out, "D6: formula \"=-D5\"\n")
+    std.text.push(mut out, "E6: formula \"=-E5\"\n")
+    std.text.push(mut out, "F6: formula \"=-F5\"\n")
+    std.text.push(mut out, "A7: text \"Debt Principal Repayment\"\n")
+    std.text.push(mut out, "B7: formula \"=IncomeStatement!B9-PMT(Assumptions!$$B$$10,Assumptions!$$B$$11,-Assumptions!$$B$$9)\"\n")
+    std.text.push(mut out, "C7: formula \"=IncomeStatement!C9-PMT(Assumptions!$$B$$10,Assumptions!$$B$$11,-Assumptions!$$B$$9)\"\n")
+    std.text.push(mut out, "D7: formula \"=IncomeStatement!D9-PMT(Assumptions!$$B$$10,Assumptions!$$B$$11,-Assumptions!$$B$$9)\"\n")
+    std.text.push(mut out, "E7: formula \"=IncomeStatement!E9-PMT(Assumptions!$$B$$10,Assumptions!$$B$$11,-Assumptions!$$B$$9)\"\n")
+    std.text.push(mut out, "F7: formula \"=IncomeStatement!F9-PMT(Assumptions!$$B$$10,Assumptions!$$B$$11,-Assumptions!$$B$$9)\"\n")
+    std.text.push(mut out, "A8: text \"CFF\"\n")
+    std.text.push(mut out, "B8: formula \"=B7\"\n")
+    std.text.push(mut out, "C8: formula \"=C7\"\n")
+    std.text.push(mut out, "D8: formula \"=D7\"\n")
+    std.text.push(mut out, "E8: formula \"=E7\"\n")
+    std.text.push(mut out, "F8: formula \"=F7\"\n")
+    std.text.push(mut out, "A9: text \"Beginning Cash\"\n")
+    std.text.push(mut out, "B9: formula \"=Assumptions!$$B$$15\"\n")
+    std.text.push(mut out, "C9: formula \"=B10\"\n")
+    std.text.push(mut out, "D9: formula \"=C10\"\n")
+    std.text.push(mut out, "E9: formula \"=D10\"\n")
+    std.text.push(mut out, "F9: formula \"=E10\"\n")
+    std.text.push(mut out, "A10: text \"Ending Cash\"\n")
+    std.text.push(mut out, "B10: formula \"=B9+B4+B6+B8\"\n")
+    std.text.push(mut out, "C10: formula \"=C9+C4+C6+C8\"\n")
+    std.text.push(mut out, "D10: formula \"=D9+D4+D6+D8\"\n")
+    std.text.push(mut out, "E10: formula \"=E9+E4+E6+E8\"\n")
+    std.text.push(mut out, "F10: formula \"=F9+F4+F6+F8\"\n")
+    std.text.push(mut out, "format B2:F10 currency\n")
+
+    // --- DCF ---------------------------------------------------------------
+    std.text.push(mut out, "\nsheet \"DCF\"\n\n")
+    std.text.push(mut out, "A1: text \"DCF\"\n")
+    std.text.push(mut out, "B1: formula \"=IncomeStatement!B1\"\n")
+    std.text.push(mut out, "C1: formula \"=IncomeStatement!C1\"\n")
+    std.text.push(mut out, "D1: formula \"=IncomeStatement!D1\"\n")
+    std.text.push(mut out, "E1: formula \"=IncomeStatement!E1\"\n")
+    std.text.push(mut out, "F1: formula \"=IncomeStatement!F1\"\n")
+    std.text.push(mut out, "A2: text \"Unlevered FCF\"\n")
+    std.text.push(mut out, "B2: formula \"=IncomeStatement!B8*(1-Assumptions!$$B$$6)+IncomeStatement!B7-IncomeStatement!B2*Assumptions!$$B$$7\"\n")
+    std.text.push(mut out, "C2: formula \"=IncomeStatement!C8*(1-Assumptions!$$B$$6)+IncomeStatement!C7-IncomeStatement!C2*Assumptions!$$B$$7\"\n")
+    std.text.push(mut out, "D2: formula \"=IncomeStatement!D8*(1-Assumptions!$$B$$6)+IncomeStatement!D7-IncomeStatement!D2*Assumptions!$$B$$7\"\n")
+    std.text.push(mut out, "E2: formula \"=IncomeStatement!E8*(1-Assumptions!$$B$$6)+IncomeStatement!E7-IncomeStatement!E2*Assumptions!$$B$$7\"\n")
+    std.text.push(mut out, "F2: formula \"=IncomeStatement!F8*(1-Assumptions!$$B$$6)+IncomeStatement!F7-IncomeStatement!F2*Assumptions!$$B$$7\"\n")
+    std.text.push(mut out, "A3: text \"Discount Factor\"\n")
+    std.text.push(mut out, "B3: formula \"=1/(1+Assumptions!$$B$$12)^1\"\n")
+    std.text.push(mut out, "C3: formula \"=1/(1+Assumptions!$$B$$12)^2\"\n")
+    std.text.push(mut out, "D3: formula \"=1/(1+Assumptions!$$B$$12)^3\"\n")
+    std.text.push(mut out, "E3: formula \"=1/(1+Assumptions!$$B$$12)^4\"\n")
+    std.text.push(mut out, "F3: formula \"=1/(1+Assumptions!$$B$$12)^5\"\n")
+    std.text.push(mut out, "A4: text \"PV of FCF\"\n")
+    std.text.push(mut out, "B4: formula \"=B2*B3\"\n")
+    std.text.push(mut out, "C4: formula \"=C2*C3\"\n")
+    std.text.push(mut out, "D4: formula \"=D2*D3\"\n")
+    std.text.push(mut out, "E4: formula \"=E2*E3\"\n")
+    std.text.push(mut out, "F4: formula \"=F2*F3\"\n")
+    std.text.push(mut out, "A6: text \"Sum PV of FCF\"\n")
+    std.text.push(mut out, "B6: formula \"=SUM(B4:F4)\"\n")
+    std.text.push(mut out, "A7: text \"NPV of FCF\"\n")
+    std.text.push(mut out, "B7: formula \"=NPV(Assumptions!$$B$$12,B2:F2)\"\n")
+    std.text.push(mut out, "A8: text \"Terminal Value\"\n")
+    std.text.push(mut out, "B8: formula \"=F2*(1+Assumptions!$$B$$13)/(Assumptions!$$B$$12-Assumptions!$$B$$13)\"\n")
+    std.text.push(mut out, "A9: text \"PV of Terminal Value\"\n")
+    std.text.push(mut out, "B9: formula \"=B8/(1+Assumptions!$$B$$12)^5\"\n")
+    std.text.push(mut out, "A10: text \"Enterprise Value\"\n")
+    std.text.push(mut out, "B10: formula \"=B7+B9\"\n")
+    std.text.push(mut out, "A11: text \"Equity Cash Flow (t0..t5)\"\n")
+    std.text.push(mut out, "B11: formula \"=-Assumptions!$$B$$17\"\n")
+    std.text.push(mut out, "C11: formula \"=CashFlow!B4+CashFlow!B6+CashFlow!B8\"\n")
+    std.text.push(mut out, "D11: formula \"=CashFlow!C4+CashFlow!C6+CashFlow!C8\"\n")
+    std.text.push(mut out, "E11: formula \"=CashFlow!D4+CashFlow!D6+CashFlow!D8\"\n")
+    std.text.push(mut out, "F11: formula \"=CashFlow!E4+CashFlow!E6+CashFlow!E8\"\n")
+    std.text.push(mut out, "G11: formula \"=CashFlow!F4+CashFlow!F6+CashFlow!F8\"\n")
+    std.text.push(mut out, "A12: text \"Equity IRR\"\n")
+    std.text.push(mut out, "B12: formula \"=IRR(B11:G11)\"\n")
+    std.text.push(mut out, "A14: text \"Metric\"\n")
+    std.text.push(mut out, "B14: text \"Value\"\n")
+    std.text.push(mut out, "A15: text \"NPV of FCF\"\n")
+    std.text.push(mut out, "B15: formula \"=B7\"\n")
+    std.text.push(mut out, "A16: text \"PV of Terminal Value\"\n")
+    std.text.push(mut out, "B16: formula \"=B9\"\n")
+    std.text.push(mut out, "A17: text \"Enterprise Value\"\n")
+    std.text.push(mut out, "B17: formula \"=B10\"\n")
+    std.text.push(mut out, "A18: text \"Equity IRR\"\n")
+    std.text.push(mut out, "B18: formula \"=B12\"\n")
+    std.text.push(mut out, "A19: text \"Terminal Value\"\n")
+    std.text.push(mut out, "B19: formula \"=B8\"\n")
+    std.text.push(mut out, "A21: text \"Lookup Metric\"\n")
+    std.text.push(mut out, "B21: text \"Selected Value\"\n")
+    std.text.push(mut out, "C21: text \"Row Index\"\n")
+    std.text.push(mut out, "A22: text \"Enterprise Value\"\n")
+    std.text.push(mut out, "B22: formula \"=XLOOKUP(A22,A15:A19,B15:B19)\"\n")
+    std.text.push(mut out, "C22: formula \"=MATCH(A22,A15:A19,0)\"\n")
+    std.text.push(mut out, "A23: text \"Equity IRR\"\n")
+    std.text.push(mut out, "B23: formula \"=XLOOKUP(A23,A15:A19,B15:B19)\"\n")
+    std.text.push(mut out, "C23: formula \"=MATCH(A23,A15:A19,0)\"\n")
+    std.text.push(mut out, "A24: text \"Terminal Value\"\n")
+    std.text.push(mut out, "B24: formula \"=INDEX(B15:B19,MATCH(A24,A15:A19,0))\"\n")
+    std.text.push(mut out, "C24: formula \"=INDEX(A15:A19,MATCH(A24,A15:A19,0))\"\n")
+    std.text.push(mut out, "format B2:F4 currency\n")
+    std.text.push(mut out, "format B6:B10 currency\n")
+    std.text.push(mut out, "format B11:G11 currency\n")
+    std.text.push(mut out, "format B15:B19 number:4\n")
+    std.text.push(mut out, "format B22:B24 number:4\n")
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 1. Load, 3-statement tie-out, DCF analytics and lookup summary
+// ---------------------------------------------------------------------------
+
+test "finmodel conformance: golden 3-statement DCF loads, ties out and matches analytic values" {
+    let wb = match codec.parse_hemo(fm_fixture()) {
+        .Ok(w) => w
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    let loaded = engine.Engine.from_workbook(wb)
+    let e = loaded.0
+    let diags = loaded.1
+    assert diags.len() == 0
+    assert engine.sheet_names(e).len() == 5
+
+    let assumptions = fm_sheet(0)
+    let is_sheet = fm_sheet(1)
+    let bs = fm_sheet(2)
+
+    // Start date serial anchor (2026-12-31) and dynamic year headers.
+    assert fm_at(e, assumptions, "B14") == model.Value.Number(46387.0)
+    assert fm_at(e, is_sheet, "B1") == model.Value.Number(2026.0)
+    assert fm_at(e, is_sheet, "C1") == model.Value.Number(2027.0)
+    assert fm_at(e, is_sheet, "D1") == model.Value.Number(2028.0)
+    assert fm_at(e, is_sheet, "E1") == model.Value.Number(2029.0)
+    assert fm_at(e, is_sheet, "F1") == model.Value.Number(2030.0)
+
+    // Balance sheet ties out exactly (rounded to 6 decimals) in all 5 years.
+    fm_assert_tieout(e, bs)
+
+    let dcf = fm_sheet(4)
+    // Independently derived DCF values (1e-4 tolerance).
+    assert fm_close(fm_at(e, dcf, "B6"), 1975000.0, 1.0e-4)
+    assert fm_close(fm_at(e, dcf, "B7"), 1974999.9999999998, 1.0e-4)
+    assert fm_close(fm_at(e, dcf, "B8"), 8694069.816666665, 1.0e-4)
+    assert fm_close(fm_at(e, dcf, "B9"), 5398333.33333333, 1.0e-4)
+    assert fm_close(fm_at(e, dcf, "B10"), 7373333.33333333, 1.0e-4)
+    assert fm_close(fm_at(e, dcf, "B12"), 0.32649266788944076, 1.0e-4)
+
+    // INDEX/MATCH and XLOOKUP summary table pulls metrics by line-item name.
+    assert fm_close(fm_at(e, dcf, "B15"), 1974999.9999999998, 1.0e-4)
+    assert fm_close(fm_at(e, dcf, "B17"), 7373333.33333333, 1.0e-4)
+    assert fm_close(fm_at(e, dcf, "B18"), 0.32649266788944076, 1.0e-4)
+    assert fm_close(fm_at(e, dcf, "B19"), 8694069.816666665, 1.0e-4)
+    assert fm_close(fm_at(e, dcf, "B22"), 7373333.33333333, 1.0e-4)
+    assert fm_at(e, dcf, "C22") == model.Value.Number(3.0)
+    assert fm_close(fm_at(e, dcf, "B23"), 0.32649266788944076, 1.0e-4)
+    assert fm_at(e, dcf, "C23") == model.Value.Number(4.0)
+    assert fm_close(fm_at(e, dcf, "B24"), 8694069.816666665, 1.0e-4)
+    assert fm_at(e, dcf, "C24") == model.Value.Text("Terminal Value")
+}
+
+// ---------------------------------------------------------------------------
+// 2. Live sensitivity: growth and WACC mutations, tie-out and full parity
+// ---------------------------------------------------------------------------
+
+test "finmodel conformance: live sensitivity mutations preserve tie-out and match fresh full recalc bit-for-bit" {
+    let e = fm_load_engine()
+    let bs = fm_sheet(2)
+    let dcf = fm_sheet(4)
+    fm_assert_tieout(e, bs)
+    let base_ev = fm_num_of(fm_at(e, dcf, "B10"))
+    assert fm_close(model.Value.Number(base_ev), 7373333.33333333, 1.0e-4)
+
+    // Mutate Assumptions!B3 (revenue growth) 10% -> 12% incrementally.
+    fm_use_sheet(mut e, 0)
+    let res1 = engine.set_input(mut e, fm_addr("B3"), model.CellInput.Number(0.12))
+    assert res1.committed
+    assert res1.diagnostics.len() == 0
+    fm_assert_tieout(e, bs)
+    let ev_growth = fm_num_of(fm_at(e, dcf, "B10"))
+    assert ev_growth > base_ev
+    assert fm_close(model.Value.Number(ev_growth), 7992638.782451108, 1.0e-4)
+    fm_assert_full_parity(e)
+
+    // Mutate Assumptions!B12 (WACC) 10% -> 11% incrementally.
+    let res2 = engine.set_input(mut e, fm_addr("B12"), model.CellInput.Number(0.11))
+    assert res2.committed
+    assert res2.diagnostics.len() == 0
+    fm_assert_tieout(e, bs)
+    let ev_wacc = fm_num_of(fm_at(e, dcf, "B10"))
+    assert ev_wacc < ev_growth
+    assert fm_close(model.Value.Number(ev_wacc), 7010720.28469894, 1.0e-4)
+    fm_assert_full_parity(e)
+}
+
+// ---------------------------------------------------------------------------
+// 3. Cross-sheet explain, including injected WACC = g #DIV/0! error origin
+// ---------------------------------------------------------------------------
+
+test "finmodel conformance: cross-sheet explain traces clean EV and WACC=g error origin" {
+    let e = fm_load_engine()
+    fm_use_sheet(mut e, 4) // DCF
+
+    // Clean Enterprise Value explains across DCF, Assumptions and IncomeStatement.
+    let ex = engine.explain(e, fm_addr("B10"))
+    assert ex.error.is_none()
+    assert ex.sheet_name == "DCF"
+    assert ex.addr == fm_addr("B10")
+    assert fm_close(ex.value, 7373333.33333333, 1.0e-4)
+    assert ex.steps.len() > 3
+    assert ex.steps[0].sheet_name == "DCF" && ex.steps[0].addr == fm_addr("B10") && ex.steps[0].depth == 0
+    let saw_dcf = false
+    let saw_assumptions = false
+    let saw_income = false
+    let i: u64 = 0
+    while i < ex.steps.len() {
+        if ex.steps[i].sheet_name == "DCF" {
+            saw_dcf = true
+        }
+        if ex.steps[i].sheet_name == "Assumptions" {
+            saw_assumptions = true
+        }
+        if ex.steps[i].sheet_name == "IncomeStatement" {
+            saw_income = true
+        }
+        i += 1
+    }
+    assert saw_dcf && saw_assumptions && saw_income
+
+    // Inject temporary WACC = terminal growth (0.025) -> #DIV/0! in terminal value.
+    fm_use_sheet(mut e, 0)
+    let injected = engine.set_input(mut e, fm_addr("B12"), model.CellInput.Number(0.025))
+    assert injected.committed
+    assert injected.diagnostics.len() == 0
+    fm_use_sheet(mut e, 4)
+
+    let err_ex = engine.explain(e, fm_addr("B10"))
+    assert match err_ex.error {
+        .Some(code) => code == model.ErrorCode.Div0
+        .None => false
+    }
+    assert err_ex.display == "#DIV/0!"
+    assert match err_ex.error_origin_code {
+        .Some(code) => code == model.ErrorCode.Div0
+        .None => false
+    }
+    assert match err_ex.error_origin {
+        .Some(origin) => origin == fm_addr("B8")
+        .None => false
+    }
+    match err_ex.error_origin_key {
+        .Some(k) => {
+            assert k.sheet == fm_sheet(4)
+            assert k.sheet_name == "DCF"
+            assert k.addr == fm_addr("B8")
+        }
+        .None => assert false
+    }
+    let saw_wacc = false
+    let saw_growth = false
+    let j: u64 = 0
+    while j < err_ex.steps.len() {
+        if err_ex.steps[j].sheet_name == "Assumptions" && err_ex.steps[j].addr == fm_addr("B12") {
+            saw_wacc = true
+        }
+        if err_ex.steps[j].sheet_name == "Assumptions" && err_ex.steps[j].addr == fm_addr("B13") {
+            saw_growth = true
+        }
+        j += 1
+    }
+    assert saw_wacc && saw_growth
+}
+
+// ---------------------------------------------------------------------------
+// 4. Canonical save -> reparse round trip preserves cells, formulas and formats
+// ---------------------------------------------------------------------------
+
+test "finmodel conformance: canonical save and reparse preserves cells, formulas and coalesced formats" {
+    let wb = match codec.parse_hemo(fm_fixture()) {
+        .Ok(w) => w
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    let written = codec.write_hemo(wb.clone())
+    // Adjacent currency formats coalesce into one canonical rectangle.
+    assert written.contains("format B2:F12 currency")
+    assert written.contains("format B2:F4 currency")
+
+    let reparsed = match codec.parse_hemo(written) {
+        .Ok(w) => w
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    assert reparsed == wb
+    assert codec.write_hemo(reparsed.clone()) == written
+
+    let loaded1 = engine.Engine.from_workbook(wb)
+    let loaded2 = engine.Engine.from_workbook(reparsed)
+    assert loaded1.1.len() == 0 && loaded2.1.len() == 0
+    assert fm_values_bit_equal(loaded1.0.values, loaded2.0.values)
+}

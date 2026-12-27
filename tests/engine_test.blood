@@ -599,6 +599,165 @@ test "explain truncates deep chains within bounded depth" {
     assert_number(e, model.format_cell_addr(a1(0, 60)), 1.0)
 }
 
+test "cross-sheet inspect and explain trace a three-sheet error chain" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].name = "Assumptions"
+    wb.sheets.push(model.Sheet.new("Model"))
+    wb.sheets.push(model.Sheet.new("Summary"))
+    let e = Engine.new(wb)
+
+    use_sheet(mut e, 0)
+    put_number(mut e, "A1", 0.0)
+    use_sheet(mut e, 1)
+    put_formula(mut e, "B2", "=10/Assumptions!A1")
+    use_sheet(mut e, 2)
+    put_formula(mut e, "C3", "=Model!B2*2")
+
+    let info = e.inspect(addr("C3"))
+    assert info.sheet == sid(2)
+    assert info.sheet_name == "Summary"
+    assert info.addr == addr("C3")
+    assert info.precedents.len() == 0
+    assert info.all_precedents.len() == 1
+    assert info.all_precedents[0].sheet == sid(1)
+    assert info.all_precedents[0].sheet_name == "Model"
+    assert info.all_precedents[0].addr == addr("B2")
+    assert info.all_ranges.len() == 0
+    assert info.all_dependents.len() == 0
+    assert match info.error {
+        .Some(code) => code == model.ErrorCode.Div0
+        .None => false
+    }
+
+    use_sheet(mut e, 0)
+    let dep_info = e.inspect(addr("A1"))
+    assert dep_info.sheet == sid(0)
+    assert dep_info.sheet_name == "Assumptions"
+    assert dep_info.dependents.len() == 0
+    assert dep_info.all_dependents.len() == 1
+    assert dep_info.all_dependents[0].sheet == sid(1)
+    assert dep_info.all_dependents[0].sheet_name == "Model"
+    assert dep_info.all_dependents[0].addr == addr("B2")
+
+    use_sheet(mut e, 1)
+    let mid = e.inspect(addr("B2"))
+    assert mid.all_precedents.len() == 1 && mid.all_precedents[0].sheet_name == "Assumptions"
+    assert mid.all_dependents.len() == 1 && mid.all_dependents[0].sheet_name == "Summary"
+
+    use_sheet(mut e, 2)
+    let ex = e.explain(addr("C3"))
+    assert ex.sheet == sid(2)
+    assert ex.sheet_name == "Summary"
+    assert ex.addr == addr("C3")
+    assert ex.display == "#DIV/0!"
+    assert ex.steps.len() == 3
+    assert ex.steps[0].sheet == sid(2) && ex.steps[0].sheet_name == "Summary" && ex.steps[0].addr == addr("C3") && ex.steps[0].depth == 0
+    assert ex.steps[1].sheet == sid(1) && ex.steps[1].sheet_name == "Model" && ex.steps[1].addr == addr("B2") && ex.steps[1].depth == 1
+    assert ex.steps[2].sheet == sid(0) && ex.steps[2].sheet_name == "Assumptions" && ex.steps[2].addr == addr("A1") && ex.steps[2].depth == 2
+    assert match ex.error_origin {
+        .Some(origin) => origin == addr("B2")
+        .None => false
+    }
+    assert match ex.error_origin_code {
+        .Some(code) => code == model.ErrorCode.Div0
+        .None => false
+    }
+    assert !ex.truncated
+    match ex.error_origin_key {
+        .Some(k) => {
+            assert k.sheet == sid(1)
+            assert k.sheet_name == "Model"
+            assert k.addr == addr("B2")
+        }
+        .None => assert false
+    }
+}
+
+test "cross-sheet range explain traces subscribed cells and identifies error origin" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].name = "Summary"
+    wb.sheets.push(model.Sheet.new("Q1 Data"))
+    let e = Engine.new(wb)
+
+    assert format_sheet_ref("Sheet2", addr("A1")) == "Sheet2!A1"
+    assert format_sheet_ref("Q1 Data", addr("B4")) == "'Q1 Data'!B4"
+    assert format_sheet_ref("Q1's Data", addr("B4")) == "'Q1''s Data'!B4"
+    assert format_sheet_range("Q1 Data", rng("B2", "B5")) == "'Q1 Data'!B2:B5"
+    assert format_sheet_range("Summary", rng("A1", "A1")) == "Summary!A1"
+
+    use_sheet(mut e, 1)
+    put_number(mut e, "B2", 1.0)
+    put_number(mut e, "B3", 2.0)
+    put_formula(mut e, "B4", "=1/0")
+    put_number(mut e, "B5", 5.0)
+    use_sheet(mut e, 0)
+    put_formula(mut e, "A1", "=SUM('Q1 Data'!B2:B5)")
+
+    let info = e.inspect(addr("A1"))
+    assert info.sheet_name == "Summary"
+    assert info.ranges.len() == 0
+    assert info.all_precedents.len() == 0
+    assert info.all_ranges.len() == 1
+    assert info.all_ranges[0].sheet == sid(1)
+    assert info.all_ranges[0].sheet_name == "Q1 Data"
+    assert info.all_ranges[0].range == rng("B2", "B5")
+    assert info.display == "#DIV/0!"
+
+    let ex = e.explain(addr("A1"))
+    assert ex.display == "#DIV/0!"
+    assert ex.steps.len() == 5
+    assert ex.steps[0].sheet_name == "Summary" && ex.steps[0].addr == addr("A1")
+    let saw_b4 = false
+    for s in ex.steps {
+        if s.sheet == sid(1) && s.sheet_name == "Q1 Data" && s.addr == addr("B4") {
+            saw_b4 = true
+        }
+    }
+    assert saw_b4
+    match ex.error_origin_key {
+        .Some(k) => {
+            assert k.sheet == sid(1)
+            assert k.sheet_name == "Q1 Data"
+            assert k.addr == addr("B4")
+        }
+        .None => assert false
+    }
+}
+
+test "cross-sheet circular references explain terminates with #CIRC!" {
+    let wb = model.Workbook.new()
+    wb.sheets[0].name = "Sheet1"
+    wb.sheets.push(model.Sheet.new("Sheet2"))
+    wb.sheets[0].inputs.insert(addr("A1"), model.CellInput.Formula("=Sheet2!A1"))
+    wb.sheets[1].inputs.insert(addr("A1"), model.CellInput.Formula("=Sheet1!A1"))
+    let loaded = Engine.from_workbook(wb)
+    let e = loaded.0
+    let ex = e.explain(addr("A1"))
+    assert ex.sheet == sid(0)
+    assert ex.sheet_name == "Sheet1"
+    assert ex.display == "#CIRC!"
+    assert match ex.error {
+        .Some(code) => code == model.ErrorCode.Circ
+        .None => false
+    }
+    assert ex.steps.len() == 2
+    assert ex.steps[0].sheet == sid(0) && ex.steps[0].addr == addr("A1")
+    assert ex.steps[1].sheet == sid(1) && ex.steps[1].sheet_name == "Sheet2" && ex.steps[1].addr == addr("A1")
+    assert !ex.truncated
+    assert match ex.error_origin_code {
+        .Some(code) => code == model.ErrorCode.Circ
+        .None => false
+    }
+    match ex.error_origin_key {
+        .Some(k) => {
+            assert k.sheet == sid(0)
+            assert k.sheet_name == "Sheet1"
+            assert k.addr == addr("A1")
+        }
+        .None => assert false
+    }
+}
+
 test "undo and redo trigger incremental recalculation matching full recalculation" {
     let e = Engine.new(model.Workbook.new())
     put_number(mut e, "A1", 2.0)

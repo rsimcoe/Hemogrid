@@ -313,6 +313,26 @@ priv fn apply_unary(op: model.UnaryOp, v: model.Value) -> model.Value {
     }
 }
 
+// Shared exponentiation helper for BinaryOp.Pow and POWER(base, exponent).
+// 0^0 is 1.0; 0 raised to a negative power is #DIV/0!; non-finite or
+// non-real results (such as a negative base with fractional exponent) are #NUM!.
+priv fn pow_numbers(base: f64, exp: f64) -> model.Value {
+    if base == 0.0 {
+        if exp == 0.0 {
+            return model.Value.Number(1.0)
+        }
+        if exp < 0.0 {
+            return div0_value()
+        }
+        return model.Value.Number(0.0)
+    }
+    let out: f64 = std.f64.pow(base, exp)
+    if !std.f64.is_finite(out) {
+        return num_error_value()
+    }
+    model.Value.Number(out)
+}
+
 priv fn apply_arith(op: model.BinaryOp, left: model.Value, right: model.Value) -> model.Value {
     let a = match to_number(left) {
         .Ok(x) => x
@@ -331,6 +351,9 @@ priv fn apply_arith(op: model.BinaryOp, left: model.Value, right: model.Value) -
                 return div0_value()
             }
             a / b
+        }
+        .Pow => {
+            return pow_numbers(a, b)
         }
         _ => return value_error_value()
     }
@@ -429,6 +452,7 @@ priv fn apply_binary(op: model.BinaryOp, left: model.Value, right: model.Value) 
         .Sub => apply_arith(op, left, right)
         .Mul => apply_arith(op, left, right)
         .Div => apply_arith(op, left, right)
+        .Pow => apply_arith(op, left, right)
         .Concat => apply_concat(left, right)
         .Eq => apply_compare(op, left, right)
         .Neq => apply_compare(op, left, right)

@@ -21,6 +21,7 @@ pub enum TokenKind {
     Minus
     Star
     Slash
+    Caret
     Amp
     Eq
     Neq
@@ -293,6 +294,9 @@ pub fn tokenize(source: str) -> Result<Vec<Token>, model.Diagnostic> {
         } else if b == 47 {
             i += 1
             tokens.push(Token { kind: TokenKind.Slash, start: start, end: i })
+        } else if b == 94 {
+            i += 1
+            tokens.push(Token { kind: TokenKind.Caret, start: start, end: i })
         } else if b == 38 {
             i += 1
             tokens.push(Token { kind: TokenKind.Amp, start: start, end: i })
@@ -455,7 +459,7 @@ priv fn parse_add(mut p: ParserState, depth: u64) -> Result<model.Expr, model.Di
 }
 
 priv fn parse_mul(mut p: ParserState, depth: u64) -> Result<model.Expr, model.Diagnostic> {
-    let acc = parse_unary(mut p, depth)?
+    let acc = parse_pow(mut p, depth)?
     let keep = true
     while keep {
         let kind = peek_kind(p)
@@ -467,10 +471,31 @@ priv fn parse_mul(mut p: ParserState, depth: u64) -> Result<model.Expr, model.Di
         match op {
             .Some(binop) => {
                 p.pos += 1
-                let right = parse_unary(mut p, depth)?
+                let right = parse_pow(mut p, depth)?
                 acc = model.Expr.BinaryOp { op: binop, left: acc, right: right }
             }
             .None => {
+                keep = false
+            }
+        }
+    }
+    .Ok(acc)
+}
+
+// Exponentiation binds tighter than multiplication and is left-associative;
+// unary operators bind tighter still, so -2^2 is (-2)^2.
+priv fn parse_pow(mut p: ParserState, depth: u64) -> Result<model.Expr, model.Diagnostic> {
+    let acc = parse_unary(mut p, depth)?
+    let keep = true
+    while keep {
+        let kind = peek_kind(p)
+        match kind {
+            .Caret => {
+                p.pos += 1
+                let right = parse_unary(mut p, depth)?
+                acc = model.Expr.BinaryOp { op: model.BinaryOp.Pow, left: acc, right: right }
+            }
+            _ => {
                 keep = false
             }
         }

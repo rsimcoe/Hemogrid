@@ -339,7 +339,7 @@ B3: number 350.5
         Send-HemoText -Session $session -Text 'format currency'
         Send-HemoKeys -Session $session -Keys 'enter'
 
-        Send-HemoSaveAndWait -Session $session -WorkbookPath $workbook -ExpectedText 'format B3 currency'
+        Send-HemoSaveAndWait -Session $session -WorkbookPath $workbook -ExpectedText 'format B2:B3 currency'
 
         Assert-HemoCheckOk -WorkbookPath $workbook
         Assert-HemoRangeCellCount -WorkbookPath $workbook -Range 'A1:B3' -ExpectedCount 6
@@ -353,8 +353,7 @@ B3: number 350.5
         Assert-HemoCellNumFmt -WorkbookPath $workbook -Addr 'B3' -ExpectedNumFmt 'currency'
 
         $raw = [System.IO.File]::ReadAllText($workbook)
-        Assert-HemoTrue -Condition ($raw.Contains('format B2 currency')) -Message ("saved workbook missing 'format B2 currency': " + $raw)
-        Assert-HemoTrue -Condition ($raw.Contains('format B3 currency')) -Message ("saved workbook missing 'format B3 currency': " + $raw)
+        Assert-HemoTrue -Condition ($raw.Contains('format B2:B3 currency')) -Message ("saved workbook missing 'format B2:B3 currency': " + $raw)
     } finally {
         if ($null -ne $session) {
             Stop-HemoSession -Session $session

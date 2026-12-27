@@ -102,18 +102,24 @@ All machine-readable JSON goes to stdout; failures also emit a diagnostics JSON 
 
 ```text
 hemo check <file>
-hemo read <file> [--range A1:D20] [--sheet <name|index>]
+hemo read <file> [--range A1:D20] [--sheet <name|index>] [--compact]
 hemo inspect <file> <A1> [--sheet <name|index>]
 hemo explain <file> <A1> [--sheet <name|index>]
 hemo mutate <file> --cmd "set B2 1200" [--cmd "..."] [--force]
+hemo mutate <file> --stdin [--force]
+hemo mutate <file> --script <path> [--force]
 hemo format <file>
 hemo import <csv> <file>
 hemo export <file> <csv> [--sheet <name|index>]
+hemo capabilities
 ```
 
 - `--sheet <name|index>` selects the target sheet by case-insensitive name or 1-based index for `read` (summary or `--range`), `inspect`, `explain` and `export`; an unknown sheet fails with `E_SHEET_NOT_FOUND` (exit 1).
 - `check` and `read` summaries report the active `sheet`, `sheets` count and `sheet_names` list; `check` totals cells/formulas and diagnostics across all sheets.
+- `read --compact` shrinks `--range` output: each cell keeps `addr`, `display` and a primitive `value` (number/string/bool/`null`, or `{"error":"#..."}` for errors), adding `formula` only for formula inputs, `error` only for errors and `style` only when the resolved style differs from the default. Without `--compact`, output is byte-for-byte identical to the full cell shape; with `--compact` and no `--range`, the summary payload is unchanged.
 - `mutate` accepts only `set`, `clear`, `copy`, `paste`, `undo`, `redo`, `format`, `width`, `height`, `goto` and the sheet commands `sheet`, `sheet-new`, `sheet-rename`, `sheet-delete`, `sheet-next`, `sheet-prev`; other commands fail with `E_COMMAND_REJECTED`. It writes once atomically after all commands succeed and checks the file revision first (use `--force` to overwrite an external change).
+- `mutate --stdin` reads newline-delimited commands from standard input; `mutate --script <path>` reads them from a text file. Lines are split on `\n` (trailing `\r` stripped), trimmed, and blank lines or lines starting with `#` are ignored; the remaining lines run in order as one atomic transaction. `--stdin`/`--script` cannot be combined with each other, with duplicate `--stdin`/`--script`, or with `--cmd`; an empty resulting command list fails with `E_CLI_USAGE` (exit 2) without touching the file.
+- `capabilities` (no file argument; pure, no file I/O) returns a JSON manifest: `cli_schema_version`, `hemo_format_version`, `limits` (`max_ast_depth`, `max_range_cells`, `max_col`, `max_row`), `functions` (name, min/max arity from `eval.function_specs()`), `commands` (name, usage, help, `mutate_allowed` from the central command registry) and `format_tokens`.
 - `format` rewrites canonically with a revision check and refuses workbooks with recalculation diagnostics.
 
 Exit codes:
@@ -137,7 +143,7 @@ Stderr diagnostic envelope (failure only):
 {"schema_version":1,"ok":false,"diagnostics":[{"code":"E_CIRCULAR_REF","message":"Circular dependency detected","cell":"B3"}]}
 ```
 
-`data` shapes per subcommand: `check` reports `file/valid/sheet/sheets/sheet_names/cells/formulas/diagnostics`; `read` reports a summary (`sheet`, `active_sheet`, `sheets`, `sheet_names`, `dimensions`, `cells`, `diagnostics`) or `--range` cells with `addr/input/value/display/style/error`; `inspect`/`explain` return the semantic command payloads; `mutate` returns `file/commands/mutations_applied/forced/revision/results`; `format` and `import`/`export` return the target path, counts/bytes and new `revision` (`content_hash`, `size`, `mtime_ns`).
+`data` shapes per subcommand: `check` reports `file/valid/sheet/sheets/sheet_names/cells/formulas/diagnostics`; `read` reports a summary (`sheet`, `active_sheet`, `sheets`, `sheet_names`, `dimensions`, `cells`, `diagnostics`) or `--range` cells with `addr/input/value/display/style/error` (compact cells with `--compact`: `addr/display/value` plus optional `formula/error/style`); `inspect`/`explain` return the semantic command payloads; `mutate` returns `file/commands/mutations_applied/forced/revision/results`; `format` and `import`/`export` return the target path, counts/bytes and new `revision` (`content_hash`, `size`, `mtime_ns`); `capabilities` returns the schema versions, limits, functions, commands and format tokens manifest.
 
 ## Keyboard reference
 
