@@ -1451,6 +1451,64 @@ test "native app: top menu bar opens with Alt/F10, navigates, toggles gridlines,
     }
 }
 
+test "native app: Edit menu structural actions execute through the shared command layer" {
+    provide { effects.MockFs, effects.MockFileDialog } {
+        // Appended at the end of Edit, preserving indices 0-5.
+        assert menu_item_count(.Edit) == 10
+        assert menu_item_label(.Edit, 0, true) == "Undo"
+        assert menu_item_label(.Edit, 1, true) == "Redo"
+        assert menu_item_label(.Edit, 2, true) == "Copy"
+        assert menu_item_label(.Edit, 3, true) == "Paste"
+        assert menu_item_label(.Edit, 4, true) == "Clear"
+        assert menu_item_label(.Edit, 5, true) == "Find"
+        assert menu_item_label(.Edit, 6, true) == "Insert Row"
+        assert menu_item_label(.Edit, 7, true) == "Delete Row"
+        assert menu_item_label(.Edit, 8, true) == "Insert Column"
+        assert menu_item_label(.Edit, 9, true) == "Delete Column"
+
+        // Insert Row at active A1 shifts cells down, then Edit > Undo restores.
+        let s_ir = AppState.from_ui(seed_basic())
+        activate_menu_item(mut s_ir.ui, .Edit, 6)
+        assert s_ir.ui.status_level == .Info
+        assert s_ir.ui.status_message == "ok: 1 changes"
+        assert s_ir.ui.session.dirty
+        assert engine.cell_input(s_ir.ui.session.engine, ta("A1")) == model.CellInput.Empty
+        assert engine.cell_input(s_ir.ui.session.engine, ta("A2")) == model.CellInput.Text("Name")
+        assert engine.cell_display(s_ir.ui.session.engine, ta("B2")) == "10"
+        assert engine.cell_input(s_ir.ui.session.engine, ta("B3")) == model.CellInput.Formula("=B2*2")
+        activate_menu_item(mut s_ir.ui, .Edit, 0)
+        assert engine.cell_input(s_ir.ui.session.engine, ta("A1")) == model.CellInput.Text("Name")
+
+        // Delete Row at active A2 removes the Alpha row.
+        let s_dr = AppState.from_ui(seed_basic())
+        goto_cell(mut s_dr.ui, "A2")
+        activate_menu_item(mut s_dr.ui, .Edit, 7)
+        assert s_dr.ui.status_level == .Info
+        assert s_dr.ui.status_message == "ok: 1 changes"
+        assert s_dr.ui.session.dirty
+        assert engine.cell_input(s_dr.ui.session.engine, ta("A2")) == model.CellInput.Empty
+        assert engine.cell_input(s_dr.ui.session.engine, ta("A1")) == model.CellInput.Text("Name")
+
+        // Insert Column at active A1 shifts cells right.
+        let s_ic = AppState.from_ui(seed_basic())
+        activate_menu_item(mut s_ic.ui, .Edit, 8)
+        assert s_ic.ui.status_level == .Info
+        assert s_ic.ui.status_message == "ok: 1 changes"
+        assert engine.cell_input(s_ic.ui.session.engine, ta("A1")) == model.CellInput.Empty
+        assert engine.cell_input(s_ic.ui.session.engine, ta("B1")) == model.CellInput.Text("Name")
+        assert engine.cell_display(s_ic.ui.session.engine, ta("C1")) == "10"
+
+        // Delete Column at active B1 removes the numeric column and shifts C1 left.
+        let s_dc = AppState.from_ui(seed_basic())
+        goto_cell(mut s_dc.ui, "B1")
+        activate_menu_item(mut s_dc.ui, .Edit, 9)
+        assert s_dc.ui.status_level == .Info
+        assert s_dc.ui.status_message == "ok: 1 changes"
+        assert engine.cell_input(s_dc.ui.session.engine, ta("A1")) == model.CellInput.Text("Name")
+        assert engine.cell_input(s_dc.ui.session.engine, ta("B1")) == model.CellInput.Formula("=1/0")
+    }
+}
+
 test "native app: gridlines preference flows through frame view and scene draw" {
     provide { effects.MockFs, effects.MockFileDialog } {
         let state = AppState.from_ui(seed_basic())

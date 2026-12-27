@@ -126,7 +126,7 @@ pub fn menu_section_offset(section: MenuSection) -> f32 {
 pub fn menu_item_count(section: MenuSection) -> u64 {
     match section {
         .File => 6u64
-        .Edit => 6u64
+        .Edit => 10u64
         .View => 10u64
         .Settings => 10u64
         .Help => 2u64
@@ -149,7 +149,11 @@ pub fn menu_item_label(section: MenuSection, index: u64, show_gridlines: bool) -
             2 => "Copy"
             3 => "Paste"
             4 => "Clear"
-            _ => "Find"
+            5 => "Find"
+            6 => "Insert Row"
+            7 => "Delete Row"
+            8 => "Insert Column"
+            _ => "Delete Column"
         }
         .View => match index {
             0 => if show_gridlines { "Gridlines [x]" } else { "Gridlines [ ]" }
@@ -302,7 +306,11 @@ pub fn activate_menu_item(mut ui: hemo_ui.state.UiState, section: MenuSection, i
                 let line = menu_cat("clear ", menu_target_text(ui))
                 menu_run(mut ui, line)
             }
-            _ => menu_open_search(mut ui)
+            5 => menu_open_search(mut ui)
+            6 => menu_run(mut ui, "row-insert")
+            7 => menu_run(mut ui, "row-delete")
+            8 => menu_run(mut ui, "col-insert")
+            _ => menu_run(mut ui, "col-delete")
         }
         .View => match index {
             0 => menu_run(mut ui, "gridlines")

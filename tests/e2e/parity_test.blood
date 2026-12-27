@@ -1129,7 +1129,7 @@ test "e2e parity: external disk change causes UI :w and CLI mutate conflicts; fo
 test "e2e audit: every registered command has help, completion, lookup and test coverage" {
     provide { effects.MockFs, effects.MockClock, effects.MockStdio, std.sys.Host } {
         let specs = commands.registry()
-        assert specs.len() == 28
+        assert specs.len() == 32
 
         let all_names = commands.complete("")
         let all_names_colon = commands.complete(":")
@@ -1718,5 +1718,77 @@ test "e2e parity: capabilities command and function manifests stay synced with r
             j += 1
         }
         assert saw_sum && saw_vlookup
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 12: structural row/column edits + undo parity
+// ---------------------------------------------------------------------------
+
+test "e2e parity: structural row/column commands and undo match between UI and CLI" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        e2e_reset()
+        let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\nA2: number 20\nA3: number 30\nB1: formula \"=SUM(A1:A3)\"\n\nsheet \"Summary\"\n\nA1: formula \"=SUM(Budget!A1:A3)\"\n"
+        effects.MockFs.seed("ui_struct.hemo", initial)
+        effects.MockFs.seed("cli_struct.hemo", initial)
+
+        let st = ui_empty()
+        ui_cmd(mut st, "e ui_struct.hemo")
+        assert st.status_level == .Info
+        assert !st.session.dirty
+
+        // row-insert (default active row), col-insert, row-delete, col-delete, then two undos.
+        ui_goto(mut st, "A2")
+        ui_cmd(mut st, "row-insert")
+        assert st.session.dirty
+        ui_cmd(mut st, "col-insert B 2")
+        ui_cmd(mut st, "row-delete 3 1")
+        ui_cmd(mut st, "col-delete B 1")
+        ui_cmd(mut st, "undo")
+        ui_cmd(mut st, "undo")
+        assert st.status_level == .Info
+        ui_cmd(mut st, "w")
+        assert !st.session.dirty
+
+        // CLI mutate runs the equivalent semantic commands and saves on disk.
+        let cmds: Vec<str> = ["goto A2", "row-insert", "col-insert B 2", "row-delete 3 1", "col-delete B 1", "undo", "undo"]
+        let cap = cli_capture(mutate_args("cli_struct.hemo", cmds, false))
+        assert cap.0 == 0
+        assert cap.2 == ""
+        let env = parse_json(cap.1)
+        assert jget_bool(env, "ok")
+        assert jget_str(env, "command") == "mutate"
+
+        // Canonical bytes match between UI session save and CLI mutate.
+        let ui_bytes = effects.read_text("ui_struct.hemo")?
+        let cli_bytes = effects.read_text("cli_struct.hemo")?
+        assert ui_bytes == cli_bytes
+        assert ui_bytes.contains("A1: number 10")
+        assert ui_bytes.contains("A3: number 20")
+        assert ui_bytes.contains("A4: number 30")
+        assert ui_bytes.contains("D1: formula \"=SUM(A1:A4)\"")
+        assert ui_bytes.contains("A1: formula \"=SUM(Budget!A1:A4)\"")
+
+        // Cross-sheet formula values and displays match `hemo read --range`.
+        assert engine.cell_display(st.session.engine, e2e_addr("D1")) == "60"
+        let cap2 = cli_capture(["read", "cli_struct.hemo", "--range", "A1:D4"])
+        assert cap2.0 == 0
+        assert cap2.2 == ""
+        let env2 = parse_json(cap2.1)
+        assert jget_bool(env2, "ok")
+        let cells = jget(jget(env2, "data"), "cells")
+        assert_ui_matches_cli_cells(st, cells)
+        let saw_d1 = false
+        let i: u64 = 0
+        while i < jlen(cells) {
+            let c = jat(cells, i)
+            if jget_str(c, "addr") == "D1" {
+                saw_d1 = true
+                assert jget_str(c, "display") == "60"
+                assert jget_str(jget(c, "input"), "value") == "=SUM(A1:A4)"
+            }
+            i += 1
+        }
+        assert saw_d1
     }
 }

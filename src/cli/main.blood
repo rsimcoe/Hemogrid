@@ -956,7 +956,7 @@ pub fn apply_mutations(mut session: commands.CommandSession, cmds: Vec<str>, for
             return failure_result(command, attach_all(one_diag(d), path))
         }
         if !mutate_command_allowed(name) {
-            let msg: str = "Command '$name' is not allowed inside mutate; allowed commands: set, clear, copy, paste, undo, redo, format, width, height, goto, sheet, sheet-new, sheet-rename, sheet-delete, sheet-next, sheet-prev"
+            let msg: str = "Command '$name' is not allowed inside mutate; allowed commands: set, clear, copy, paste, undo, redo, format, width, height, goto, row-insert, row-delete, col-insert, col-delete, sheet, sheet-new, sheet-rename, sheet-delete, sheet-next, sheet-prev"
             let d: model.Diagnostic = model.Diagnostic {
                 code: E_COMMAND_REJECTED.clone()
                 message: msg

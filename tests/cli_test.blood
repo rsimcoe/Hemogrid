@@ -2390,3 +2390,114 @@ priv fn cli_capture_read(args: Vec<str>) -> (u8, str, str) needs { effects.FileS
     let err = effects.MockStdio.stderr_text()
     (code, out, err)
 }
+
+test "cli: mutate supports structural row/column commands with cross-sheet rewriting" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\nA2: number 20\nA3: number 30\nB1: formula \"=SUM(A1:A3)\"\n\nsheet \"Summary\"\n\nA1: formula \"=SUM(Budget!A1:A3)\"\n"
+        let canonical = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\nB1: formula \"=SUM(A1:A3)\"\nA2: number 20\nA3: number 30\n\nsheet \"Summary\"\n\nA1: formula \"=SUM(Budget!A1:A3)\"\n"
+        effects.MockFs.seed("struct.hemo", initial)
+
+        // Net-zero structural round trip across all four commands.
+        let cmds: Vec<str> = ["row-insert 2 1", "row-delete 2 1", "col-insert B 2", "col-delete B 2"]
+        let args: Vec<str> = ["mutate", "struct.hemo"]
+        for c in cmds {
+            args.push("--cmd")
+            args.push(c.clone())
+        }
+        let (code, out, err) = cli_capture_read(args)
+        assert code == 0
+        assert ct_exit() == 0
+        assert err == ""
+        let env = parse_json(out)
+        assert_envelope(env, "mutate", true)
+        let data = jget(env, "data")
+        assert jget_u64(data, "commands") == 4
+        assert jget_u64(data, "mutations_applied") > 0
+        let results = jget(data, "results")
+        assert jlen(results) == 4
+        assert jget_u64(jat(results, 0), "row") == 2
+        assert jget_u64(jat(results, 0), "count") == 1
+        assert jget_str(jat(results, 0), "sheet") == "Budget"
+        assert jget_str(jat(results, 2), "col") == "B"
+        assert jget_u64(jat(results, 2), "count") == 2
+        assert effects.read_text("struct.hemo")? == canonical
+
+        // check accepts the saved workbook with exit 0.
+        let (check_code, check_out, check_err) = cli_capture_read(["check", "struct.hemo"])
+        assert check_code == 0
+        assert check_err == ""
+        assert jget_bool(parse_json(check_out), "ok")
+
+        // row-insert rewrites same-sheet and cross-sheet formulas and persists.
+        effects.MockFs.seed("rows.hemo", initial)
+        let (root_code, _rout, rerr) = cli_capture_read(["mutate", "rows.hemo", "--cmd", "row-insert 2 1"])
+        assert root_code == 0 && rerr == ""
+        let rows_saved = effects.read_text("rows.hemo")?
+        assert rows_saved.contains("A1: number 10")
+        assert rows_saved.contains("A3: number 20")
+        assert rows_saved.contains("A4: number 30")
+        assert rows_saved.contains("B1: formula \"=SUM(A1:A4)\"")
+        assert rows_saved.contains("A1: formula \"=SUM(Budget!A1:A4)\"")
+        let (rc_check, _, _) = cli_capture_read(["check", "rows.hemo"])
+        assert rc_check == 0
+
+        // col-insert rewrites same-sheet and cross-sheet column references and persists.
+        effects.MockFs.seed("cols.hemo", initial)
+        let (c_code, _cout, cerr) = cli_capture_read(["mutate", "cols.hemo", "--cmd", "col-insert A 1"])
+        assert c_code == 0 && cerr == ""
+        let cols_saved = effects.read_text("cols.hemo")?
+        assert cols_saved.contains("B1: number 10")
+        assert cols_saved.contains("B2: number 20")
+        assert cols_saved.contains("B3: number 30")
+        assert cols_saved.contains("C1: formula \"=SUM(B1:B3)\"")
+        assert cols_saved.contains("A1: formula \"=SUM(Budget!B1:B3)\"")
+        let (cc_check, _, _) = cli_capture_read(["check", "cols.hemo"])
+        assert cc_check == 0
+
+        // Invalid structural arguments abort the batch and leave the file untouched.
+        effects.MockFs.seed("bad_struct.hemo", initial)
+        let (bad_code, bad_out, bad_err) = cli_capture_read(["mutate", "bad_struct.hemo", "--cmd", "row-insert 0"])
+        assert bad_code == 1 && ct_exit() == 1
+        assert_envelope(parse_json(bad_out), "mutate", false)
+        assert diag_has_code(parse_json(bad_err), "E_INVALID_ROW")
+        assert effects.read_text("bad_struct.hemo")? == initial
+
+        // capabilities reports 32 commands with all four structural commands mutate-allowed.
+        let (cap_code, cap_out, cap_err) = cli_capture_read(["capabilities"])
+        assert cap_code == 0 && cap_err == ""
+        let cap_env = parse_json(cap_out)
+        assert_envelope(cap_env, "capabilities", true)
+        let cap_data = jget(cap_env, "data")
+        let cap_cmds = jget(cap_data, "commands")
+        assert jlen(cap_cmds) == 32
+        assert jlen(jget(cap_data, "functions")) == 48
+        let saw_row_insert = false
+        let saw_row_delete = false
+        let saw_col_insert = false
+        let saw_col_delete = false
+        let i: u64 = 0
+        while i < jlen(cap_cmds) {
+            let item = jat(cap_cmds, i)
+            let n = jget_str(item, "name")
+            if n == "row-insert" {
+                saw_row_insert = true
+                assert jget_bool(item, "mutate_allowed")
+            }
+            if n == "row-delete" {
+                saw_row_delete = true
+                assert jget_bool(item, "mutate_allowed")
+            }
+            if n == "col-insert" {
+                saw_col_insert = true
+                assert jget_bool(item, "mutate_allowed")
+            }
+            if n == "col-delete" {
+                saw_col_delete = true
+                assert jget_bool(item, "mutate_allowed")
+            }
+            i += 1
+        }
+        assert saw_row_insert && saw_row_delete && saw_col_insert && saw_col_delete
+    }
+}

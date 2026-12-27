@@ -1393,3 +1393,329 @@ test "column index stays in sync across sparse edits, transitions, undo and redo
     let _ = recalc_all(mut e)
     assert_col_index_matches(e)
 }
+
+// ---------------------------------------------------------------------------
+// Structural row/column edits (Task P16A)
+// ---------------------------------------------------------------------------
+
+test "insert_rows shifts cells, styles, heights and rewrites formulas across sheets" {
+    let e = Engine.new(two_sheet_workbook())
+    put_number(mut e, "A1", 10.0)
+    put_number(mut e, "A3", 20.0)
+    put_number(mut e, "A4", 30.0)
+    put_formula(mut e, "B3", "=SUM(A1:A4)")
+    put_formula(mut e, "C1", "=A3*2")
+    assert e.set_cell_style(addr("A3"), style_bold()).committed
+    assert e.set_row_height(a1(0, 2).row, .Some(30)).committed
+    assert e.set_col_width(a1(1, 0).col, .Some(15)).committed
+
+    use_sheet(mut e, 1)
+    put_formula(mut e, "A1", "=Sheet1!A3+Sheet1!A4")
+    put_formula(mut e, "B1", "=SUM(Sheet1!A1:A4)")
+    put_formula(mut e, "C1", "=Sheet1!A1")
+    use_sheet(mut e, 0)
+
+    let res = e.insert_rows(a1(0, 2).row, 2)
+    assert res.committed
+    assert res.mutations_applied == 2
+    assert res.diagnostics.len() == 0
+
+    assert_number(e, "A1", 10.0)
+    assert_empty(e, "A3")
+    assert_empty(e, "A4")
+    assert_number(e, "A5", 20.0)
+    assert_number(e, "A6", 30.0)
+    assert input_formula_str(e, "B5") == "=SUM(A1:A6)"
+    assert_number(e, "B5", 60.0)
+    assert input_formula_str(e, "C1") == "=A5*2"
+    assert_number(e, "C1", 40.0)
+    assert resolved_style(e, addr("A5")) == style_bold()
+    assert resolved_style(e, addr("A1")) == model.Style.default()
+    assert match e.workbook.sheets[0].row_heights.lookup(a1(0, 4).row) {
+        .Some(h) => h == 30
+        .None => false
+    }
+    assert match e.workbook.sheets[0].row_heights.lookup(a1(0, 2).row) {
+        .Some(_) => false
+        .None => true
+    }
+    assert match e.workbook.sheets[0].col_widths.lookup(a1(1, 0).col) {
+        .Some(w) => w == 15
+        .None => false
+    }
+
+    use_sheet(mut e, 1)
+    assert input_formula_str(e, "A1") == "=Sheet1!A5+Sheet1!A6"
+    assert_number(e, "A1", 50.0)
+    assert input_formula_str(e, "B1") == "=SUM(Sheet1!A1:A6)"
+    assert_number(e, "B1", 60.0)
+    assert input_formula_str(e, "C1") == "=Sheet1!A1"
+    assert_number(e, "C1", 10.0)
+    let fresh = Engine.new(e.workbook.clone())
+    assert_same_state(e, fresh)
+    assert_col_index_matches(e)
+}
+
+test "delete_rows drops targets, rewrites formulas and undo/redo restore exact state" {
+    let e = Engine.new(two_sheet_workbook())
+    put_number(mut e, "A1", 10.0)
+    put_number(mut e, "A2", 20.0)
+    put_number(mut e, "A3", 30.0)
+    put_number(mut e, "A4", 40.0)
+    put_formula(mut e, "B1", "=A2+A4")
+    assert e.set_cell_style(addr("C2"), style_money()).committed
+    assert e.set_row_height(a1(0, 1).row, .Some(25)).committed
+    assert e.set_col_width(a1(0, 0).col, .Some(12)).committed
+
+    use_sheet(mut e, 1)
+    put_formula(mut e, "A1", "=Sheet1!A2")
+    put_formula(mut e, "A2", "=SUM(Sheet1!A1:A4)")
+    put_formula(mut e, "A3", "=Sheet1!A1")
+    use_sheet(mut e, 0)
+
+    let before_wb = e.workbook.clone()
+    let before_values = e.values.clone()
+
+    let res = e.delete_rows(a1(0, 1).row, 2)
+    assert res.committed
+    assert res.mutations_applied == 2
+    assert res.diagnostics.len() == 0
+
+    assert_number(e, "A1", 10.0)
+    assert_number(e, "A2", 40.0)
+    assert_empty(e, "A3")
+    assert_empty(e, "A4")
+    assert input_formula_str(e, "B1") == "=#REF!+A2"
+    assert_error(e, "B1", model.ErrorCode.Ref)
+    assert e.workbook.sheets[0].styles.len() == 0
+    assert resolved_style(e, addr("C2")) == model.Style.default()
+    assert match e.workbook.sheets[0].row_heights.lookup(a1(0, 1).row) {
+        .Some(_) => false
+        .None => true
+    }
+    assert match e.workbook.sheets[0].col_widths.lookup(a1(0, 0).col) {
+        .Some(w) => w == 12
+        .None => false
+    }
+
+    use_sheet(mut e, 1)
+    assert input_formula_str(e, "A1") == "=#REF!"
+    assert_error(e, "A1", model.ErrorCode.Ref)
+    assert input_formula_str(e, "A2") == "=SUM(Sheet1!A1:A2)"
+    assert_number(e, "A2", 50.0)
+    assert input_formula_str(e, "A3") == "=Sheet1!A1"
+    assert_number(e, "A3", 10.0)
+    use_sheet(mut e, 0)
+
+    let after_wb = e.workbook.clone()
+    let after_values = e.values.clone()
+    let fresh = Engine.new(e.workbook.clone())
+    assert_same_state(e, fresh)
+    assert_col_index_matches(e)
+
+    assert e.undo()
+    assert e.workbook == before_wb
+    assert maps_equal(e.values, before_values)
+    assert_number(e, "A2", 20.0)
+    assert_number(e, "A3", 30.0)
+    assert_number(e, "A4", 40.0)
+    assert input_formula_str(e, "B1") == "=A2+A4"
+    assert_number(e, "B1", 60.0)
+    assert resolved_style(e, addr("C2")) == style_money()
+    assert match e.workbook.sheets[0].row_heights.lookup(a1(0, 1).row) {
+        .Some(h) => h == 25
+        .None => false
+    }
+    use_sheet(mut e, 1)
+    assert input_formula_str(e, "A1") == "=Sheet1!A2"
+    assert_number(e, "A1", 20.0)
+    assert input_formula_str(e, "A2") == "=SUM(Sheet1!A1:A4)"
+    assert_number(e, "A2", 100.0)
+    use_sheet(mut e, 0)
+    let fresh_undo = Engine.new(e.workbook.clone())
+    assert_same_state(e, fresh_undo)
+
+    assert e.redo()
+    assert e.workbook == after_wb
+    assert maps_equal(e.values, after_values)
+    assert_empty(e, "A3")
+    assert_error(e, "B1", model.ErrorCode.Ref)
+    assert input_formula_str(e, "B1") == "=#REF!+A2"
+    assert_col_index_matches(e)
+}
+
+test "insert_cols shifts columns, widths and formulas" {
+    let e = Engine.new(model.Workbook.new())
+    put_number(mut e, "A1", 1.0)
+    put_number(mut e, "C1", 3.0)
+    put_number(mut e, "D1", 4.0)
+    put_formula(mut e, "B1", "=C1+D1")
+    assert e.set_cell_style(addr("C1"), style_bold()).committed
+    assert e.set_col_width(a1(2, 0).col, .Some(20)).committed
+    assert e.set_row_height(a1(0, 0).row, .Some(30)).committed
+
+    let res = e.insert_cols(a1(1, 0).col, 2)
+    assert res.committed
+    assert res.mutations_applied == 1
+    assert res.diagnostics.len() == 0
+
+    assert_number(e, "A1", 1.0)
+    assert_empty(e, "C1")
+    assert_number(e, "E1", 3.0)
+    assert_number(e, "F1", 4.0)
+    assert input_formula_str(e, "D1") == "=E1+F1"
+    assert_number(e, "D1", 7.0)
+    assert resolved_style(e, addr("E1")) == style_bold()
+    assert match e.workbook.sheets[0].col_widths.lookup(a1(4, 0).col) {
+        .Some(w) => w == 20
+        .None => false
+    }
+    assert match e.workbook.sheets[0].col_widths.lookup(a1(2, 0).col) {
+        .Some(_) => false
+        .None => true
+    }
+    assert match e.workbook.sheets[0].row_heights.lookup(a1(0, 0).row) {
+        .Some(h) => h == 30
+        .None => false
+    }
+    let fresh = Engine.new(e.workbook.clone())
+    assert_same_state(e, fresh)
+    assert_col_index_matches(e)
+}
+
+test "delete_cols drops targets, rewrites formulas and undo/redo restore exact state" {
+    let e = Engine.new(model.Workbook.new())
+    put_number(mut e, "A1", 1.0)
+    put_text(mut e, "B1", "x")
+    put_number(mut e, "C1", 3.0)
+    put_number(mut e, "D1", 4.0)
+    put_formula(mut e, "A2", "=SUM(A1:D1)")
+    put_formula(mut e, "A3", "=B1+C1")
+    assert e.set_cell_style(addr("B1"), style_bold()).committed
+    assert e.set_col_width(a1(1, 0).col, .Some(14)).committed
+    assert e.set_row_height(a1(0, 0).row, .Some(31)).committed
+
+    let before_wb = e.workbook.clone()
+    let before_values = e.values.clone()
+
+    let res = e.delete_cols(a1(1, 0).col, 2)
+    assert res.committed
+    assert res.mutations_applied == 1
+    assert res.diagnostics.len() == 0
+
+    assert_number(e, "A1", 1.0)
+    assert_number(e, "B1", 4.0)
+    assert_empty(e, "C1")
+    assert_empty(e, "D1")
+    assert input_formula_str(e, "A2") == "=SUM(A1:B1)"
+    assert_number(e, "A2", 5.0)
+    assert input_formula_str(e, "A3") == "=#REF!+#REF!"
+    assert_error(e, "A3", model.ErrorCode.Ref)
+    assert e.workbook.sheets[0].styles.len() == 0
+    assert match e.workbook.sheets[0].col_widths.lookup(a1(1, 0).col) {
+        .Some(_) => false
+        .None => true
+    }
+    assert match e.workbook.sheets[0].row_heights.lookup(a1(0, 0).row) {
+        .Some(h) => h == 31
+        .None => false
+    }
+
+    let after_wb = e.workbook.clone()
+    let after_values = e.values.clone()
+    let fresh = Engine.new(e.workbook.clone())
+    assert_same_state(e, fresh)
+    assert_col_index_matches(e)
+
+    assert e.undo()
+    assert e.workbook == before_wb
+    assert maps_equal(e.values, before_values)
+    assert_text(e, "B1", "x")
+    assert input_formula_str(e, "A2") == "=SUM(A1:D1)"
+    assert_number(e, "A2", 8.0)
+    assert input_formula_str(e, "A3") == "=B1+C1"
+    assert resolved_style(e, addr("B1")) == style_bold()
+    assert match e.workbook.sheets[0].col_widths.lookup(a1(1, 0).col) {
+        .Some(w) => w == 14
+        .None => false
+    }
+    let fresh_undo = Engine.new(e.workbook.clone())
+    assert_same_state(e, fresh_undo)
+
+    assert e.redo()
+    assert e.workbook == after_wb
+    assert maps_equal(e.values, after_values)
+    assert_number(e, "B1", 4.0)
+    assert_error(e, "A3", model.ErrorCode.Ref)
+    assert input_formula_str(e, "A2") == "=SUM(A1:B1)"
+    assert_col_index_matches(e)
+}
+
+test "structural edits validate count and grid bounds atomically" {
+    let e = Engine.new(model.Workbook.new())
+    put_number(mut e, "A1", 1.0)
+    let row0 = a1(0, 0).row
+    let last_row = a1(0, 1048575).row
+
+    let zero_ir = e.insert_rows(row0, 0)
+    assert !zero_ir.committed
+    assert zero_ir.mutations_applied == 0
+    assert zero_ir.diagnostics.len() == 1
+    assert zero_ir.diagnostics[0].code == "E_INVALID_ARG"
+    let zero_dr = e.delete_rows(row0, 0)
+    assert !zero_dr.committed
+    assert zero_dr.mutations_applied == 0
+    assert zero_dr.diagnostics[0].code == "E_INVALID_ARG"
+    let zero_ic = e.insert_cols(a1(0, 0).col, 0)
+    assert !zero_ic.committed
+    assert zero_ic.diagnostics[0].code == "E_INVALID_ARG"
+    let zero_dc = e.delete_cols(a1(0, 0).col, 0)
+    assert !zero_dc.committed
+    assert zero_dc.diagnostics[0].code == "E_INVALID_ARG"
+
+    // Insert well below all populated cells with no formulas: clean no-op.
+    let wb_before = e.workbook.clone()
+    let undo_len_before = e.undo_stack.len()
+    let noop = e.insert_rows(a1(0, 10).row, 1)
+    assert noop.committed
+    assert noop.mutations_applied == 0
+    assert e.workbook == wb_before
+    assert e.undo_stack.len() == undo_len_before
+
+    // at + count past the grid bound is rejected.
+    let beyond_ir = e.insert_rows(last_row, 2)
+    assert !beyond_ir.committed
+    assert beyond_ir.mutations_applied == 0
+    assert beyond_ir.diagnostics[0].code == "E_BOUNDS"
+    let beyond_dr = e.delete_rows(last_row, 2)
+    assert !beyond_dr.committed
+    assert beyond_dr.diagnostics[0].code == "E_BOUNDS"
+    let last_col = a1(16383, 0).col
+    let beyond_ic = e.insert_cols(last_col, 2)
+    assert !beyond_ic.committed
+    assert beyond_ic.diagnostics[0].code == "E_BOUNDS"
+    let beyond_dc = e.delete_cols(last_col, 2)
+    assert !beyond_dc.committed
+    assert beyond_dc.diagnostics[0].code == "E_BOUNDS"
+
+    // Insert pushing a populated entry past the final row/column is rejected
+    // before any mutation occurs.
+    assert e.set_input(addr("A1048576"), model.CellInput.Number(5.0)).committed
+    assert e.set_input(addr("XFD1"), model.CellInput.Number(9.0)).committed
+    let wb_populated = e.workbook.clone()
+    let undo_len_populated = e.undo_stack.len()
+
+    let shift_r = e.insert_rows(row0, 1)
+    assert !shift_r.committed
+    assert shift_r.mutations_applied == 0
+    assert shift_r.diagnostics[0].code == "E_BOUNDS"
+    let shift_c = e.insert_cols(a1(0, 3).col, 1)
+    assert !shift_c.committed
+    assert shift_c.mutations_applied == 0
+    assert shift_c.diagnostics[0].code == "E_BOUNDS"
+    assert_number(e, "A1", 1.0)
+    assert_number(e, "A1048576", 5.0)
+    assert_number(e, "XFD1", 9.0)
+    assert e.workbook == wb_populated
+    assert e.undo_stack.len() == undo_len_populated
+}

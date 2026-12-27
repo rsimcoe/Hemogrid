@@ -704,6 +704,7 @@ priv fn is_sheet_mutation(m: model.PrimitiveMutation) -> bool {
         .AddSheet { .. } => true
         .RemoveSheet { .. } => true
         .RenameSheet { .. } => true
+        .ReplaceSheet { .. } => true
         _ => false
     }
 }
@@ -1200,6 +1201,15 @@ priv fn capture_before(e: Engine, m: model.PrimitiveMutation) -> model.Primitive
             }
             model.PrimitiveMutation.RenameSheet { sheet: sheet, name: old }
         }
+        .ReplaceSheet { sheet, data: _ } => {
+            let idx = sheet_index(e, sheet)
+            let old = if idx < e.workbook.sheets.len() {
+                e.workbook.sheets[idx].clone()
+            } else {
+                model.Sheet.new("")
+            }
+            model.PrimitiveMutation.ReplaceSheet { sheet: sheet, data: old }
+        }
     }
 }
 
@@ -1326,6 +1336,13 @@ priv fn apply_one(mut e: Engine, m: model.PrimitiveMutation) -> Option<model.Cel
                 e.workbook.sheets[idx].name = name.clone()
             }
             rebuild_sheet_index(mut e)
+            .None
+        }
+        .ReplaceSheet { sheet, data } => {
+            let idx = sheet_index(e, sheet)
+            if idx < e.workbook.sheets.len() {
+                e.workbook.sheets[idx] = data.clone()
+            }
             .None
         }
     }
@@ -1526,6 +1543,302 @@ pub fn Engine.set_row_height(mut e: Engine, row: model.Row, height: Option<u16>)
         model.PrimitiveMutation.SetRowHeight { sheet: e.workbook.active_sheet, row: row, height: height },
     ]
     e.commit(mutations)
+}
+
+// ---------------------------------------------------------------------------
+// Structural row/column edits (pure, atomic, undoable; Task P16A)
+// ---------------------------------------------------------------------------
+
+priv fn structural_shift_pos(pos: u64, is_insert: bool, at: u64, count: u64) -> Option<u64> {
+    if is_insert {
+        if pos >= at {
+            .Some(pos + count)
+        } else {
+            .Some(pos)
+        }
+    } else {
+        if pos >= at && pos < at + count {
+            .None
+        } else if pos >= at + count {
+            .Some(pos - count)
+        } else {
+            .Some(pos)
+        }
+    }
+}
+
+priv fn structural_shift_addr(
+    a: model.CellAddr,
+    is_row: bool,
+    is_insert: bool,
+    at: u64,
+    count: u64,
+) -> Option<model.CellAddr> {
+    let pos: u64 = if is_row { a.row.to_u64() } else { a.col.to_u64() }
+    match structural_shift_pos(pos, is_insert, at, count) {
+        .Some(np) => {
+            let ac: u32 = a.col
+            let ar: u32 = a.row
+            if is_row {
+                .Some(addr_of(ac, np.to_u32()))
+            } else {
+                .Some(addr_of(np.to_u32(), ar))
+            }
+        }
+        .None => .None
+    }
+}
+
+priv fn structural_insert_overflows(
+    sheet: model.Sheet,
+    is_row: bool,
+    at: u64,
+    count: u64,
+    bound: u64,
+) -> bool {
+    for a in sheet.inputs.keys_view() {
+        let pos: u64 = if is_row { a.row.to_u64() } else { a.col.to_u64() }
+        if pos >= at && pos + count >= bound {
+            return true
+        }
+    }
+    for a in sheet.styles.keys_view() {
+        let pos: u64 = if is_row { a.row.to_u64() } else { a.col.to_u64() }
+        if pos >= at && pos + count >= bound {
+            return true
+        }
+    }
+    if is_row {
+        for r in sheet.row_heights.keys_view() {
+            let pos: u64 = r.to_u64()
+            if pos >= at && pos + count >= bound {
+                return true
+            }
+        }
+    } else {
+        for c in sheet.col_widths.keys_view() {
+            let pos: u64 = c.to_u64()
+            if pos >= at && pos + count >= bound {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn structural_shift_sheet(
+    sheet: model.Sheet,
+    is_row: bool,
+    is_insert: bool,
+    at: u64,
+    count: u64,
+) -> model.Sheet {
+    let inputs: Map<model.CellAddr, model.CellInput> = Map.new()
+    for a in sheet.inputs.keys_view() {
+        match structural_shift_addr(a, is_row, is_insert, at, count) {
+            .Some(na) => {
+                match sheet.inputs.get_cloned(a) {
+                    .Some(inp) => inputs.insert(na, inp)
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    let styles: Map<model.CellAddr, model.StyleId> = Map.new()
+    for a in sheet.styles.keys_view() {
+        match structural_shift_addr(a, is_row, is_insert, at, count) {
+            .Some(na) => {
+                match sheet.styles.lookup(a) {
+                    .Some(sid) => styles.insert(na, sid)
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    let col_widths: Map<model.Col, u16> = Map.new()
+    let row_heights: Map<model.Row, u16> = Map.new()
+    if is_row {
+        for r in sheet.row_heights.keys_view() {
+            match structural_shift_pos(r.to_u64(), is_insert, at, count) {
+                .Some(nr) => {
+                    match sheet.row_heights.lookup(r) {
+                        .Some(h) => row_heights.insert(row_of(nr.to_u32()), h)
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+        }
+        for c in sheet.col_widths.keys_view() {
+            match sheet.col_widths.lookup(c) {
+                .Some(w) => col_widths.insert(c, w)
+                .None => {}
+            }
+        }
+    } else {
+        for c in sheet.col_widths.keys_view() {
+            match structural_shift_pos(c.to_u64(), is_insert, at, count) {
+                .Some(nc) => {
+                    match sheet.col_widths.lookup(c) {
+                        .Some(w) => col_widths.insert(col_of(nc.to_u32()), w)
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+        }
+        for r in sheet.row_heights.keys_view() {
+            match sheet.row_heights.lookup(r) {
+                .Some(h) => row_heights.insert(r, h)
+                .None => {}
+            }
+        }
+    }
+    model.Sheet {
+        name: sheet.name.clone()
+        inputs: inputs
+        styles: styles
+        col_widths: col_widths
+        row_heights: row_heights
+    }
+}
+
+priv fn structural_rewrite_sheet_formulas(
+    sheet: model.Sheet,
+    target_sheet_name: str,
+    op: formula.StructuralOp,
+) -> model.Sheet {
+    let inputs: Map<model.CellAddr, model.CellInput> = Map.new()
+    let changed = false
+    for a in sheet.inputs.keys_view() {
+        match sheet.inputs.get_cloned(a) {
+            .Some(inp) => {
+                match inp {
+                    .Formula(src) => {
+                        match formula.rewrite_formula_structural(src, sheet.name, target_sheet_name, op) {
+                            .Ok(rewritten) => {
+                                if rewritten != src {
+                                    changed = true
+                                    inputs.insert(a, model.CellInput.Formula(rewritten))
+                                } else {
+                                    inputs.insert(a, inp.clone())
+                                }
+                            }
+                            .Err(_) => inputs.insert(a, inp.clone())
+                        }
+                    }
+                    _ => inputs.insert(a, inp.clone())
+                }
+            }
+            .None => {}
+        }
+    }
+    if !changed {
+        return sheet.clone()
+    }
+    model.Sheet {
+        name: sheet.name.clone()
+        inputs: inputs
+        styles: sheet.styles.clone()
+        col_widths: sheet.col_widths.clone()
+        row_heights: sheet.row_heights.clone()
+    }
+}
+
+priv fn structural_edit(
+    mut e: Engine,
+    is_row: bool,
+    is_insert: bool,
+    at_u32: u32,
+    count: u32,
+) -> TransactionResult {
+    if count == 0 {
+        return rejected("E_INVALID_ARG", "Count must be at least 1")
+    }
+    let at: u64 = at_u32.to_u64()
+    let count64: u64 = count.to_u64()
+    let bound: u64 = if is_row { model.MAX_ROW_COUNT } else { model.MAX_COL_COUNT.to_u64() }
+    if at + count64 > bound {
+        return rejected("E_BOUNDS", "Structural edit exceeds grid bounds")
+    }
+    let active_idx = active_index(e)
+    let old_active = e.workbook.sheets[active_idx].clone()
+    let target_name = old_active.name.clone()
+    if is_insert {
+        if structural_insert_overflows(old_active, is_row, at, count64, bound) {
+            return rejected("E_BOUNDS", "Structural edit exceeds grid bounds")
+        }
+    }
+    let op: formula.StructuralOp = if is_row {
+        if is_insert {
+            formula.StructuralOp.InsertRows { at: at_u32, count: count }
+        } else {
+            formula.StructuralOp.DeleteRows { at: at_u32, count: count }
+        }
+    } else {
+        if is_insert {
+            formula.StructuralOp.InsertCols { at: at_u32, count: count }
+        } else {
+            formula.StructuralOp.DeleteCols { at: at_u32, count: count }
+        }
+    }
+    let shifted_active = structural_shift_sheet(old_active, is_row, is_insert, at, count64)
+    let pending_active: Option<model.Sheet> = .Some(shifted_active)
+    let mutations: Vec<model.PrimitiveMutation> = []
+    let si: u64 = 0
+    while si < e.workbook.sheets.len() {
+        if si == active_idx {
+            match pending_active {
+                .Some(sheet_data) => {
+                    let rewritten = structural_rewrite_sheet_formulas(sheet_data, target_name, op)
+                    if rewritten != old_active {
+                        mutations.push(model.PrimitiveMutation.ReplaceSheet {
+                            sheet: sheet_id_of(si)
+                            data: rewritten
+                        })
+                    }
+                    pending_active = .None
+                }
+                .None => {}
+            }
+        } else {
+            let rewritten = structural_rewrite_sheet_formulas(e.workbook.sheets[si], target_name, op)
+            if rewritten != e.workbook.sheets[si] {
+                mutations.push(model.PrimitiveMutation.ReplaceSheet {
+                    sheet: sheet_id_of(si)
+                    data: rewritten
+                })
+            }
+        }
+        si += 1
+    }
+    if mutations.len() == 0 {
+        let empty_diags: Vec<model.Diagnostic> = []
+        return TransactionResult { committed: true, mutations_applied: 0, diagnostics: empty_diags }
+    }
+    e.commit(mutations)
+}
+
+pub fn Engine.insert_rows(mut e: Engine, at_row: model.Row, count: u32) -> TransactionResult {
+    let at: u32 = at_row
+    structural_edit(mut e, true, true, at, count)
+}
+
+pub fn Engine.delete_rows(mut e: Engine, at_row: model.Row, count: u32) -> TransactionResult {
+    let at: u32 = at_row
+    structural_edit(mut e, true, false, at, count)
+}
+
+pub fn Engine.insert_cols(mut e: Engine, at_col: model.Col, count: u32) -> TransactionResult {
+    let at: u32 = at_col
+    structural_edit(mut e, false, true, at, count)
+}
+
+pub fn Engine.delete_cols(mut e: Engine, at_col: model.Col, count: u32) -> TransactionResult {
+    let at: u32 = at_col
+    structural_edit(mut e, false, false, at, count)
 }
 
 // ---------------------------------------------------------------------------
@@ -2144,6 +2457,22 @@ pub fn set_col_width(mut e: Engine, col: model.Col, width: Option<u16>) -> Trans
 
 pub fn set_row_height(mut e: Engine, row: model.Row, height: Option<u16>) -> TransactionResult {
     e.set_row_height(row, height)
+}
+
+pub fn insert_rows(mut e: Engine, at_row: model.Row, count: u32) -> TransactionResult {
+    e.insert_rows(at_row, count)
+}
+
+pub fn delete_rows(mut e: Engine, at_row: model.Row, count: u32) -> TransactionResult {
+    e.delete_rows(at_row, count)
+}
+
+pub fn insert_cols(mut e: Engine, at_col: model.Col, count: u32) -> TransactionResult {
+    e.insert_cols(at_col, count)
+}
+
+pub fn delete_cols(mut e: Engine, at_col: model.Col, count: u32) -> TransactionResult {
+    e.delete_cols(at_col, count)
 }
 
 pub fn can_undo(e: Engine) -> bool {

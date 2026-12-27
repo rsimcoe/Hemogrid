@@ -848,3 +848,407 @@ pub fn translate_formula(source: str, d_col: i32, d_row: i32) -> Result<str, mod
     std.text.push(mut out, source[last..source.len()])
     .Ok(out)
 }
+
+// ---------------------------------------------------------------------------
+// Structural editing reference rewriting (Task P16A)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum StructuralOp {
+    InsertRows { at: u32, count: u32 }
+    DeleteRows { at: u32, count: u32 }
+    InsertCols { at: u32, count: u32 }
+    DeleteCols { at: u32, count: u32 }
+}
+
+priv fn structural_noop(op: StructuralOp) -> bool {
+    match op {
+        .InsertRows { at: _, count } => count == 0
+        .DeleteRows { at: _, count } => count == 0
+        .InsertCols { at: _, count } => count == 0
+        .DeleteCols { at: _, count } => count == 0
+    }
+}
+
+priv fn structural_make_ref(
+    col_v: u64,
+    row_v: u64,
+    abs_col: bool,
+    abs_row: bool,
+) -> Option<model.CellRef> {
+    if col_v >= model.MAX_COL_COUNT.to_u64() || row_v >= model.MAX_ROW_COUNT {
+        return .None
+    }
+    let c: model.Col = match model.Col.check(col_v.to_u32()) {
+        .Some(v) => v
+        .None => return .None
+    }
+    let r: model.Row = match model.Row.check(row_v.to_u32()) {
+        .Some(v) => v
+        .None => return .None
+    }
+    .Some(model.CellRef { col: c, row: r, abs_col: abs_col, abs_row: abs_row })
+}
+
+priv fn rewrite_ref_structural(r: model.CellRef, op: StructuralOp) -> Option<model.CellRef> {
+    match op {
+        .InsertRows { at, count } => {
+            let at64: u64 = at.to_u64()
+            let count64: u64 = count.to_u64()
+            let row_v: u64 = r.row.to_u64()
+            if row_v >= at64 {
+                return structural_make_ref(r.col.to_u64(), row_v + count64, r.abs_col, r.abs_row)
+            }
+        }
+        .DeleteRows { at, count } => {
+            let at64: u64 = at.to_u64()
+            let count64: u64 = count.to_u64()
+            let row_v: u64 = r.row.to_u64()
+            if row_v >= at64 && row_v < at64 + count64 {
+                return .None
+            }
+            if row_v >= at64 + count64 {
+                return structural_make_ref(r.col.to_u64(), row_v - count64, r.abs_col, r.abs_row)
+            }
+        }
+        .InsertCols { at, count } => {
+            let at64: u64 = at.to_u64()
+            let count64: u64 = count.to_u64()
+            let col_v: u64 = r.col.to_u64()
+            if col_v >= at64 {
+                return structural_make_ref(col_v + count64, r.row.to_u64(), r.abs_col, r.abs_row)
+            }
+        }
+        .DeleteCols { at, count } => {
+            let at64: u64 = at.to_u64()
+            let count64: u64 = count.to_u64()
+            let col_v: u64 = r.col.to_u64()
+            if col_v >= at64 && col_v < at64 + count64 {
+                return .None
+            }
+            if col_v >= at64 + count64 {
+                return structural_make_ref(col_v - count64, r.row.to_u64(), r.abs_col, r.abs_row)
+            }
+        }
+    }
+    .Some(r)
+}
+
+priv fn rewrite_range_axis(
+    a: model.CellRef,
+    b: model.CellRef,
+    is_row: bool,
+    is_insert: bool,
+    at: u64,
+    count: u64,
+    bound: u64,
+) -> Option<(model.CellRef, model.CellRef)> {
+    let av: u64 = if is_row { a.row.to_u64() } else { a.col.to_u64() }
+    let bv: u64 = if is_row { b.row.to_u64() } else { b.col.to_u64() }
+    let a_first = av <= bv
+    let lo: u64 = if a_first { av } else { bv }
+    let hi: u64 = if a_first { bv } else { av }
+    let new_lo: u64 = lo
+    let new_hi: u64 = hi
+    if is_insert {
+        if at <= lo {
+            new_lo = lo + count
+            new_hi = hi + count
+        } else if at <= hi {
+            new_hi = hi + count
+        }
+    } else {
+        let del_end: u64 = at + count - 1
+        if at <= lo && del_end >= hi {
+            return .None
+        } else if del_end < lo {
+            new_lo = lo - count
+            new_hi = hi - count
+        } else if at > hi {
+            // Deletion lies entirely after the range: unchanged.
+        } else {
+            if lo < at {
+                new_lo = lo
+            } else {
+                new_lo = at
+            }
+            if hi <= del_end {
+                if at > 0 {
+                    new_hi = at - 1
+                } else {
+                    new_hi = 0
+                }
+            } else {
+                new_hi = hi - count
+            }
+        }
+    }
+    if new_hi >= bound {
+        return .None
+    }
+    let a_axis: u64 = if a_first { new_lo } else { new_hi }
+    let b_axis: u64 = if a_first { new_hi } else { new_lo }
+    let a_col: u64 = if is_row { a.col.to_u64() } else { a_axis }
+    let a_row: u64 = if is_row { a_axis } else { a.row.to_u64() }
+    let b_col: u64 = if is_row { b.col.to_u64() } else { b_axis }
+    let b_row: u64 = if is_row { b_axis } else { b.row.to_u64() }
+    let ra = match structural_make_ref(a_col, a_row, a.abs_col, a.abs_row) {
+        .Some(v) => v
+        .None => return .None
+    }
+    let rb = match structural_make_ref(b_col, b_row, b.abs_col, b.abs_row) {
+        .Some(v) => v
+        .None => return .None
+    }
+    .Some((ra, rb))
+}
+
+priv fn rewrite_range_structural(
+    a: model.CellRef,
+    b: model.CellRef,
+    op: StructuralOp,
+) -> Option<(model.CellRef, model.CellRef)> {
+    match op {
+        .InsertRows { at, count } => rewrite_range_axis(
+            a,
+            b,
+            true,
+            true,
+            at.to_u64(),
+            count.to_u64(),
+            model.MAX_ROW_COUNT,
+        )
+        .DeleteRows { at, count } => rewrite_range_axis(
+            a,
+            b,
+            true,
+            false,
+            at.to_u64(),
+            count.to_u64(),
+            model.MAX_ROW_COUNT,
+        )
+        .InsertCols { at, count } => rewrite_range_axis(
+            a,
+            b,
+            false,
+            true,
+            at.to_u64(),
+            count.to_u64(),
+            model.MAX_COL_COUNT.to_u64(),
+        )
+        .DeleteCols { at, count } => rewrite_range_axis(
+            a,
+            b,
+            false,
+            false,
+            at.to_u64(),
+            count.to_u64(),
+            model.MAX_COL_COUNT.to_u64(),
+        )
+    }
+}
+
+priv fn same_ref_coords(a: model.CellRef, b: model.CellRef) -> bool {
+    a.col == b.col && a.row == b.row
+}
+
+priv fn token_as_cell_ref(kind: TokenKind) -> Option<model.CellRef> {
+    match kind {
+        .CellRef(r) => .Some(r)
+        _ => .None
+    }
+}
+
+priv fn token_is_colon(kind: TokenKind) -> bool {
+    match kind {
+        .Colon => true
+        _ => false
+    }
+}
+
+priv fn token_is_error(kind: TokenKind) -> bool {
+    match kind {
+        .Error(_) => true
+        _ => false
+    }
+}
+
+/// Rewrite references in `source` for a structural row/column edit on
+/// `target_sheet_name`. References without a sheet prefix are rewritten only
+/// when `owner_sheet_name` matches the target (ASCII case-insensitive);
+/// prefixed references are rewritten only when the decoded prefix matches.
+/// All other text (whitespace, literals, operators, untouched tokens) is
+/// preserved verbatim. Absolute `$` markers are kept while coordinates shift.
+pub fn rewrite_formula_structural(
+    source: str,
+    owner_sheet_name: str,
+    target_sheet_name: str,
+    op: StructuralOp,
+) -> Result<str, model.Diagnostic> {
+    match parse_formula(source) {
+        .Ok(_) => {}
+        .Err(d) => return .Err(d)
+    }
+    if structural_noop(op) {
+        return .Ok(source.clone())
+    }
+    let tokens = tokenize(source)?
+    let out: str = ""
+    let last: u64 = 0
+    let i: u64 = 0
+    let n = tokens.len()
+    let owner_matches = model.sheet_names_equal_ci(owner_sheet_name, target_sheet_name)
+    while i < n {
+        let kind = tokens[i].kind.clone()
+        match kind {
+            .SheetPrefix(prefix_sheet) => {
+                let prefix_start = tokens[i].start
+                let prefix_end = tokens[i].end
+                if i + 1 < n {
+                    let next_kind = tokens[i + 1].kind.clone()
+                    match token_as_cell_ref(next_kind) {
+                        .Some(r) => {
+                            let after: u64 = i + 2
+                            let has_colon = after < n && token_is_colon(tokens[after].kind.clone())
+                            let matches = model.sheet_names_equal_ci(prefix_sheet, target_sheet_name)
+                            if has_colon && after + 1 < n {
+                                let end_kind = tokens[after + 1].kind.clone()
+                                match token_as_cell_ref(end_kind) {
+                                    .Some(r2) => {
+                                        if matches {
+                                            match rewrite_range_structural(r, r2, op) {
+                                                .Some(pair) => {
+                                                    if !(same_ref_coords(pair.0, r) && same_ref_coords(pair.1, r2)) {
+                                                        std.text.push(mut out, source[last..prefix_start])
+                                                        std.text.push(mut out, source[prefix_start..prefix_end])
+                                                        std.text.push(mut out, model.format_cell_ref(pair.0))
+                                                        std.text.push(mut out, source[tokens[after].start..tokens[after].end])
+                                                        std.text.push(mut out, model.format_cell_ref(pair.1))
+                                                        last = tokens[after + 1].end
+                                                    }
+                                                }
+                                                .None => {
+                                                    std.text.push(mut out, source[last..prefix_start])
+                                                    std.text.push(mut out, "#REF!")
+                                                    last = tokens[after + 1].end
+                                                }
+                                            }
+                                        }
+                                        i += 4
+                                    }
+                                    .None => {
+                                        // Colon followed by a non-reference token: leave untouched.
+                                        i += 1
+                                    }
+                                }
+                            } else if has_colon {
+                                i += 1
+                            } else {
+                                if matches {
+                                    match rewrite_ref_structural(r, op) {
+                                        .Some(nr) => {
+                                            if !same_ref_coords(nr, r) {
+                                                std.text.push(mut out, source[last..prefix_start])
+                                                std.text.push(mut out, source[prefix_start..prefix_end])
+                                                std.text.push(mut out, model.format_cell_ref(nr))
+                                                last = tokens[i + 1].end
+                                            }
+                                        }
+                                        .None => {
+                                            std.text.push(mut out, source[last..prefix_start])
+                                            std.text.push(mut out, "#REF!")
+                                            last = tokens[i + 1].end
+                                        }
+                                    }
+                                }
+                                i += 2
+                            }
+                        }
+                        .None => {
+                            // Sheet prefix not followed by a cell reference.
+                            if token_is_error(tokens[i + 1].kind.clone()) {
+                                if i + 3 < n && token_is_colon(tokens[i + 2].kind.clone()) {
+                                    match token_as_cell_ref(tokens[i + 3].kind.clone()) {
+                                        .Some(_) => { i += 4 }
+                                        .None => { i += 1 }
+                                    }
+                                } else {
+                                    i += 2
+                                }
+                            } else {
+                                i += 1
+                            }
+                        }
+                    }
+                } else {
+                    i += 1
+                }
+            }
+            .CellRef(r) => {
+                if owner_matches {
+                    let after: u64 = i + 1
+                    let start = tokens[i].start
+                    let end = tokens[i].end
+                    let has_colon = after < n && token_is_colon(tokens[after].kind.clone())
+                    if has_colon && after + 1 < n {
+                        let end_kind = tokens[after + 1].kind.clone()
+                        match token_as_cell_ref(end_kind) {
+                            .Some(r2) => {
+                                match rewrite_range_structural(r, r2, op) {
+                                    .Some(pair) => {
+                                        if !(same_ref_coords(pair.0, r) && same_ref_coords(pair.1, r2)) {
+                                            std.text.push(mut out, source[last..start])
+                                            std.text.push(mut out, model.format_cell_ref(pair.0))
+                                            std.text.push(mut out, source[tokens[after].start..tokens[after].end])
+                                            std.text.push(mut out, model.format_cell_ref(pair.1))
+                                            last = tokens[after + 1].end
+                                        }
+                                    }
+                                    .None => {
+                                        std.text.push(mut out, source[last..start])
+                                        std.text.push(mut out, "#REF!")
+                                        last = tokens[after + 1].end
+                                    }
+                                }
+                                i += 3
+                            }
+                            .None => {
+                                // Colon followed by a non-reference token: leave untouched.
+                                if token_is_error(tokens[after + 1].kind.clone()) {
+                                    i += 3
+                                } else {
+                                    i += 1
+                                }
+                            }
+                        }
+                    } else if has_colon {
+                        i += 1
+                    } else {
+                        match rewrite_ref_structural(r, op) {
+                            .Some(nr) => {
+                                if !same_ref_coords(nr, r) {
+                                    std.text.push(mut out, source[last..start])
+                                    std.text.push(mut out, model.format_cell_ref(nr))
+                                    last = end
+                                }
+                            }
+                            .None => {
+                                std.text.push(mut out, source[last..start])
+                                std.text.push(mut out, "#REF!")
+                                last = end
+                            }
+                        }
+                        i += 1
+                    }
+                } else {
+                    i += 1
+                }
+            }
+            _ => {
+                i += 1
+            }
+        }
+    }
+    std.text.push(mut out, source[last..source.len()])
+    .Ok(out)
+}

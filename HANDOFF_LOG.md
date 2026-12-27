@@ -1575,3 +1575,90 @@ Each agent MUST append an entry here before ending its session.
   - `DATE` args truncate toward zero; raw year `< 0` or `>= 10000` -> `#NUM!`; `0 <= year < 1900` adds 1900; month/day overflow/underflow normalizes; `EDATE`/`EOMONTH` truncate months toward zero and clamp to target month's last day (leap-aware).
   - Lane note: only the one-line count update in `tests/eval_test.blood` exceeded the P15C Allowed Files list; it was explicitly approved before editing. `README.md` was not changed (brief note was optional; existing CLI docs already cover capabilities).
   - **Gate 1 (Financial Modeling Parity) status:** Stage 1 financial function/trace coverage and a verified 3-statement + 5-year DCF golden conformance test are complete; the model loads, ties out, recalculates incrementally with full parity, explains cross-sheet errors, and supports live sensitivity. This provides the Hemogrid side of Gate 1; formal Pillar 1 FinModel-Bench pilot runs against external baselines remain a separate benchmark activity per `docs/EVALUATION_FRAMEWORK.md`.
+
+
+## [Plan-P16] - Phase 16 Task Specs (`P16A`â€“`P16C`, Structural Edits)
+- **Date / Agent:** 2026-12-26 / Antigravity
+- **Task ID & Module:** Planning - `tasks/P16A_structural_edits_engine.md`, `tasks/P16B_structural_commands_cli_ui.md`, `tasks/P16C_structural_property_winapp.md`
+- **Files Created / Modified:**
+  - `tasks/P16A_structural_edits_engine.md` (`PrimitiveMutation.ReplaceSheet`, `formula.rewrite_formula_structural` shifting relative & `$` refs across sheets + `#REF!` on deleted targets, `Engine.insert_rows`/`delete_rows`/`insert_cols`/`delete_cols` with bounds checks & exact undo/redo)
+  - `tasks/P16B_structural_commands_cli_ui.md` (`:row-insert`, `:row-delete`, `:col-insert`, `:col-delete` commands, CLI `mutate`/`capabilities` 28 -> 32 commands, `Edit` menu items, docs updates)
+  - `tasks/P16C_structural_property_winapp.md` (seeded multi-sheet structural undo/redo property test, 3-statement/DCF structural revision conformance test, `tests/winapp/09_structural_edits.ps1` E2E test)
+  - `HANDOFF_LOG.md`
+- **Tests Run & Pass/Fail Count:** Planning/documentation only (Phases 14â€“15 committed first at `cbe83df`).
+- **Assumptions or Contract Questions:** `P16A` explicitly owns adding `PrimitiveMutation.ReplaceSheet` to `src/model/core.blood` and `E_BOUNDS` to `docs/CONTRACTS.md`.
+
+## [P16A] - Structural Row/Column Insert & Delete Engine, Formula Reference Rewriting & Undo/Redo
+- **Date / Agent:** 2026-12-26 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P16A - `src/model/`, `src/formula/`, `src/engine/`, structural edit tests
+- **Files Created / Modified:**
+  - `docs/CONTRACTS.md` (§1 `PrimitiveMutation`: documented `ReplaceSheet { sheet: SheetId, data: Sheet }`; §3 added `E_BOUNDS`; §4 exit-code 1 engine notes `E_BOUNDS`)
+  - `src/model/core.blood` (added `PrimitiveMutation.ReplaceSheet { sheet: SheetId, data: Sheet }`; exhaustive matches exist only in `src/engine/engine.blood`)
+  - `src/formula/formula.blood` (added `@derive(Copy, Eq) pub enum StructuralOp` + pure token-span-preserving `rewrite_formula_structural(source, owner_sheet_name, target_sheet_name, op)` with `parse_formula` validation, case-insensitive sheet matching, `$` marker preservation while shifting, single-cell/range insert/delete expansion/shift/partial-shrink/full-delete `#REF!`, reversed-range orientation, overflow `#REF!`, verbatim preservation of untouched tokens/whitespace/literals)
+  - `src/engine/engine.blood` (`Engine.insert_rows`/`delete_rows`/`insert_cols`/`delete_cols`, free wrappers, `ReplaceSheet` handling in `apply_one`/`capture_before`/`is_sheet_mutation`; validation `E_INVALID_ARG` for `count == 0`, `E_BOUNDS` for out-of-grid or populated-entry shift overflow; sparse shift of inputs/styles/row_heights or col_widths; cross-sheet formula rewriting; `ReplaceSheet` commit/recalc/undo/redo)
+  - `tests/formula_test.blood` (6 new tests covering structural rewriting: absolute/relative refs, range expand/shift/shrink/full-delete, reversed ranges, cross-sheet prefixes, overflow, whitespace/literal preservation, invalid formulas)
+  - `tests/engine_test.blood` (5 new tests covering insert/delete rows/cols shifting inputs/styles/dimensions, same-sheet & cross-sheet formula rewriting, `#REF!` on deleted targets, exact undo/redo restoration across multiple sheets, validation/no-op/overflow atomic rejection, values parity with fresh full recalculation)
+  - `HANDOFF_LOG.md`
+  - No files outside P16A Allowed Files were modified; `src/deps/`, `src/eval/`, `src/codec/`, `src/commands/`, `src/cli/`, `src/effects/`, `src/ui/`, `AGENTS.md` and `tasks/**` untouched. No other source file exhaustively pattern-matches `PrimitiveMutation`.
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check`
+  - `blood.exe lint` -> `ok: 0 lint findings`
+  - `blood.exe test` -> `ok listed=0 picked=363 executed=144 passed=363 failed=0 skipped=0 refused=0 cached=219` (352 prior + 11 new: 6 formula, 5 engine)
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> exit 0 (`hemo.exe` + `Hemogrid.exe` built)
+  - `hemo.exe capabilities` -> `ok:true`, `functions=48`, `commands=28` (unchanged)
+- **Assumptions / Contract Questions:**
+  - Task text uses both `StructuralEdit` (Allowed Files note) and `StructuralOp` (explicit code signature); implemented `StructuralOp` per the specification code block.
+  - `rewrite_formula_structural` with `count == 0` validates then returns the source unchanged; engine rejects `count == 0` with `E_INVALID_ARG` before calling it.
+  - Engine preserves a pre-existing invalid formula's original source if formula rewriting returns `Err` (structural edit still proceeds), since invalid formulas can already exist in loaded workbooks.
+  - `StructuralOp` `at`/`count` are zero-based indices (`at` matches `model.Row`/`model.Col` 0-based values).
+## [P16B] - Structural Edit Commands, CLI & UI Wiring (`:row-insert`, `:row-delete`, `:col-insert`, `:col-delete`)
+- **Date / Agent:** 2026-12-26 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P16B - `src/commands/commands.blood`, `src/cli/main.blood`, `src/ui/native/menubar.blood`, `src/ui/state/state.blood`, docs (CONTRACTS/PRODUCT_GUIDE/README), structural command/CLI/UI/parity tests
+- **Files Created / Modified:**
+  - `src/commands/commands.blood` (4 new `CommandKind` variants `RowInsert`/`RowDelete`/`ColInsert`/`ColDelete`; registry entries 28 -> 32 with usage/help/arg_spec; `command_mutate_allowed` includes all four; `parse_count_decimal` positive u32 helper; shared `cmd_row_edit`/`cmd_col_edit` handlers defaulting row/col to `session.active` and count to 1, parsing row via `model.parse_row` and col via `model.parse_col`, calling `session.engine.insert_rows`/`delete_rows`/`insert_cols`/`delete_cols`, marking `session.dirty` only when `mutations_applied > 0`, payloads `{sheet,row,count,mutations_applied}` / `{sheet,col,count,mutations_applied}`; engine diagnostics `E_BOUNDS`/`E_INVALID_ARG` propagate with 0 mutations)
+  - `src/cli/main.blood` (updated `E_COMMAND_REJECTED` allowed-command message to list the four structural commands; allowlist itself stays centralized in `commands.command_mutate_allowed`)
+  - `src/ui/native/menubar.blood` (`Edit` menu count 6 -> 10; appended `Insert Row`/`Delete Row`/`Insert Column`/`Delete Column` at indices 6..9 preserving indices 0..5; actions dispatch `"row-insert"`/`"row-delete"`/`"col-insert"`/`"col-delete"` through `menu_run` -> shared command layer)
+  - `src/ui/state/state.blood` (4 concise `key_help_entries` entries for `:row-insert`/`:row-delete`/`:col-insert`/`:col-delete`; none match the golden `UNDO` filter so all 6 golden fixtures stay byte-for-byte identical without edits)
+  - `docs/CONTRACTS.md` (section 3 structural-edit command contract + payload/dirty/completion semantics; section 4 `mutate` structural commands accepted atomically with E_INVALID_ROW/E_INVALID_COL/E_INVALID_ARG/E_BOUNDS rejection)
+  - `docs/PRODUCT_GUIDE.md` (section 9 moved row/column insertion and deletion with reference rewriting from Deferred to Included)
+  - `README.md` (command list/mutate allowlist/Edit menu description; removed row/column insert/delete from MVP limitations)
+  - `tests/commands_test.blood` (counts 28 -> 32 + expected names; 2 new tests: row/col insert/delete defaults, explicit row/col/count, cell shift + same-sheet formula rewriting, undo/redo, no-op dirty check, invalid arg codes `E_INVALID_ROW`/`E_INVALID_COL`/`E_INVALID_ARG`/`E_USAGE`/`E_BOUNDS`, completion `row-`/`col-` and metadata)
+  - `tests/cli_test.blood` (new test: `mutate` round trip with all 4 commands, cross-sheet rewrite persistence for row-insert and col-insert, `hemo check` exit 0, invalid arg batch abort leaves file untouched, `capabilities` 32 commands / 48 functions with all 4 `mutate_allowed: true`)
+  - `tests/ui_native_test.blood` (new test: Edit menu labels/indices 6..9 and each action executing through shared command layer, including Insert Row + Edit > Undo)
+  - `tests/e2e/parity_test.blood` (command-count assertion 28 -> 32; new Scenario 12 UI-vs-CLI byte/value parity for `:row-insert`, `:col-insert`, `:row-delete`, `:col-delete` + undo and cross-sheet formula)
+  - `HANDOFF_LOG.md`
+  - No files in `src/model/`, `src/formula/`, `src/deps/`, `src/eval/`, `src/codec/`, `src/engine/`, `src/effects/`, `tests/golden/`, `AGENTS.md` or `tasks/**` were modified.
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check`
+  - `blood.exe lint` -> `ok: 0 lint findings`
+  - `blood.exe test` -> `ok listed=0 picked=368 executed=145 passed=368 failed=0 skipped=0 refused=0 cached=223` (363 prior + 5 new: 2 commands, 1 cli, 1 ui_native, 1 e2e parity; all 6 golden fixtures pass byte-for-byte)
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> exit 0 (`hemo.exe` + `Hemogrid.exe` built)
+  - `hemo.exe capabilities` -> `ok: true`, **48 functions, 32 commands**; `row-insert`, `row-delete`, `col-insert`, `col-delete` all report `mutate_allowed: true`
+  - Real `hemo.exe` smoke (temp `C:\Users\rober\AppData\Local\Temp\opencode\p16b_smoke.hemo` with Budget + Summary): `mutate --cmd "row-insert 2 1" --cmd "col-insert B 1"` exit 0; saved Budget `A1: number 10`, `C1: formula "=SUM(A1:A4)"`, `A3: number 20`, `A4: number 30`, Summary `A1: formula "=SUM(Budget!A1:A4)"`; `hemo.exe check` exit 0, valid true, 0 diagnostics.
+- **Assumptions / Contract Questions:**
+  - `count` accepts any positive decimal integer within `u32` (zero/non-numeric/overflow rejected at command layer with `E_INVALID_ARG`; grid overflow rejected by engine with `E_BOUNDS`); task text allowed `1..10000` or `u32 >= 1`, so no artificial 10000 cap was added beyond grid bounds.
+  - `mutations_applied` in the payload mirrors `TransactionResult.mutations_applied` (engine emits one `ReplaceSheet` per changed sheet), so a structural edit that rewrites cross-sheet formulas can exceed 1.
+  - Help overlay entries were added to `key_help_entries()`; golden `help_overlay.txt` filters by `UNDO` and is unaffected (new row/col entries contain no `undo` substring), so no golden fixture change was needed.
+  - Row/column JSON payloads use 1-based numeric row and uppercase column letters (`model.format_col`), matching the task contract.
+## [P16C] - Structural Edit Property Tests, Financial Model Revision Test & WinApp E2E
+- **Date / Agent:** 2026-12-26 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P16C - `tests/property/`, `tests/conformance/`, `tests/winapp/`, `HANDOFF_LOG.md`
+- **Files Created / Modified:**
+  - `tests/property/undo_redo_test.blood` (new seeded multi-sheet structural property test `property: multi-sheet structural edits preserve full recalc and exact undo/redo`: 2 seeds `[31337, 8675309]`, 72 randomized steps each = 144 operations mixing Number/Text/Empty literal edits, same-sheet and cross-sheet formulas including ranges such as `=SUM(Sheet1!A1:C5)` and absolute `$A$1` refs, `currency`/`bold` formatting, `row_height`/`col_width` edits, and `insert_rows`/`delete_rows`/`insert_cols`/`delete_cols` with counts 1-3 on random sheets; fresh `Engine.new(e.workbook.clone()).values` bit-for-bit parity checked after every committed operation; snapshots captured per undo entry; full undo back to initial and full redo forward assert exact Workbook equality and bit-for-bit values at every step)
+  - `tests/conformance/finmodel_test.blood` (new test `finmodel: structural row and column revision preserves model integrity and undo`: insert row at IncomeStatement index 5 count 1, populate new line item A6 text + B6:F6 numbers in one commit, verify shifted formulas across IncomeStatement/BalanceSheet/CashFlow/DCF with zero `#REF!` formulas/errors and incremental-vs-fresh parity; insert column at Assumptions B index 1 count 1, verify formulas shift to `$C$` with zero `#REF!` and parity; undo all 3 transactions and verify exact original Workbook, bit-for-bit values, all 5-year Balance Sheet tie-outs and DCF Enterprise Value `7373333.33333333` restored bit-for-bit)
+  - `tests/winapp/09_structural_edits.ps1` (new keyboard-only WinApp E2E with 2 cases: `RowInsertAndDelete` seeding 10/20/30/`=SUM(A1:A3)`, moving to A2, `:row-insert`, entering 5, `:row-delete 2`, undo `u`, verifying each saved state via `hemo.exe check`/`hemo.exe read`; `ColInsertAndDelete` seeding A1/B1/`=A1+B1`, `:col-insert B`, `:col-delete B`, `:w`, `:q`, clean exit and final CLI verification; isolated temp workspaces, `Stop-HemoSession` in `finally`, zero pointer code, no legacy spreadsheet-product naming)
+  - `HANDOFF_LOG.md`
+  - No files under `src/` were modified; `tests/eval_test.blood`, other tests, and `tests/winapp/03_visual_clipboard_undo.ps1` were untouched. No pointer handlers or denied naming appear in any changed file (hygiene scan: 0 matches).
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check`
+  - `blood.exe lint` -> `ok: 0 lint findings`
+  - Targeted new tests (`-k "structural" --show-output`, verdict cache disabled) -> 2 picked, 2 executed, 2 passed, 0 failed, 0 skipped (both new property and finmodel tests executed and passed)
+  - `blood.exe test` (verdict cache disabled) -> `ok listed=0 picked=370 executed=370 passed=370 failed=0 skipped=0 refused=0` (368 prior + 2 new)
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> exit 0 (`hemo.exe` + `Hemogrid.exe` built)
+  - WinApp filtered run (`run_winapp_tests.ps1 -Filter 09_structural_edits`) via visible PowerShell host -> `Summary: 1 passed, 0 failed, 1 total` (2/2 cases: `RowInsertAndDelete`, `ColInsertAndDelete`), 0 orphans
+  - Full WinApp regression (`run_winapp_tests.ps1`) via visible PowerShell host -> `Summary: 9 passed, 0 failed, 9 total` (`01` 1, `02` 5, `03` 5, `04` 6, `05` 1, `06` 1, `07` 4, `08` 1, `09` 2 cases), 0 orphan `hemo.exe`/`Hemogrid.exe` processes
+- **Assumptions / Contract Questions:**
+  - `Engine.select_sheet` is a view-only state change and is not recorded in the undo stack; the structural property test selects a random target sheet per operation and restores the initial active sheet before asserting/snapshotting, so `Workbook` equality (including `active_sheet`) holds across undo/redo.
+  - A committed structural edit with `mutations_applied == 0` (no changes) does not push an undo entry; the property test still asserts fresh full-recalc parity after every committed operation and snapshots only when undo depth increases by one (also asserting no operation creates multiple undo entries).
+  - The winapp `send-input` transport requires a foreground window; matching prior phases, verification was launched through a visible `powershell.exe` host because the hidden agent shell cannot retain foreground focus. The test script itself contains no focus or pointer workarounds.
+  - FinModel new line item was populated in a single `engine.commit` transaction so the test undoes exactly three entries (row insert, line-item population, column insert) back to the original baseline.

@@ -409,6 +409,7 @@ pub enum PrimitiveMutation {
     AddSheet { index: u64, sheet: Sheet }
     RemoveSheet { index: u64 }
     RenameSheet { sheet: SheetId, name: str }
+    ReplaceSheet { sheet: SheetId, data: Sheet }
 }
 
 // ---------------------------------------------------------------------------

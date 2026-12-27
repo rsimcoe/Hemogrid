@@ -188,9 +188,9 @@ test "commands: parser handles colon, quotes, escapes and rejects malformed synt
 
 test "commands: registry metadata is complete, unique and has every MVP command" {
     let all = registry()
-    assert all.len() == 28
+    assert all.len() == 32
     let names = command_names()
-    assert names.len() == 28
+    assert names.len() == 32
 
     // No duplicate names.
     for i in 0..names.len() {
@@ -215,6 +215,7 @@ test "commands: registry metadata is complete, unique and has every MVP command"
         "w", "w!", "e", "e!", "q", "q!", "import", "export", "goto", "set", "clear", "copy", "paste",
         "undo", "redo", "format", "width", "height", "inspect", "explain", "help", "gridlines",
         "sheet", "sheet-new", "sheet-rename", "sheet-delete", "sheet-next", "sheet-prev",
+        "row-insert", "row-delete", "col-insert", "col-delete",
     ]
     for name in expected {
         assert cs_has(names, name)
@@ -224,7 +225,7 @@ test "commands: registry metadata is complete, unique and has every MVP command"
 
 test "commands: help and help_text return structured command documentation" {
     let all = help(.None)?
-    assert all.len() == 28
+    assert all.len() == 32
 
     let one = help(.Some("format"))?
     assert one.len() == 1
@@ -249,7 +250,7 @@ test "commands: help and help_text return structured command documentation" {
 
 test "commands: complete offers command names and argument tokens" {
     let all = complete("")
-    assert all.len() == 28
+    assert all.len() == 32
     assert cs_has(all, "format")
     assert cs_has(all, "w!")
     assert cs_has(all, "sheet")
@@ -278,7 +279,7 @@ test "commands: complete offers command names and argument tokens" {
     assert !cs_has(help_go, "format")
 
     let help_all = complete("help ")
-    assert help_all.len() == 28
+    assert help_all.len() == 32
 
     let bold = complete("format A1 b")
     assert bold.len() == 1 && bold[0] == "bold"
@@ -313,7 +314,7 @@ test "commands: help command payload lists commands and single command details" 
         let res = execute(mut s, "help")
         assert res.diagnostics.len() == 0
         assert res.mutations_applied == 0
-        assert std.json.Value.len(jget(res.payload, "commands")) == 28
+        assert std.json.Value.len(jget(res.payload, "commands")) == 32
         assert jget_str(res.payload, "text").contains("format <A1|Range> <token>")
 
         let res2 = execute(mut s, "help set")
@@ -1373,5 +1374,238 @@ test "commands: sheet commands create, switch, list, rename, delete and undo" {
         let switched = execute(mut spaced, run_cmd)
         assert switched.diagnostics.len() == 0
         assert engine.active_sheet_name(spaced.engine) == "Q1 Budget"
+    }
+}
+
+test "commands: structural row/column commands shift cells, rewrite formulas and undo/redo" {
+    provide { effects.MockFs } {
+        // --- Row insert/delete ---
+        let s = CommandSession.empty()
+        assert !s.dirty
+        assert execute(mut s, "set A1 10").diagnostics.len() == 0
+        assert execute(mut s, "set A2 20").diagnostics.len() == 0
+        assert execute(mut s, "set A3 30").diagnostics.len() == 0
+        assert execute(mut s, "set C1 \"=SUM(A1:A3)\"").diagnostics.len() == 0
+        cs_expect_number(s, "C1", 60.0)
+
+        // row-insert defaults to active cell row (A1 -> row 1) and count 1.
+        let r1 = execute(mut s, "row-insert")
+        assert r1.diagnostics.len() == 0
+        assert jget_str(r1.payload, "sheet") == "Sheet1"
+        assert jget_u64(r1.payload, "row") == 1
+        assert jget_u64(r1.payload, "count") == 1
+        assert jget_u64(r1.payload, "mutations_applied") == 1
+        assert r1.mutations_applied == 1
+        assert s.dirty
+        cs_expect_empty(s, "A1")
+        cs_expect_number(s, "A2", 10.0)
+        cs_expect_number(s, "A4", 30.0)
+        cs_expect_formula(s, "C2", "=SUM(A2:A4)")
+        cs_expect_number(s, "C2", 60.0)
+
+        // undo restores the pre-insert sheet and formulas.
+        let u1 = execute(mut s, "undo")
+        assert u1.diagnostics.len() == 0
+        assert jget_bool(u1.payload, "undone")
+        cs_expect_number(s, "A1", 10.0)
+        cs_expect_number(s, "A3", 30.0)
+        cs_expect_formula(s, "C1", "=SUM(A1:A3)")
+        let rd = execute(mut s, "redo")
+        assert jget_bool(rd.payload, "redone")
+        cs_expect_number(s, "A2", 10.0)
+        cs_expect_formula(s, "C2", "=SUM(A2:A4)")
+
+        // Explicit row and count.
+        let r2 = execute(mut s, "row-insert 2 2")
+        assert r2.diagnostics.len() == 0
+        assert jget_u64(r2.payload, "row") == 2
+        assert jget_u64(r2.payload, "count") == 2
+        assert jget_u64(r2.payload, "mutations_applied") == 1
+        cs_expect_empty(s, "A2")
+        cs_expect_empty(s, "A3")
+        cs_expect_number(s, "A4", 10.0)
+        cs_expect_formula(s, "C4", "=SUM(A4:A6)")
+        cs_expect_number(s, "C4", 60.0)
+
+        let d1 = execute(mut s, "row-delete 2 2")
+        assert d1.diagnostics.len() == 0
+        assert jget_u64(d1.payload, "row") == 2
+        assert jget_u64(d1.payload, "count") == 2
+        cs_expect_number(s, "A2", 10.0)
+        cs_expect_formula(s, "C2", "=SUM(A2:A4)")
+        cs_expect_number(s, "C2", 60.0)
+
+        // row-delete defaults to the active cell row.
+        let s_def = CommandSession.empty()
+        assert execute(mut s_def, "set A1 10").diagnostics.len() == 0
+        assert execute(mut s_def, "set A2 20").diagnostics.len() == 0
+        assert execute(mut s_def, "set A3 30").diagnostics.len() == 0
+        assert execute(mut s_def, "goto A2").diagnostics.len() == 0
+        let d_def = execute(mut s_def, "row-delete")
+        assert d_def.diagnostics.len() == 0
+        assert jget_u64(d_def.payload, "row") == 2
+        assert jget_u64(d_def.payload, "count") == 1
+        cs_expect_number(s_def, "A1", 10.0)
+        cs_expect_number(s_def, "A2", 30.0)
+        cs_expect_empty(s_def, "A3")
+
+        // Deleting an empty row is a committed no-op that does not mark dirty.
+        let s_noop = CommandSession.empty()
+        let noop = execute(mut s_noop, "row-delete 5")
+        assert noop.diagnostics.len() == 0
+        assert noop.mutations_applied == 0
+        assert jget_u64(noop.payload, "mutations_applied") == 0
+        assert !s_noop.dirty
+
+        // --- Column insert/delete ---
+        let sc = CommandSession.empty()
+        assert execute(mut sc, "set A1 1").diagnostics.len() == 0
+        assert execute(mut sc, "set B1 2").diagnostics.len() == 0
+        assert execute(mut sc, "set C1 3").diagnostics.len() == 0
+        assert execute(mut sc, "set A2 \"=SUM(A1:C1)\"").diagnostics.len() == 0
+        cs_expect_number(sc, "A2", 6.0)
+
+        // col-insert defaults to active cell column (A) and count 1.
+        let c1 = execute(mut sc, "col-insert")
+        assert c1.diagnostics.len() == 0
+        assert jget_str(c1.payload, "sheet") == "Sheet1"
+        assert jget_str(c1.payload, "col") == "A"
+        assert jget_u64(c1.payload, "count") == 1
+        assert jget_u64(c1.payload, "mutations_applied") == 1
+        assert sc.dirty
+        cs_expect_empty(sc, "A1")
+        cs_expect_number(sc, "B1", 1.0)
+        cs_expect_number(sc, "D1", 3.0)
+        cs_expect_formula(sc, "B2", "=SUM(B1:D1)")
+        cs_expect_number(sc, "B2", 6.0)
+
+        // undo/redo restore the pre-insert columns and formulas.
+        let uc = execute(mut sc, "undo")
+        assert uc.diagnostics.len() == 0
+        assert jget_bool(uc.payload, "undone")
+        cs_expect_number(sc, "A1", 1.0)
+        cs_expect_formula(sc, "A2", "=SUM(A1:C1)")
+        let rc = execute(mut sc, "redo")
+        assert jget_bool(rc.payload, "redone")
+        cs_expect_number(sc, "B1", 1.0)
+
+        // Explicit column and count.
+        let c2 = execute(mut sc, "col-insert B 2")
+        assert c2.diagnostics.len() == 0
+        assert jget_str(c2.payload, "col") == "B"
+        assert jget_u64(c2.payload, "count") == 2
+        cs_expect_empty(sc, "B1")
+        cs_expect_empty(sc, "C1")
+        cs_expect_number(sc, "D1", 1.0)
+        cs_expect_formula(sc, "D2", "=SUM(D1:F1)")
+        cs_expect_number(sc, "D2", 6.0)
+
+        let cd = execute(mut sc, "col-delete B 2")
+        assert cd.diagnostics.len() == 0
+        assert jget_str(cd.payload, "col") == "B"
+        assert jget_u64(cd.payload, "count") == 2
+        cs_expect_number(sc, "B1", 1.0)
+        cs_expect_formula(sc, "B2", "=SUM(B1:D1)")
+
+        // Active-cell column default for col-delete.
+        let sc_def = CommandSession.empty()
+        assert execute(mut sc_def, "set A1 1").diagnostics.len() == 0
+        assert execute(mut sc_def, "set B1 2").diagnostics.len() == 0
+        assert execute(mut sc_def, "set C1 3").diagnostics.len() == 0
+        assert execute(mut sc_def, "goto B1").diagnostics.len() == 0
+        let cdef = execute(mut sc_def, "col-delete")
+        assert cdef.diagnostics.len() == 0
+        assert jget_str(cdef.payload, "col") == "B"
+        assert jget_u64(cdef.payload, "count") == 1
+        cs_expect_number(sc_def, "A1", 1.0)
+        cs_expect_number(sc_def, "B1", 3.0)
+        cs_expect_empty(sc_def, "C1")
+    }
+}
+
+test "commands: structural commands reject invalid args, bounds and complete deterministically" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+        let wb_before = s.engine.workbook.clone()
+        assert !s.dirty
+
+        let bad_row: Vec<str> = ["row-insert abc", "row-insert 0", "row-insert 1048577", "row-delete 0", "row-delete nope"]
+        for line in bad_row {
+            let res = execute(mut s, line)
+            assert res.diagnostics.len() == 1
+            assert res.diagnostics[0].code == "E_INVALID_ROW"
+            assert res.mutations_applied == 0
+        }
+        let bad_col: Vec<str> = ["col-insert a", "col-insert 1", "col-insert XFE", "col-delete x"]
+        for line in bad_col {
+            let res = execute(mut s, line)
+            assert res.diagnostics.len() == 1
+            assert res.diagnostics[0].code == "E_INVALID_COL"
+            assert res.mutations_applied == 0
+        }
+        let bad_count: Vec<str> = ["row-insert 1 0", "row-insert 1 x", "row-insert 1 -1", "row-delete 1 0", "col-insert A 0", "col-insert A x", "col-delete A 0"]
+        for line in bad_count {
+            let res = execute(mut s, line)
+            assert res.diagnostics.len() == 1
+            assert res.diagnostics[0].code == E_INVALID_ARG
+            assert res.mutations_applied == 0
+        }
+        let extra: Vec<str> = ["row-insert 1 2 3", "row-delete 1 2 3", "col-insert A 2 3", "col-delete A 2 3"]
+        for line in extra {
+            let res = execute(mut s, line)
+            assert res.diagnostics.len() == 1
+            assert res.diagnostics[0].code == E_USAGE
+            assert res.mutations_applied == 0
+        }
+        let oob: Vec<str> = ["row-insert 1048576 2", "col-insert XFD 2"]
+        for line in oob {
+            let res = execute(mut s, line)
+            assert res.diagnostics.len() == 1
+            assert res.diagnostics[0].code == "E_BOUNDS"
+            assert res.mutations_applied == 0
+        }
+        assert s.engine.workbook == wb_before
+        assert !s.dirty
+
+        // Completion for the structural commands is deterministic and sorted.
+        let row_c = complete("row-")
+        assert row_c.len() == 2 && row_c[0] == "row-delete" && row_c[1] == "row-insert"
+        let col_c = complete("col-")
+        assert col_c.len() == 2 && col_c[0] == "col-delete" && col_c[1] == "col-insert"
+        let colon_c = complete(":row-")
+        assert colon_c.len() == 2 && colon_c[1] == "row-insert"
+        let sess_c = complete_with_session("row-", s)
+        assert sess_c.len() == 2 && sess_c[0] == "row-delete"
+        match find("row-insert") {
+            .Some(spec) => {
+                assert spec.usage == "row-insert [row] [count]"
+                assert spec.arg_spec == "[row 1-1048576] [count >= 1]"
+                assert spec.kind == .RowInsert
+            }
+            .None => assert false
+        }
+        match find("row-delete") {
+            .Some(spec) => assert spec.kind == .RowDelete
+            .None => assert false
+        }
+        match find("col-insert") {
+            .Some(spec) => assert spec.kind == .ColInsert
+            .None => assert false
+        }
+        match find("col-delete") {
+            .Some(spec) => {
+                assert spec.kind == .ColDelete
+                assert spec.usage == "col-delete [col] [count]"
+            }
+            .None => assert false
+        }
+        assert command_mutate_allowed("row-insert")
+        assert command_mutate_allowed("row-delete")
+        assert command_mutate_allowed("col-insert")
+        assert command_mutate_allowed("col-delete")
+        match help_text(.Some("col-insert")) {
+            .Ok(text) => assert text.contains("col-insert [col] [count]")
+            .Err(_) => assert false
+        }
     }
 }

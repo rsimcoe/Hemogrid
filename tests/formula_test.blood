@@ -816,3 +816,256 @@ test "exponentiation operator lexing, precedence and translation" {
         i += 1
     }
 }
+
+// ---------------------------------------------------------------------------
+// Structural edit reference rewriting (Task P16A)
+// ---------------------------------------------------------------------------
+
+priv fn structural(
+    source: str,
+    owner: str,
+    target: str,
+    op: StructuralOp,
+) -> str {
+    match rewrite_formula_structural(source, owner, target, op) {
+        .Ok(s) => s
+        .Err(_) => ""
+    }
+}
+
+priv fn structural_error_code(source: str, op: StructuralOp) -> str {
+    match rewrite_formula_structural(source, "Sheet1", "Sheet1", op) {
+        .Ok(_) => ""
+        .Err(d) => d.code
+    }
+}
+
+test "rewrite_formula_structural shifts single cells including absolute markers" {
+    // InsertRows at zero-based row 2 (row 3), count 1.
+    let ins_r = StructuralOp.InsertRows { at: 2, count: 1 }
+    assert structural("=B5", "Sheet1", "Sheet1", ins_r) == "=B6"
+    assert structural("=$$B$$5", "Sheet1", "Sheet1", ins_r) == "=$$B$$6"
+    assert structural("=B2", "Sheet1", "Sheet1", ins_r) == "=B2"
+    assert structural("=B3", "Sheet1", "Sheet1", ins_r) == "=B4"
+    // Lowercase unchanged references keep their original spelling.
+    assert structural("=b2", "Sheet1", "Sheet1", ins_r) == "=b2"
+    assert structural("=b3", "Sheet1", "Sheet1", ins_r) == "=B4"
+    // Row/column insert at the top.
+    assert structural("=A1", "Sheet1", "Sheet1", StructuralOp.InsertRows { at: 0, count: 2 }) == "=A3"
+    assert structural("=B1", "Sheet1", "Sheet1", StructuralOp.InsertCols { at: 1, count: 1 }) == "=C1"
+    assert structural("=$$B$$1", "Sheet1", "Sheet1", StructuralOp.InsertCols { at: 1, count: 1 }) == "=$$C$$1"
+    assert structural("=A1", "Sheet1", "Sheet1", StructuralOp.InsertCols { at: 1, count: 1 }) == "=A1"
+
+    // Delete rows at zero-based row 4 (row 5), count 2.
+    let del_r = StructuralOp.DeleteRows { at: 4, count: 2 }
+    assert structural("=B4", "Sheet1", "Sheet1", del_r) == "=B4"
+    assert structural("=B5", "Sheet1", "Sheet1", del_r) == "=#REF!"
+    assert structural("=$$B$$6", "Sheet1", "Sheet1", del_r) == "=#REF!"
+    assert structural("=B7", "Sheet1", "Sheet1", del_r) == "=B5"
+
+    let del_c = StructuralOp.DeleteCols { at: 1, count: 2 }
+    assert structural("=A1", "Sheet1", "Sheet1", del_c) == "=A1"
+    assert structural("=B1", "Sheet1", "Sheet1", del_c) == "=#REF!"
+    assert structural("=C1", "Sheet1", "Sheet1", del_c) == "=#REF!"
+    assert structural("=D1", "Sheet1", "Sheet1", del_c) == "=B1"
+    assert structural("=$$D$$1", "Sheet1", "Sheet1", del_c) == "=$$B$$1"
+}
+
+test "rewrite_formula_structural expands, shifts and shrinks ranges" {
+    // Interior insert expands the range: row 5 inside B2:B10.
+    assert structural(
+        "=SUM(B2:B10)",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.InsertRows { at: 4, count: 2 },
+    ) == "=SUM(B2:B12)"
+    // Insert before the range shifts it intact.
+    assert structural(
+        "=SUM(B2:B10)",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.InsertRows { at: 1, count: 1 },
+    ) == "=SUM(B3:B11)"
+    // Insert after the range leaves it untouched.
+    assert structural(
+        "=SUM(B2:B10)",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.InsertRows { at: 15, count: 1 },
+    ) == "=SUM(B2:B10)"
+    // Partial-overlap delete shrinks the end (delete rows 5-6).
+    assert structural(
+        "=SUM(B2:B10)",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.DeleteRows { at: 4, count: 2 },
+    ) == "=SUM(B2:B8)"
+    // Partial-overlap delete trims the start (delete rows 4-6 from B5:B10).
+    assert structural(
+        "=SUM(B5:B10)",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.DeleteRows { at: 3, count: 3 },
+    ) == "=SUM(B4:B7)"
+    // Delete before the range shifts it intact.
+    assert structural(
+        "=SUM(B5:B10)",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.DeleteRows { at: 0, count: 2 },
+    ) == "=SUM(B3:B8)"
+    // Full-range delete collapses to #REF!.
+    assert structural(
+        "=SUM(B5:B6)",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.DeleteRows { at: 4, count: 2 },
+    ) == "=SUM(#REF!)"
+    // Range overlapping a deletion at both sides keeps the surviving ends.
+    assert structural(
+        "=SUM(B4:B7)",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.DeleteRows { at: 4, count: 2 },
+    ) == "=SUM(B4:B5)"
+    // Column range interior insert and partial delete.
+    assert structural(
+        "=SUM(B2:D2)",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.InsertCols { at: 2, count: 1 },
+    ) == "=SUM(B2:E2)"
+    assert structural(
+        "=SUM(B2:F2)",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.DeleteCols { at: 2, count: 2 },
+    ) == "=SUM(B2:D2)"
+}
+
+test "rewrite_formula_structural preserves reversed range endpoints and markers" {
+    assert structural(
+        "=SUM(A10:A2)",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.InsertRows { at: 4, count: 1 },
+    ) == "=SUM(A11:A2)"
+    assert structural(
+        "=SUM(A10:A2)",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.DeleteRows { at: 4, count: 1 },
+    ) == "=SUM(A9:A2)"
+    assert structural(
+        "=SUM($$A$$10:A$$2)",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.InsertRows { at: 4, count: 1 },
+    ) == "=SUM($$A$$11:A$$2)"
+}
+
+test "rewrite_formula_structural matches cross-sheet prefixes case-insensitively" {
+    assert structural(
+        "=SUM('Q1 Budget'!B2:B10)",
+        "Sheet1",
+        "Q1 Budget",
+        StructuralOp.InsertRows { at: 4, count: 1 },
+    ) == "=SUM('Q1 Budget'!B2:B11)"
+    assert structural(
+        "=SUM('Q1 Budget'!B2:B10)",
+        "Sheet1",
+        "Other",
+        StructuralOp.InsertRows { at: 4, count: 1 },
+    ) == "=SUM('Q1 Budget'!B2:B10)"
+    assert structural(
+        "=Sheet2!A1",
+        "Sheet1",
+        "sheet2",
+        StructuralOp.InsertRows { at: 0, count: 1 },
+    ) == "=Sheet2!A2"
+    assert structural(
+        "=Sheet2!A1",
+        "Sheet2",
+        "Sheet2",
+        StructuralOp.InsertRows { at: 0, count: 1 },
+    ) == "=Sheet2!A2"
+    // Prefixed references to another sheet are untouched, while bare refs on
+    // a matching owner shift.
+    assert structural(
+        "=Other!A1+A1",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.InsertRows { at: 0, count: 1 },
+    ) == "=Other!A1+A2"
+    // Deleting a cross-sheet reference removes its sheet prefix too.
+    assert structural(
+        "=SUM('Q1 Budget'!B5:B6)",
+        "Sheet1",
+        "Q1 Budget",
+        StructuralOp.DeleteRows { at: 4, count: 2 },
+    ) == "=SUM(#REF!)"
+    assert structural(
+        "='Q1 Budget'!B5",
+        "Sheet1",
+        "Q1 Budget",
+        StructuralOp.DeleteRows { at: 4, count: 1 },
+    ) == "=#REF!"
+}
+
+test "rewrite_formula_structural overflows to #REF! past grid bounds" {
+    assert structural(
+        "=A1048576",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.InsertRows { at: 0, count: 1 },
+    ) == "=#REF!"
+    assert structural(
+        "=SUM(A1048570:A1048576)",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.InsertRows { at: 2, count: 1 },
+    ) == "=SUM(#REF!)"
+    assert structural(
+        "=XFD1",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.InsertCols { at: 0, count: 1 },
+    ) == "=#REF!"
+    assert structural(
+        "=SUM(XFC1:XFD1)",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.InsertCols { at: 0, count: 1 },
+    ) == "=SUM(#REF!)"
+    assert structural(
+        "=Sheet1!A1048576",
+        "Sheet2",
+        "Sheet1",
+        StructuralOp.InsertRows { at: 0, count: 1 },
+    ) == "=#REF!"
+    // A deletion never overflows.
+    assert structural(
+        "=A1048576",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.DeleteRows { at: 1048575, count: 1 },
+    ) == "=#REF!"
+}
+
+test "rewrite_formula_structural preserves unrelated text and validates formulas" {
+    assert structural(
+        "=sum( A1 , \"A1\" ) + Other!A1 + $$A$$1 + B2",
+        "Main",
+        "Main",
+        StructuralOp.InsertRows { at: 0, count: 1 },
+    ) == "=sum( A2 , \"A1\" ) + Other!A1 + $$A$$2 + B3"
+    assert structural(
+        "=IF(A1>0,\"B2\",SUM(B1:B3))",
+        "Sheet1",
+        "Sheet1",
+        StructuralOp.DeleteRows { at: 1, count: 1 },
+    ) == "=IF(A1>0,\"B2\",SUM(B1:B2))"
+    assert structural_error_code("=A1+", StructuralOp.InsertRows { at: 0, count: 1 }) == "E_FORMULA_SYNTAX"
+    assert structural_error_code("A1", StructuralOp.InsertRows { at: 0, count: 1 }) == "E_FORMULA_SYNTAX"
+    assert structural_error_code("=SUM(A1:B2", StructuralOp.InsertRows { at: 0, count: 1 }) == "E_FORMULA_SYNTAX"
+}

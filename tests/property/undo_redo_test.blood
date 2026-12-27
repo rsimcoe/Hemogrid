@@ -701,3 +701,312 @@ test "property: multi-sheet sheet and cell transactions undo and redo exact work
     }
     assert si == seeds.len()
 }
+
+// ---------------------------------------------------------------------------
+// Task P16C: multi-sheet structural edit property test
+// ---------------------------------------------------------------------------
+
+const STRUCT_STEPS: u64 = 72
+
+priv fn struct_literal_input(mut state: u64) -> model.CellInput {
+    let pick = lcg_below(mut state, 5)
+    if pick == 0 {
+        return .Empty
+    }
+    if pick == 1 || pick == 2 {
+        let n = (lcg_below(mut state, 400).to_i64() - 200).to_f64() * 0.25
+        return .Number(n)
+    }
+    if pick == 3 {
+        return .Text("alpha")
+    }
+    .Text("beta")
+}
+
+priv fn struct_abs_ref(a: model.CellAddr) -> str {
+    model.format_cell_ref(model.CellRef {
+        col: a.col
+        row: a.row
+        abs_col: true
+        abs_row: true
+    })
+}
+
+priv fn struct_random_formula(mut state: u64, e: engine.Engine) -> model.CellInput {
+    let names = e.sheet_names()
+    let sname = names[lcg_below(mut state, names.len())]
+    let a = rand_addr(mut state)
+    let b = rand_addr(mut state)
+    let r = model.Range.normalize(a, b)
+    let kind = lcg_below(mut state, 9)
+    if kind == 0 {
+        return .Formula(cat3("=", model.format_cell_addr(a), cat("+", model.format_cell_addr(b))))
+    }
+    if kind == 1 {
+        return .Formula(cat("=", cat(struct_abs_ref(a), "+1")))
+    }
+    if kind == 2 {
+        return .Formula(cat3(
+            "=SUM(",
+            cat3(model.format_cell_addr(r.start), ":", model.format_cell_addr(r.end)),
+            ")",
+        ))
+    }
+    if kind == 3 {
+        let src: str = "=SUM("
+        std.text.push(mut src, sname)
+        std.text.push(mut src, "!")
+        std.text.push(mut src, model.format_cell_addr(r.start))
+        std.text.push(mut src, ":")
+        std.text.push(mut src, model.format_cell_addr(r.end))
+        std.text.push(mut src, ")")
+        return .Formula(src)
+    }
+    if kind == 4 {
+        let src: str = "="
+        std.text.push(mut src, sname)
+        std.text.push(mut src, "!")
+        std.text.push(mut src, struct_abs_ref(a))
+        return .Formula(src)
+    }
+    if kind == 5 {
+        let src: str = "="
+        std.text.push(mut src, sname)
+        std.text.push(mut src, "!")
+        std.text.push(mut src, model.format_cell_addr(a))
+        std.text.push(mut src, "+")
+        std.text.push(mut src, model.format_cell_addr(b))
+        return .Formula(src)
+    }
+    if kind == 6 {
+        return .Formula(cat3("=", model.format_cell_addr(a), cat("/", model.format_cell_addr(b))))
+    }
+    if kind == 7 {
+        return .Formula(cat3("=", struct_abs_ref(a), cat("+", struct_abs_ref(b))))
+    }
+    let src: str = "="
+    std.text.push(mut src, sname)
+    std.text.push(mut src, "!")
+    std.text.push(mut src, struct_abs_ref(a))
+    std.text.push(mut src, "+")
+    std.text.push(mut src, struct_abs_ref(b))
+    .Formula(src)
+}
+
+priv fn build_struct_initial_workbook() -> model.Workbook {
+    let wb = build_initial_workbook()
+    wb.sheets[0].name = "Sheet1"
+
+    let s2 = model.Sheet.new("Sheet2")
+    s2.inputs.insert(cell_at(0, 0), model.CellInput.Number(3.0))
+    s2.inputs.insert(cell_at(0, 1), model.CellInput.Number(7.5))
+    s2.inputs.insert(cell_at(1, 0), model.CellInput.Formula("=Sheet1!$$A$$1+$$B$$2"))
+    s2.inputs.insert(cell_at(2, 0), model.CellInput.Formula("=SUM(Sheet1!A1:C3)"))
+    s2.col_widths.insert(col_at(1), 18)
+    s2.row_heights.insert(row_at(2), 27)
+
+    let s3 = model.Sheet.new("Sheet3")
+    s3.inputs.insert(cell_at(1, 1), model.CellInput.Number(11.0))
+    s3.inputs.insert(cell_at(2, 1), model.CellInput.Formula("=SUM(Sheet2!A1:C4)"))
+    s3.inputs.insert(cell_at(0, 2), model.CellInput.Text("seed3"))
+
+    wb.sheets.push(s2)
+    wb.sheets.push(s3)
+    wb
+}
+
+test "property: multi-sheet structural edits preserve full recalc and exact undo/redo" {
+    let seeds: Vec<u64> = [31337, 8675309]
+    let si: u64 = 0
+    while si < seeds.len() {
+        let seed = seeds[si]
+        let rng: u64 = seed
+
+        let init_wb = build_struct_initial_workbook()
+        let e = engine.Engine.new(init_wb.clone())
+        let initial_wb = e.workbook.clone()
+        let initial_values = e.values.clone()
+        check_workbook(initial_wb, init_wb, seed, 0, "structural construction changed workbook")
+
+        let snaps_wb: Vec<model.Workbook> = []
+        let snaps_values: Vec<Map<model.CellKey, model.Value>> = []
+
+        let step: u64 = 0
+        while step < STRUCT_STEPS {
+            let depth_before = e.undo_stack.len()
+
+            let sheet_count = e.workbook.sheets.len()
+            let pick_idx = lcg_below(mut rng, sheet_count).to_u32()
+            match engine.select_sheet(mut e, sid_at(pick_idx)) {
+                .Ok(_) => {}
+                .Err(_) => fail_at(seed, step, "select_sheet failed during structural sequence")
+            }
+
+            let op = lcg_below(mut rng, 14)
+            if op == 0 || op == 1 || op == 12 {
+                let a = rand_addr(mut rng)
+                let inp = struct_literal_input(mut rng)
+                let res = e.set_input(a, inp)
+                if !res.committed {
+                    fail_at(seed, step, "literal edit rejected during structural sequence")
+                }
+            } else if op == 2 || op == 3 || op == 13 {
+                let a = rand_addr(mut rng)
+                let inp = struct_random_formula(mut rng, e)
+                let res = e.set_input(a, inp)
+                if !res.committed {
+                    fail_at(seed, step, "formula edit rejected during structural sequence")
+                }
+            } else if op == 4 {
+                let r = rand_range(mut rng)
+                let opfmt: engine.FormatOp = .Currency
+                let res = e.apply_format(r, opfmt)
+                if !res.committed {
+                    fail_at(seed, step, "currency format rejected during structural sequence")
+                }
+            } else if op == 5 {
+                let r = rand_range(mut rng)
+                let opfmt: engine.FormatOp = .Bold
+                let res = e.apply_format(r, opfmt)
+                if !res.committed {
+                    fail_at(seed, step, "bold format rejected during structural sequence")
+                }
+            } else if op == 6 {
+                let c = col_at(lcg_below(mut rng, GRID_COLS + 3).to_u32())
+                let width: Option<u16> = if lcg_below(mut rng, 3) == 0 {
+                    .None
+                } else {
+                    .Some(lcg_below(mut rng, 90).to_u16())
+                }
+                let res = e.set_col_width(c, width)
+                if !res.committed {
+                    fail_at(seed, step, "col width edit rejected during structural sequence")
+                }
+            } else if op == 7 {
+                let rr = row_at(lcg_below(mut rng, GRID_ROWS + 2).to_u32())
+                let height: Option<u16> = if lcg_below(mut rng, 3) == 0 {
+                    .None
+                } else {
+                    .Some(lcg_below(mut rng, 120).to_u16())
+                }
+                let res = e.set_row_height(rr, height)
+                if !res.committed {
+                    fail_at(seed, step, "row height edit rejected during structural sequence")
+                }
+            } else if op == 8 {
+                let rr = row_at(lcg_below(mut rng, GRID_ROWS + 2).to_u32())
+                let count = (lcg_below(mut rng, 3) + 1).to_u32()
+                let res = e.insert_rows(rr, count)
+                if !res.committed {
+                    fail_at(seed, step, "insert_rows rejected during structural sequence")
+                }
+            } else if op == 9 {
+                let rr = row_at(lcg_below(mut rng, GRID_ROWS + 2).to_u32())
+                let count = (lcg_below(mut rng, 3) + 1).to_u32()
+                let res = e.delete_rows(rr, count)
+                if !res.committed {
+                    fail_at(seed, step, "delete_rows rejected during structural sequence")
+                }
+            } else if op == 10 {
+                let c = col_at(lcg_below(mut rng, GRID_COLS + 3).to_u32())
+                let count = (lcg_below(mut rng, 3) + 1).to_u32()
+                let res = e.insert_cols(c, count)
+                if !res.committed {
+                    fail_at(seed, step, "insert_cols rejected during structural sequence")
+                }
+            } else {
+                let c = col_at(lcg_below(mut rng, GRID_COLS + 3).to_u32())
+                let count = (lcg_below(mut rng, 3) + 1).to_u32()
+                let res = e.delete_cols(c, count)
+                if !res.committed {
+                    fail_at(seed, step, "delete_cols rejected during structural sequence")
+                }
+            }
+
+            // Restore the active sheet so snapshots always capture the same
+            // active sheet (select_sheet is not part of the undo log).
+            match engine.select_sheet(mut e, sid_at(0)) {
+                .Ok(_) => {}
+                .Err(_) => fail_at(seed, step, "select_sheet restore failed during structural sequence")
+            }
+
+            // After every committed operation the incremental values must match
+            // a fresh full recalculation bit-for-bit.
+            let full = engine.Engine.new(e.workbook.clone())
+            check_values(
+                e.values,
+                full.values,
+                seed,
+                step,
+                "structural sequence incremental values differ from fresh full recalc",
+            )
+
+            let depth_after = e.undo_stack.len()
+            if depth_after > depth_before + 1 {
+                fail_at(seed, step, "structural operation created multiple undo entries")
+            }
+            if depth_after == depth_before + 1 {
+                snaps_wb.push(e.workbook.clone())
+                snaps_values.push(e.values.clone())
+            }
+            step += 1
+        }
+
+        let final_wb = e.workbook.clone()
+        let final_values = e.values.clone()
+        let n = snaps_wb.len()
+        if n < 30 {
+            fail_at(seed, STRUCT_STEPS, "too few undoable structural transactions generated")
+        }
+
+        let i = n
+        while i > 0 {
+            i -= 1
+            if !e.undo() {
+                fail_at(seed, i, "structural undo unexpectedly returned false")
+            }
+            if i == 0 {
+                check_workbook(e.workbook, initial_wb, seed, i, "structural undo initial workbook mismatch")
+                check_values(e.values, initial_values, seed, i, "structural undo initial values mismatch")
+            } else {
+                check_workbook(e.workbook, snaps_wb[i - 1], seed, i, "structural undo intermediate workbook mismatch")
+                check_values(e.values, snaps_values[i - 1], seed, i, "structural undo intermediate values mismatch")
+            }
+        }
+        if e.can_undo() {
+            fail_at(seed, 0, "structural undo stack not exhausted")
+        }
+        if !e.can_redo() {
+            fail_at(seed, 0, "structural redo stack empty after full undo")
+        }
+        if e.redo_stack.len() != n {
+            fail_at(seed, 0, "structural redo stack length differs from undo count")
+        }
+
+        let j: u64 = 0
+        while j < n {
+            if !e.redo() {
+                fail_at(seed, j, "structural redo unexpectedly returned false")
+            }
+            check_workbook(e.workbook, snaps_wb[j], seed, j, "structural redo workbook mismatch")
+            check_values(e.values, snaps_values[j], seed, j, "structural redo values mismatch")
+            j += 1
+        }
+        if e.can_redo() {
+            fail_at(seed, n, "structural redo stack not exhausted")
+        }
+        check_workbook(e.workbook, final_wb, seed, n, "structural final workbook mismatch")
+        check_values(e.values, final_values, seed, n, "structural final values mismatch")
+        let full_final = engine.Engine.new(e.workbook.clone())
+        check_values(
+            e.values,
+            full_final.values,
+            seed,
+            n,
+            "structural redo values differ from fresh full recalc",
+        )
+
+        si += 1
+    }
+    assert si == seeds.len()
+}

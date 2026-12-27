@@ -306,6 +306,7 @@ Property-based tests, seeded generation and bounded model checking are preferred
 - Cell and range navigation, editing, range selection, copy/paste, formula reference translation and undo/redo.
 - Basic formatting: number formats, bold, fill and alignment.
 - Column width and row height through commands.
+- Row and column insertion and deletion with reference rewriting (`:row-insert`, `:row-delete`, `:col-insert`, `:col-delete`).
 - Native `.hemo` open/save with canonical formatting, atomic writes and external-change detection.
 - CSV import/export and TSV clipboard interchange.
 - Headless validation, reading, inspection, explanation, mutation and formatting.
@@ -316,7 +317,6 @@ Property-based tests, seeded generation and bounded model checking are preferred
 
 - Mouse or pointer interaction.
 - Merged cells, tables, named ranges and dynamic arrays.
-- Row or column insertion and deletion with reference rewriting.
 - Cut with reference updates and autofill.
 - Charts, pivots, images, comments and conditional formatting.
 - Fonts, borders and rich text beyond the MVP formatting set.

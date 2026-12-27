@@ -667,3 +667,185 @@ test "finmodel conformance: canonical save and reparse preserves cells, formulas
     assert loaded1.1.len() == 0 && loaded2.1.len() == 0
     assert fm_values_bit_equal(loaded1.0.values, loaded2.0.values)
 }
+
+// ---------------------------------------------------------------------------
+// 5. Structural row and column revision (Task P16C)
+// ---------------------------------------------------------------------------
+
+priv fn fm_row(index: u32) -> model.Row {
+    match model.Row.check(index) {
+        .Some(v) => v
+        .None => {
+            assert false
+            let z: model.Row = 0
+            z
+        }
+    }
+}
+
+priv fn fm_col(index: u32) -> model.Col {
+    match model.Col.check(index) {
+        .Some(v) => v
+        .None => {
+            assert false
+            let z: model.Col = 0
+            z
+        }
+    }
+}
+
+priv fn fm_formula_in_sheet(e: engine.Engine, sheet_index: u64, at: str) -> str {
+    match e.workbook.sheets[sheet_index].inputs.get_cloned(fm_addr(at)) {
+        .Some(inp) => match inp {
+            .Formula(src) => src
+            _ => ""
+        }
+        .None => ""
+    }
+}
+
+priv fn fm_count_ref_errors(e: engine.Engine) -> u64 {
+    let count: u64 = 0
+    for k in e.values.keys_view() {
+        match e.values.get_cloned(k) {
+            .Some(v) => match v {
+                .Error(code) => {
+                    if code == model.ErrorCode.Ref {
+                        count += 1
+                    }
+                }
+                _ => {}
+            }
+            .None => {}
+        }
+    }
+    count
+}
+
+priv fn fm_any_formula_contains(e: engine.Engine, needle: str) -> bool {
+    let found = false
+    let si: u64 = 0
+    while si < e.workbook.sheets.len() {
+        for a in e.workbook.sheets[si].inputs.keys_view() {
+            match e.workbook.sheets[si].inputs.get_cloned(a) {
+                .Some(inp) => match inp {
+                    .Formula(src) => {
+                        if src.contains(needle) {
+                            found = true
+                        }
+                    }
+                    _ => {}
+                }
+                .None => {}
+            }
+        }
+        si += 1
+    }
+    found
+}
+
+test "finmodel: structural row and column revision preserves model integrity and undo" {
+    let e = fm_load_engine()
+    let assumptions = fm_sheet(0)
+    let is_sheet = fm_sheet(1)
+    let bs = fm_sheet(2)
+    let cf = fm_sheet(3)
+    let dcf = fm_sheet(4)
+
+    let base_wb = e.workbook.clone()
+    let base_values = e.values.clone()
+    let base_undo_depth = e.undo_stack.len()
+    fm_assert_tieout(e, bs)
+
+    let base_ev = fm_at(e, dcf, "B10")
+    assert fm_close(base_ev, 7373333.33333333, 1.0e-4)
+    let base_ebit = fm_at(e, is_sheet, "B8")
+    let base_ni = fm_at(e, is_sheet, "B12")
+
+    // 1. Insert a row on IncomeStatement before EBITDA (row index 5).
+    fm_use_sheet(mut e, 1)
+    let res_row = engine.insert_rows(mut e, fm_row(5), 1)
+    assert res_row.committed
+    assert res_row.mutations_applied > 0
+    assert res_row.diagnostics.len() == 0
+
+    // Formulas below the insertion point shift cleanly across all sheets.
+    assert fm_at(e, is_sheet, "A7") == model.Value.Text("EBITDA")
+    assert fm_formula_in_sheet(e, 1, "B9") == "=B7-B8"
+    assert fm_formula_in_sheet(e, 1, "B13") == "=B11-B12"
+    assert fm_formula_in_sheet(e, 2, "B3") ==
+        "=Assumptions!$$B$$16+IncomeStatement!B2*Assumptions!$$B$$7-IncomeStatement!B8"
+    assert fm_formula_in_sheet(e, 2, "B7") == "=IncomeStatement!B13"
+    assert fm_formula_in_sheet(e, 3, "B2") == "=IncomeStatement!B13"
+    assert fm_formula_in_sheet(e, 3, "B3") == "=IncomeStatement!B8"
+    assert fm_formula_in_sheet(e, 4, "B2") ==
+        "=IncomeStatement!B9*(1-Assumptions!$$B$$6)+IncomeStatement!B8-IncomeStatement!B2*Assumptions!$$B$$7"
+    assert fm_formula_in_sheet(e, 3, "B7").contains("IncomeStatement!B10-PMT")
+
+    // No #REF! formulas or errors, and unchanged model values at shifted cells.
+    assert !fm_any_formula_contains(e, "#REF!")
+    assert fm_count_ref_errors(e) == 0
+    assert fm_value_bits_eq(fm_at(e, is_sheet, "B9"), base_ebit)
+    assert fm_value_bits_eq(fm_at(e, is_sheet, "B13"), base_ni)
+    assert fm_value_bits_eq(fm_at(e, cf, "B2"), base_ni)
+    fm_assert_tieout(e, bs)
+    assert fm_value_bits_eq(fm_at(e, dcf, "B10"), base_ev)
+    fm_assert_full_parity(e)
+
+    // Populate the new line item in one transaction (one undo entry).
+    let row_muts: Vec<model.PrimitiveMutation> = [
+        model.PrimitiveMutation.SetCellInput { sheet: is_sheet, addr: fm_addr("A6"), input: model.CellInput.Text("Other OpEx") },
+        model.PrimitiveMutation.SetCellInput { sheet: is_sheet, addr: fm_addr("B6"), input: model.CellInput.Number(1000.0) },
+        model.PrimitiveMutation.SetCellInput { sheet: is_sheet, addr: fm_addr("C6"), input: model.CellInput.Number(1100.0) },
+        model.PrimitiveMutation.SetCellInput { sheet: is_sheet, addr: fm_addr("D6"), input: model.CellInput.Number(1200.0) },
+        model.PrimitiveMutation.SetCellInput { sheet: is_sheet, addr: fm_addr("E6"), input: model.CellInput.Number(1300.0) },
+        model.PrimitiveMutation.SetCellInput { sheet: is_sheet, addr: fm_addr("F6"), input: model.CellInput.Number(1400.0) },
+    ]
+    let res_item = engine.commit(mut e, row_muts)
+    assert res_item.committed
+    assert res_item.mutations_applied == 6
+    assert res_item.diagnostics.len() == 0
+    assert fm_at(e, is_sheet, "A6") == model.Value.Text("Other OpEx")
+    assert fm_at(e, is_sheet, "B6") == model.Value.Number(1000.0)
+    assert fm_at(e, is_sheet, "F6") == model.Value.Number(1400.0)
+    assert !fm_any_formula_contains(e, "#REF!")
+    assert fm_count_ref_errors(e) == 0
+    fm_assert_tieout(e, bs)
+    assert fm_value_bits_eq(fm_at(e, dcf, "B10"), base_ev)
+    fm_assert_full_parity(e)
+
+    // 2. Insert a column at Assumptions!B (index 1), shifting assumptions to C.
+    fm_use_sheet(mut e, 0)
+    let res_col = engine.insert_cols(mut e, fm_col(1), 1)
+    assert res_col.committed
+    assert res_col.mutations_applied > 0
+    assert res_col.diagnostics.len() == 0
+
+    assert fm_at(e, assumptions, "C2") == model.Value.Number(2000000.0)
+    assert fm_formula_in_sheet(e, 0, "C17") == "=C15+C16-C9"
+    assert fm_formula_in_sheet(e, 1, "B2").contains("Assumptions!$$C$$2")
+    assert fm_formula_in_sheet(e, 4, "B8").contains("Assumptions!$$C$$12-Assumptions!$$C$$13")
+    assert !fm_any_formula_contains(e, "#REF!")
+    assert fm_count_ref_errors(e) == 0
+    assert fm_at(e, is_sheet, "A6") == model.Value.Text("Other OpEx")
+    fm_assert_tieout(e, bs)
+    assert fm_value_bits_eq(fm_at(e, dcf, "B10"), base_ev)
+    fm_assert_full_parity(e)
+
+    // 3. Undo the column insert, line-item commit and row insert.
+    assert e.undo_stack.len() == base_undo_depth + 3
+    let u: u64 = 0
+    while u < 3 {
+        assert engine.undo(mut e)
+        u += 1
+    }
+    assert e.undo_stack.len() == base_undo_depth
+    assert e.workbook == base_wb
+    assert fm_values_bit_equal(e.values, base_values)
+    fm_assert_tieout(e, bs)
+    assert fm_close(fm_at(e, dcf, "B10"), 7373333.33333333, 1.0e-4)
+    assert fm_value_bits_eq(fm_at(e, dcf, "B10"), base_ev)
+    assert fm_at(e, is_sheet, "A6") == model.Value.Text("EBITDA")
+    assert fm_at(e, is_sheet, "A13") == model.Value.Empty
+    fm_assert_full_parity(e)
+}
