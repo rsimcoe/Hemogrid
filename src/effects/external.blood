@@ -1,0 +1,86 @@
+namespace effects
+
+// External document open effect: launch a local reference file with the host
+// OS default handler (the default web browser for `.html`) behind an explicit
+// service so tests use MockExternalOpen with zero browser windows opened.
+// All host process invocation stays inside this effects module.
+
+pub service ExternalOpen default RealExternalOpen {
+    /// Open a local file path (e.g. `shortcuts.html`) with the host OS
+    /// default handler (default web browser for `.html`).
+    /// Returns `Ok(())` on launch, or `Err(Diagnostic)` if the path is empty
+    /// or the host launcher fails.
+    fn open_path(path: str) -> Result<(), model.Diagnostic>
+}
+
+pub fn open_path(path: str) -> Result<(), model.Diagnostic> needs { ExternalOpen } {
+    ExternalOpen.open_path(path)
+}
+
+/// Build a self-contained PowerShell command that opens `path` with the host
+/// default handler. `ps_single_quote` escapes apostrophes so path text cannot
+/// inject PowerShell syntax; backslashes and spaces stay literal.
+pub fn build_windows_open_script(path: str) -> str {
+    let out: str = "Start-Process -FilePath "
+    std.text.push(mut out, ps_single_quote(path))
+    out
+}
+
+/// Ordered candidate paths for a bundled/local HTML reference guide:
+/// the executable directory (when present and non-empty) followed by the bare
+/// filename relative to the current working directory. Pure string helper
+/// only: does not touch the filesystem.
+pub fn help_doc_candidates(filename: str, exe_dir: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    match exe_dir {
+        .Some(dir) => {
+            if dir.len() > 0 {
+                let joined: str = ""
+                std.text.push(mut joined, dir)
+                let last: u8 = dir.byte(dir.len() - 1)
+                if last != 92 && last != 47 {
+                    std.text.push(mut joined, "\\")
+                }
+                std.text.push(mut joined, filename)
+                out.push(joined)
+            }
+        }
+        .None => {}
+    }
+    out.push(filename.clone())
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Real provider (host std.sys.Process -> powershell.exe)
+// ---------------------------------------------------------------------------
+
+priv fn real_open_path(path: str) -> Result<(), model.Diagnostic> needs { std.sys.Process } {
+    if path.len() == 0 {
+        return .Err(effect_diagnostic(E_IO, "Cannot open empty path", ""))
+    }
+    let script: str = build_windows_open_script(path)
+    let cmd: std.sys.Command = std.sys.command("powershell.exe")
+    std.sys.arg(mut cmd, "-NoProfile")
+    std.sys.arg(mut cmd, "-NonInteractive")
+    std.sys.arg(mut cmd, "-WindowStyle")
+    std.sys.arg(mut cmd, "Hidden")
+    std.sys.arg(mut cmd, "-Command")
+    std.sys.arg(mut cmd, script)
+
+    let r: Result<(), model.Diagnostic> = try {
+        let _output: std.sys.Output = std.sys.Process.run(cmd)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { .. } => .Err(effect_diagnostic(E_IO, "Failed to open external document", path))
+        std.sys.Nonzero { .. } => .Err(effect_diagnostic(E_IO, "Failed to open external document", path))
+    }
+    r
+}
+
+/// Real host-backed ExternalOpen provider.
+pub layer RealExternalOpen: ExternalOpen needs { std.sys.Process } {
+    fn open_path(path: str) -> Result<(), model.Diagnostic> {
+        real_open_path(path)
+    }
+}

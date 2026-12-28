@@ -188,9 +188,9 @@ test "commands: parser handles colon, quotes, escapes and rejects malformed synt
 
 test "commands: registry metadata is complete, unique and has every MVP command" {
     let all = registry()
-    assert all.len() == 34
+    assert all.len() == 35
     let names = command_names()
-    assert names.len() == 34
+    assert names.len() == 35
 
     // No duplicate names.
     for i in 0..names.len() {
@@ -214,7 +214,7 @@ test "commands: registry metadata is complete, unique and has every MVP command"
     let expected: Vec<str> = [
         "w", "w!", "e", "e!", "q", "q!", "import", "export", "goto", "set", "clear", "copy", "paste",
         "undo", "redo", "format", "width", "height", "inspect", "explain", "help", "gridlines",
-        "freeze", "unfreeze",
+        "freeze", "unfreeze", "docs",
         "sheet", "sheet-new", "sheet-rename", "sheet-delete", "sheet-next", "sheet-prev",
         "row-insert", "row-delete", "col-insert", "col-delete",
     ]
@@ -226,7 +226,7 @@ test "commands: registry metadata is complete, unique and has every MVP command"
 
 test "commands: help and help_text return structured command documentation" {
     let all = help(.None)?
-    assert all.len() == 34
+    assert all.len() == 35
 
     let one = help(.Some("format"))?
     assert one.len() == 1
@@ -251,7 +251,7 @@ test "commands: help and help_text return structured command documentation" {
 
 test "commands: complete offers command names and argument tokens" {
     let all = complete("")
-    assert all.len() == 34
+    assert all.len() == 35
     assert cs_has(all, "format")
     assert cs_has(all, "w!")
     assert cs_has(all, "sheet")
@@ -280,7 +280,7 @@ test "commands: complete offers command names and argument tokens" {
     assert !cs_has(help_go, "format")
 
     let help_all = complete("help ")
-    assert help_all.len() == 34
+    assert help_all.len() == 35
 
     let bold_or_border = complete("format A1 b")
     assert bold_or_border.len() == 6
@@ -354,7 +354,7 @@ test "commands: help command payload lists commands and single command details" 
         let res = execute(mut s, "help")
         assert res.diagnostics.len() == 0
         assert res.mutations_applied == 0
-        assert std.json.Value.len(jget(res.payload, "commands")) == 34
+        assert std.json.Value.len(jget(res.payload, "commands")) == 35
         assert jget_str(res.payload, "text").contains("format <A1|Range> <token>")
 
         let res2 = execute(mut s, "help set")
@@ -499,6 +499,77 @@ test "commands: freeze and unfreeze emit view-preference hints without mutating 
         assert help_text(.Some("unfreeze"))?.contains("unfreeze")
         assert cs_has(complete("free"), "freeze")
         assert cs_has(complete("unf"), "unfreeze")
+    }
+}
+
+test "commands: docs emits open_doc hint without mutating the workbook" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+        let wb_before = s.engine.workbook.clone()
+
+        let def = execute(mut s, "docs")
+        assert def.diagnostics.len() == 0
+        assert def.mutations_applied == 0
+        assert def.hints.open_doc == .Some("shortcuts.html")
+        assert jget_str(def.payload, "doc") == "shortcuts"
+        assert jget_str(def.payload, "file") == "shortcuts.html"
+        assert !s.dirty
+
+        let sc = execute(mut s, "docs shortcuts")
+        assert sc.diagnostics.len() == 0
+        assert sc.mutations_applied == 0
+        assert sc.hints.open_doc == .Some("shortcuts.html")
+        assert jget_str(sc.payload, "doc") == "shortcuts"
+        assert jget_str(sc.payload, "file") == "shortcuts.html"
+
+        let fn_res = execute(mut s, "docs FUNCTIONS")
+        assert fn_res.diagnostics.len() == 0
+        assert fn_res.mutations_applied == 0
+        assert fn_res.hints.open_doc == .Some("functions.html")
+        assert jget_str(fn_res.payload, "doc") == "functions"
+        assert jget_str(fn_res.payload, "file") == "functions.html"
+        assert s.engine.workbook == wb_before
+        assert !s.dirty
+
+        let bad = execute(mut s, "docs unknown")
+        cs_check_diag_code(bad, E_INVALID_ARG)
+        assert bad.mutations_applied == 0
+        assert bad.hints.open_doc.is_none()
+        let extra = execute(mut s, "docs shortcuts extra")
+        cs_check_diag_code(extra, E_USAGE)
+        assert extra.mutations_applied == 0
+        assert extra.hints.open_doc.is_none()
+        assert !s.dirty
+
+        assert !command_mutate_allowed("docs")
+        let do_names = complete("do")
+        assert cs_has(do_names, "docs")
+        let docs_args = complete("docs ")
+        assert cs_has(docs_args, "shortcuts") && cs_has(docs_args, "functions")
+        let docs_f = complete("docs f")
+        assert docs_f.len() == 1 && docs_f[0] == "functions"
+
+        let spec = match find("docs") {
+            .Some(sp) => sp
+            .None => {
+                assert false
+                CommandSpec { name: "", usage: "", help: "", arg_spec: "", kind: .Docs }
+            }
+        }
+        assert spec.name == "docs"
+        assert spec.usage == "docs [shortcuts|functions]"
+        assert spec.kind == .Docs
+        assert spec.help == "Open local HTML reference guide in browser (shortcuts or functions)"
+        assert help_text(.Some("docs"))?.contains("docs [shortcuts|functions]")
+
+        let saw_docs = false
+        for sp in command_specs() {
+            if sp.name == "docs" {
+                saw_docs = true
+                assert !command_mutate_allowed(sp.name)
+            }
+        }
+        assert saw_docs
     }
 }
 

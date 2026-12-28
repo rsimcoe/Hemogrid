@@ -1038,6 +1038,93 @@ test "ui: ? opens searchable key reference overlay; filter typing; Esc closes" {
     assert !st.help_open
 }
 
+test "ui: key help entries partition cleanly across the four help categories" {
+    let all = key_help_entries()
+    assert all.len() > 0
+
+    assert help_category_title(.Navigation) == "NAVIGATION"
+    assert help_category_title(.Editing) == "EDITING & VISUAL"
+    assert help_category_title(.SheetsView) == "SHEETS & VIEW"
+    assert help_category_title(.Commands) == "COMMANDS & MODES"
+
+    let nav = help_entries_for_category(key_help_entries(), .Navigation)
+    let edit = help_entries_for_category(key_help_entries(), .Editing)
+    let sheets = help_entries_for_category(key_help_entries(), .SheetsView)
+    let cmds = help_entries_for_category(key_help_entries(), .Commands)
+    assert nav.len() > 0
+    assert edit.len() > 0
+    assert sheets.len() > 0
+    assert cmds.len() > 0
+    assert nav.len() + edit.len() + sheets.len() + cmds.len() == all.len()
+
+    for e in nav {
+        assert e.category == .Navigation
+    }
+    for e in edit {
+        assert e.category == .Editing
+    }
+    for e in sheets {
+        assert e.category == .SheetsView
+    }
+    for e in cmds {
+        assert e.category == .Commands
+    }
+
+    let found_shortcut = false
+    for e in help_entries_filtered("ctrl+o") {
+        if e.keys == "Help: Ctrl+o" && e.description == "Open shortcuts.html in browser" {
+            found_shortcut = true
+        }
+    }
+    assert found_shortcut
+
+    let found_functions = false
+    for e in help_entries_filtered("ctrl+f") {
+        if e.keys == "Help: Ctrl+f" && e.description == "Open functions.html in browser" {
+            found_functions = true
+        }
+    }
+    assert found_functions
+
+    let nav_filtered = help_entries_filtered("navigation")
+    assert nav_filtered.len() == help_entries_for_category(key_help_entries(), .Navigation).len()
+    assert nav_filtered.len() > 0
+    for e in nav_filtered {
+        assert e.category == .Navigation
+    }
+
+    let found_docs = false
+    for e in help_entries_filtered("docs") {
+        if e.keys == ":docs [shortcuts|functions]" && e.category == .Commands {
+            found_docs = true
+        }
+    }
+    assert found_docs
+}
+
+test "ui: :docs sets pending_open_doc once and take_pending_open_doc clears it" {
+    provide { effects.MockFs } {
+        let st = UiState.empty()
+        assert st.pending_open_doc.is_none()
+
+        run_cmd(mut st, "docs functions")
+        assert st.pending_open_doc == .Some("functions.html")
+        assert !st.session.dirty
+        let first = take_pending_open_doc(mut st)
+        assert first == .Some("functions.html")
+        assert st.pending_open_doc.is_none()
+        let second = take_pending_open_doc(mut st)
+        assert second.is_none()
+        assert st.pending_open_doc.is_none()
+
+        run_cmd(mut st, "docs")
+        assert st.pending_open_doc == .Some("shortcuts.html")
+        let third = take_pending_open_doc(mut st)
+        assert third == .Some("shortcuts.html")
+        assert st.pending_open_doc.is_none()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // External-change prompt and snapshot inspection fields
 // ---------------------------------------------------------------------------

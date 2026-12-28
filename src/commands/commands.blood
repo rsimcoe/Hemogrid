@@ -56,6 +56,7 @@ pub enum CommandKind {
     Gridlines
     Freeze
     Unfreeze
+    Docs
     SheetSelect
     SheetNew
     SheetRename
@@ -108,6 +109,8 @@ pub struct UiHints {
     pub toggle_gridlines: bool
     /// Frozen pane counts as `(rows, cols)`; `.Some((0, 0))` clears frozen panes.
     pub freeze: Option<(u32, u32)>
+    /// Local HTML guide filename to open in the browser (for example `shortcuts.html`).
+    pub open_doc: Option<str>
     pub sheet_changed: bool
 }
 
@@ -1053,6 +1056,13 @@ pub fn registry() -> Vec<CommandSpec> {
         kind: .Unfreeze
     })
     specs.push(CommandSpec {
+        name: "docs"
+        usage: "docs [shortcuts|functions]"
+        help: "Open local HTML reference guide in browser (shortcuts or functions)"
+        arg_spec: "[shortcuts|functions]"
+        kind: .Docs
+    })
+    specs.push(CommandSpec {
         name: "sheet"
         usage: "sheet [name|index]"
         help: "Switch the active sheet by case-insensitive name or 1-based index, or list the active sheet and sheet names when no argument is given."
@@ -1392,6 +1402,14 @@ priv fn complete_impl(prefix: str, sheet_names: Option<Vec<str>>) -> Vec<str> {
         let empty: Vec<str> = []
         return empty
     }
+    if cmd_name == "docs" {
+        if arg_index == 0 {
+            let opts: Vec<str> = ["shortcuts", "functions"]
+            return filter_starts(opts, partial)
+        }
+        let empty: Vec<str> = []
+        return empty
+    }
     if cmd_name == "sheet" || cmd_name == "sheet-delete" {
         if arg_index != 0 {
             let empty: Vec<str> = []
@@ -1551,6 +1569,7 @@ priv fn make_result(session: CommandSession, mutations: u64, move diags: Vec<mod
             gridlines: .None
             toggle_gridlines: false
             freeze: .None
+            open_doc: .None
             sheet_changed: false
         }
     }
@@ -2317,6 +2336,33 @@ priv fn cmd_unfreeze(session: CommandSession, args: Vec<str>, spec: CommandSpec)
     r
 }
 
+priv fn cmd_docs(session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 0, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let target: str = if args.len() == 0 {
+        "shortcuts".clone()
+    } else if eq_ascii_ci(args[0], "shortcuts") {
+        "shortcuts".clone()
+    } else if eq_ascii_ci(args[0], "functions") {
+        "functions".clone()
+    } else {
+        return fail_one(session, diag(E_INVALID_ARG, "Docs argument must be 'shortcuts' or 'functions'"))
+    }
+    let filename: str = if target == "functions" {
+        "functions.html".clone()
+    } else {
+        "shortcuts.html".clone()
+    }
+    let o = std.json.object()
+    o.push("doc", jstr(target.clone()))
+    o.push("file", jstr(filename.clone()))
+    let r = make_result(session, 0, [], o.finish())
+    r.hints.open_doc = .Some(filename)
+    r
+}
+
 priv fn spec_info_json(spec: CommandSpec) -> std.json.Value {
     let o = std.json.object()
     o.push("name", jstr(spec.name))
@@ -2537,6 +2583,7 @@ priv fn dispatch(mut session: CommandSession, parsed: ParsedCommand) -> CommandR
         .Gridlines => cmd_gridlines(session, args, spec)
         .Freeze => cmd_freeze(session, args, spec)
         .Unfreeze => cmd_unfreeze(session, args, spec)
+        .Docs => cmd_docs(session, args, spec)
         .SheetSelect => cmd_sheet(mut session, args, spec)
         .SheetNew => cmd_sheet_new(mut session, args, spec)
         .SheetRename => cmd_sheet_rename(mut session, args, spec)

@@ -129,7 +129,7 @@ pub fn menu_item_count(section: MenuSection) -> u64 {
         .Edit => 10u64
         .View => 12u64
         .Settings => 10u64
-        .Help => 2u64
+        .Help => 4u64
     }
 }
 
@@ -183,7 +183,9 @@ pub fn menu_item_label(section: MenuSection, index: u64, show_gridlines: bool) -
         }
         .Help => match index {
             0 => "Key Reference"
-            _ => "Command Help"
+            1 => "Command Help"
+            2 => "Shortcuts Guide (HTML)"
+            _ => "Functions Guide (HTML)"
         }
     }
 }
@@ -353,7 +355,9 @@ pub fn activate_menu_item(mut ui: hemo_ui.state.UiState, section: MenuSection, i
         }
         .Help => match index {
             0 => menu_open_help(mut ui)
-            _ => menu_run(mut ui, "help")
+            1 => menu_run(mut ui, "help")
+            2 => menu_run(mut ui, "docs shortcuts")
+            _ => menu_run(mut ui, "docs functions")
         }
     }
 }

@@ -487,7 +487,7 @@ function Get-HemoUiTree {
     if (-not $winapp) {
         throw "winapp CLI not found. Run Assert-WinAppReady first."
     }
-    $result = Invoke-ProcessCapture -FilePath $winapp -Arguments @('ui', 'inspect', '-w', "$($Session.Hwnd)")
+    $result = Invoke-ProcessCapture -FilePath $winapp -Arguments @('ui', 'inspect', '-w', "$($Session.Hwnd)", '--depth', '8')
     if ($result.ExitCode -ne 0) {
         throw "winapp ui inspect failed (exit $($result.ExitCode)): $($result.Stdout.Trim()) $($result.Stderr.Trim())"
     }

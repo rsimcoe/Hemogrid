@@ -148,7 +148,7 @@ priv fn seed_file_state(path: str, content: str) -> hemo_ui.state.UiState needs 
 // ---------------------------------------------------------------------------
 
 test "native: frame binds snapshot cells, styles, headers, widths/heights and status" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let st = seed_basic()
         let snap = hemo_ui.state.render_snapshot(st)
         let frame = frame_view(st)
@@ -227,7 +227,7 @@ test "native: frame_from_snapshot renders snapshot data even after state changes
 }
 
 test "native: small viewport renders only visible headers/cells and highlights selection" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let e = engine.Engine.empty()
         put(mut e, "A1", model.CellInput.Text("one"))
         put(mut e, "B1", model.CellInput.Text("two"))
@@ -278,7 +278,7 @@ test "native: small viewport renders only visible headers/cells and highlights s
 // ---------------------------------------------------------------------------
 
 test "native: keyboard routing drives insert edit, command execution and text-field bindings" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let st = seed_basic()
         goto_cell(mut st, "B3")
         assert st.active == ta("B3")
@@ -383,7 +383,7 @@ test "native: keyboard routing drives insert edit, command execution and text-fi
 }
 
 test "native: help overlay is a searchable key reference bound to a text field" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let st = hemo_ui.state.UiState.empty()
         let _q = press_host(mut st, host_key_char("?"))
         assert st.help_open
@@ -418,7 +418,7 @@ test "native: help overlay is a searchable key reference bound to a text field" 
 // ---------------------------------------------------------------------------
 
 test "native: accessibility descriptor exposes active cell, mode, input, value and position" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let st = seed_basic()
         goto_cell(mut st, "B2")
         let snap = hemo_ui.state.render_snapshot(st)
@@ -474,7 +474,7 @@ test "native: accessibility descriptor exposes active cell, mode, input, value a
 // ---------------------------------------------------------------------------
 
 test "native: external change on focus surfaces reload/overwrite prompt and e! clears it" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let path = "book.hemo"
         let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
         let changed = "hemo 1\nsheet \"Budget\"\n\nA1: number 20\n"
@@ -524,7 +524,7 @@ test "native: external change on focus surfaces reload/overwrite prompt and e! c
 }
 
 test "native: external change on save yields revision conflict prompt and w! overwrites disk" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let path = "book.hemo"
         let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
         let external = "hemo 1\nsheet \"Budget\"\n\nA1: number 30\n"
@@ -565,7 +565,7 @@ test "native: external change on save yields revision conflict prompt and w! ove
 }
 
 test "native: disk returning to the loaded revision clears a stale external-change prompt" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let path = "book.hemo"
         let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
         let st = seed_file_state(path, initial)
@@ -586,7 +586,7 @@ test "native: disk returning to the loaded revision clears a stale external-chan
 // ---------------------------------------------------------------------------
 
 test "native: q and q! map quit hints to shell outcomes" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let st = seed_basic()
         let out = run_line(mut st, "q")
         assert out == .Quit
@@ -662,7 +662,7 @@ priv fn decl_text(w: ui.Scene<AppMsg>) -> str {
 }
 
 test "native app: grid draws from frame view, exposes semantic grid descriptor and layout sizes" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(3u16, 3u16)
         let sh = ui.Window.headless(.Dark)
@@ -708,7 +708,7 @@ test "native app: grid draws from frame view, exposes semantic grid descriptor a
 }
 
 test "native app: host keys route to normal motions and field edits reach state buffers" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(3u16, 3u16)
         let sh = ui.Window.headless(.Dark)
@@ -865,7 +865,7 @@ test "native app: host keys route to normal motions and field edits reach state 
 }
 
 test "native app: visual selection highlights draw from snapshot selection" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(3u16, 3u16)
         let sh = ui.Window.headless(.Dark)
@@ -898,7 +898,7 @@ test "native app: visual selection highlights draw from snapshot selection" {
 }
 
 test "native app: external-change polling surfaces keyboard prompt and e! clears it" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let path = "book.hemo"
         let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
         let changed = "hemo 1\nsheet \"Budget\"\n\nA1: number 20\n"
@@ -964,7 +964,7 @@ test "native app: external-change polling surfaces keyboard prompt and e! clears
 }
 
 test "native app: quit message and quit key outcome emit Cmds.quit" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(3u16, 3u16)
         let sh = ui.Window.headless(.Dark)
@@ -1005,7 +1005,7 @@ test "native app: quit message and quit key outcome emit Cmds.quit" {
 }
 
 test "native app: open_initial loads workbook paths and reports missing files" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let path = "my budget.hemo"
         let doc = "hemo 1\nsheet \"Budget\"\n\nA1: text \"Rent\"\nB1: number 1200\n"
         effects.MockFs.seed(path, doc)
@@ -1022,7 +1022,7 @@ test "native app: open_initial loads workbook paths and reports missing files" {
 }
 
 test "native app: scene handles non-empty insert, command tab completion and capped help overlay" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(3u16, 3u16)
         let sh = ui.Window.headless(.Dark)
@@ -1069,26 +1069,26 @@ test "native app: scene handles non-empty insert, command tab completion and cap
         app_step(mut w, state, mut sh)
         assert state.ui.mode == .Normal
 
-        // Unfiltered Help overlay caps rendered rows and displays the overflow hint.
+        // Unfiltered Help drawer caps rendered rows per column and displays the overflow hint.
         let seq_help = [key_input(.Char { ch: '?' })]
         for ev in seq_help {
             w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
         }
         app_step(mut w, state, mut sh)
         let text = decl_text(w)
-        assert text.contains("more (type to filter)")
-        // Filtering narrows below HELP_MAX_VISIBLE_ENTRIES and removes the overflow hint.
+        assert text.contains("more (filter)")
+        // Filtering narrows below HELP_MAX_ROWS_PER_COL and removes the overflow hint.
         let seq_filter = text_inputs("gg")
         for ev in seq_filter {
             w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
         }
         app_step(mut w, state, mut sh)
-        assert !decl_text(w).contains("more (type to filter)")
+        assert !decl_text(w).contains("more (filter)")
     }
 }
 
 test "native: active and in-selection column/row headers track motions, gg/G and visual selection" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(4u16, 4u16)
 
@@ -1269,7 +1269,7 @@ test "native: active and in-selection column/row headers track motions, gg/G and
 }
 
 test "native app: top menu bar opens with Alt/F10, navigates, toggles gridlines, prefills and closes" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         assert MENU_BAR_HEIGHT_PT == 26.0
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(4u16, 4u16)
@@ -1478,7 +1478,7 @@ test "native app: top menu bar opens with Alt/F10, navigates, toggles gridlines,
 }
 
 test "native app: Edit menu structural actions execute through the shared command layer" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         // Appended at the end of Edit, preserving indices 0-5.
         assert menu_item_count(.Edit) == 10
         assert menu_item_label(.Edit, 0, true) == "Undo"
@@ -1536,7 +1536,7 @@ test "native app: Edit menu structural actions execute through the shared comman
 }
 
 test "native app: gridlines preference flows through frame view and scene draw" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(3u16, 3u16)
         assert state.ui.show_gridlines
@@ -1572,7 +1572,7 @@ test "native app: gridlines preference flows through frame view and scene draw" 
 }
 
 test "native: formula bar shows active address, raw input and visual selection range" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let st = seed_basic()
         goto_cell(mut st, "B2")
         let snap = hemo_ui.state.render_snapshot(st)
@@ -1617,7 +1617,7 @@ test "native: formula bar shows active address, raw input and visual selection r
 }
 
 test "native: formula bar hosts live editor field in Insert mode and tracks typing" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let st = seed_basic()
         goto_cell(mut st, "A3")
         let _enter = press_host(mut st, host_key_special(.Enter))
@@ -1672,7 +1672,7 @@ test "native: viewport_for_window reserves vertical space for the formula bar" {
 }
 
 test "native app: formula bar owns focused editor field and commits typed formula" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(4u16, 4u16)
         let sh = ui.Window.headless(.Dark)
@@ -1747,7 +1747,7 @@ test "native: source has no host-effect calls or non-keyboard input handlers" {
 }
 
 test "native: frame and sheet tab bar expose sheets, active name and sheet-qualified accessibility" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let st = seed_basic()
         let _out = run_line(mut st, "sheet-new Summary")
         let f = frame_view(st)
@@ -1785,7 +1785,7 @@ test "native: frame and sheet tab bar expose sheets, active name and sheet-quali
 }
 
 test "native app: view menu sheet actions create, switch, rename-prefill and delete sheets" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(4u16, 4u16)
         let sh = ui.Window.headless(.Dark)
@@ -1911,7 +1911,7 @@ test "native app: view menu sheet actions create, switch, rename-prefill and del
 // ---------------------------------------------------------------------------
 
 test "native: formula point fields update across pick, range, accept and commit" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let e = engine.Engine.empty()
         put(mut e, "A1", model.CellInput.Number(10.0))
         put(mut e, "B1", model.CellInput.Number(5.0))
@@ -1970,7 +1970,7 @@ test "native: formula point fields update across pick, range, accept and commit"
 }
 
 test "native app: scene step loop picks range, cycles F4 and commits formula" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let e = engine.Engine.empty()
         put(mut e, "B1", model.CellInput.Number(10.0))
         put(mut e, "B2", model.CellInput.Number(20.0))
@@ -2050,7 +2050,7 @@ test "native app: scene step loop picks range, cycles F4 and commits formula" {
 }
 
 test "native: cell view carries evaluated value for numeric formula" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let e = engine.Engine.empty()
         put(mut e, "A1", model.CellInput.Number(10.0))
         put(mut e, "A2", model.CellInput.Number(20.0))
@@ -2108,7 +2108,7 @@ test "native: center_across_span_end spans empty CenterAcross neighbors and stop
 }
 
 test "native app: SEC formatting renders fg, indent, italic fallback, borders and center-across spans" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let e = engine.Engine.empty()
         put(mut e, "A1", model.CellInput.Text("Total"))
         style_one(mut e, "A1", engine.FormatOp.Border(model.BorderPreset.Total))
@@ -2161,7 +2161,7 @@ test "native app: SEC formatting renders fg, indent, italic fallback, borders an
 }
 
 test "native app: View menu Freeze Panes and Unfreeze Panes preserve existing indices" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         assert menu_item_count(.View) == 12
         assert menu_item_label(.View, 0, true) == "Gridlines [x]"
         assert menu_item_label(.View, 1, true) == "Go to Cell"
@@ -2212,11 +2212,11 @@ test "native: command and search fields nest inside their bar rows" {
     assert field_id(EDITOR_FIELD_KEY) == ui.key("root").child(FORMULA_BAR_KEY).child(EDITOR_FIELD_KEY)
     assert field_id(COMMAND_FIELD_KEY) == ui.key("root").child(COMMAND_BAR_KEY).child(COMMAND_FIELD_KEY)
     assert field_id(SEARCH_FIELD_KEY) == ui.key("root").child(SEARCH_BAR_KEY).child(SEARCH_FIELD_KEY)
-    assert field_id(HELP_FIELD_KEY) == ui.key("root").child(HELP_FIELD_KEY)
+    assert field_id(HELP_FIELD_KEY) == ui.key("root").child("help-drawer").child("help-header").child(HELP_FIELD_KEY)
 }
 
 test "native app: command mode inline bar focuses nested field, types and executes sheet-new" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(4u16, 4u16)
         let sh = ui.Window.headless(.Dark)
@@ -2255,7 +2255,7 @@ test "native app: command mode inline bar focuses nested field, types and execut
 }
 
 test "native app: search mode inline bar focuses nested field, types and Enter/Escape return focus" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         let state = AppState.from_ui(seed_basic())
         state.ui.set_viewport_size(4u16, 4u16)
         let sh = ui.Window.headless(.Dark)
@@ -2402,7 +2402,7 @@ test "native: command_browse_spec maps file commands to dialog requests" {
 }
 
 test "native app: ctrl+b browses path into command bar, saves through MockFs and cancels safely" {
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         effects.MockFileDialog.reset()
         let initial_path = "p12d-initial.hemo"
         let doc = "hemo 1\nsheet \"Sheet1\"\n\nA1: number 1\n"
@@ -2573,7 +2573,7 @@ test "window_title formats open workbook filename and updates on open/save" {
     assert window_title_for(.Some("C:\\Users\\rober\\Documents\\budget.hemo")) == "Hemogrid - budget.hemo"
     assert window_title_for(.Some("/tmp/workbooks/q1.hemo")) == "Hemogrid - q1.hemo"
 
-    provide { effects.MockFs, effects.MockFileDialog } {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         effects.MockFs.seed("C:\\work\\budget.hemo", "hemo 1\nsheet \"Budget\"\n\nA1: number 42\n")
         let empty_state = AppState.new()
         assert window_title(empty_state) == "Hemogrid"
@@ -2584,5 +2584,247 @@ test "window_title formats open workbook filename and updates on open/save" {
         // Save As updates the open path and window title.
         let _ = run_line(mut opened.ui, "w \"C:\\\\work\\\\q2_plan.hemo\"")
         assert window_title(opened) == "Hemogrid - q2_plan.hemo"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Concept B Help drawer and HTML guide link-out (P20C)
+// ---------------------------------------------------------------------------
+
+test "native app: Help drawer renders opaque Concept B columns, header count and filter" {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
+        effects.MockFs.reset()
+        effects.MockExternalOpen.reset()
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(4u16, 4u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+
+        let seq_q = [key_input(.Char { ch: '?' })]
+        for ev in seq_q {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.help_open
+        assert w.focused() == field_id(HELP_FIELD_KEY)
+
+        let text = decl_text(w)
+        assert text.contains("Key reference")
+        assert text.contains("Filter key reference")
+        assert text.contains("NAVIGATION")
+        assert text.contains("EDITING & VISUAL")
+        assert text.contains("SHEETS & VIEW")
+        assert text.contains("COMMANDS & MODES")
+        assert text.contains("Ctrl+O")
+        assert text.contains("49 / 49")
+        assert text.contains("more (filter)")
+
+        let drawer_id = ui.key("root").child("help-drawer")
+        assert scene_has_node(w, drawer_id)
+        let drawer_st = scene_style(w, drawer_id)
+        assert drawer_st.bg == .Some(color_surface())
+        assert drawer_st.border_w == 1.0
+        assert drawer_st.pad.left == 12.0
+        assert drawer_st.pad.top == 8.0
+        let accent_st = scene_style(w, drawer_id.child("help-accent"))
+        assert accent_st.bg == .Some(color_accent())
+
+        // Filtering with "gg" keeps Navigation and collapses empty category columns.
+        let seq_filter = text_inputs("gg")
+        for ev in seq_filter {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let filtered = decl_text(w)
+        assert filtered.contains("NAVIGATION")
+        assert filtered.contains("3 / 49")
+        assert filtered.contains("EDITING & VISUAL")
+        assert filtered.contains("SHEETS & VIEW")
+        assert !filtered.contains("COMMANDS & MODES")
+        assert !filtered.contains("more (filter)")
+
+        // Zero matches shows the single empty-state line.
+        let seq_none = text_inputs("zzzz")
+        for ev in seq_none {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let empty = decl_text(w)
+        assert empty.contains("No matching shortcuts — press Backspace to clear or Ctrl+O to open shortcuts.html")
+        assert empty.contains("0 / 49")
+    }
+}
+
+test "native app: Ctrl+O in Help opens shortcuts.html via MockExternalOpen" {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
+        effects.MockFs.reset()
+        effects.MockExternalOpen.reset()
+        effects.MockFs.seed("shortcuts.html", "<html>shortcuts</html>")
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(4u16, 4u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+
+        let seq_q = [key_input(.Char { ch: '?' })]
+        for ev in seq_q {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.help_open
+        assert w.focused() == field_id(HELP_FIELD_KEY)
+
+        let seq_o = [primary_input('o')]
+        for ev in seq_o {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.status_level == .Info
+        assert state.ui.status_message == "Opened shortcuts.html in browser"
+        assert effects.MockExternalOpen.opened_count() == 1
+        match effects.MockExternalOpen.last_opened_path() {
+            .Some(path) => assert path == "shortcuts.html"
+            .None => assert false
+        }
+    }
+}
+
+test "native app: Ctrl+F in Help opens functions.html via MockExternalOpen" {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
+        effects.MockFs.reset()
+        effects.MockExternalOpen.reset()
+        effects.MockFs.seed("functions.html", "<html>functions</html>")
+        let state = AppState.from_ui(seed_basic())
+        state.ui.help_open = true
+        let cmds = ui.Cmds.new<AppMsg>()
+        on(mut state, AppMsg.Key { key: HostKey.Char('f'), ctrl: true, shift: false, alt: false }, mut cmds)
+        assert state.ui.status_level == .Info
+        assert state.ui.status_message == "Opened functions.html in browser"
+        assert effects.MockExternalOpen.opened_count() == 1
+        match effects.MockExternalOpen.last_opened_path() {
+            .Some(path) => assert path == "functions.html"
+            .None => assert false
+        }
+    }
+}
+
+test "native app: Ctrl+O in Help reports missing shortcuts.html without opening" {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
+        effects.MockFs.reset()
+        effects.MockExternalOpen.reset()
+        let state = AppState.from_ui(seed_basic())
+        state.ui.help_open = true
+        let cmds = ui.Cmds.new<AppMsg>()
+        on(mut state, AppMsg.Key { key: HostKey.Char('o'), ctrl: true, shift: false, alt: false }, mut cmds)
+        assert state.ui.status_level == .Error
+        assert state.ui.status_message == "Could not find shortcuts.html"
+        assert effects.MockExternalOpen.opened_count() == 0
+    }
+}
+
+test "native app: :docs shortcuts opens shortcuts.html through pending_open_doc" {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
+        effects.MockFs.reset()
+        effects.MockExternalOpen.reset()
+        effects.MockFs.seed("shortcuts.html", "<html>shortcuts</html>")
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(4u16, 4u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+
+        let seq_colon = [key_input(.Char { ch: ':' })]
+        for ev in seq_colon {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let seq_cmd = text_inputs("docs shortcuts")
+        for ev in seq_cmd {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let seq_enter = [key_input(.Enter)]
+        for ev in seq_enter {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.ui.mode == .Normal
+        assert state.ui.pending_open_doc.is_none()
+        assert state.ui.status_level == .Info
+        assert state.ui.status_message == "Opened shortcuts.html in browser"
+        assert effects.MockExternalOpen.opened_count() == 1
+        match effects.MockExternalOpen.last_opened_path() {
+            .Some(path) => assert path == "shortcuts.html"
+            .None => assert false
+        }
+    }
+}
+
+test "native app: Help menu HTML guide items activate docs through pending_open_doc" {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
+        assert menu_item_count(.Help) == 4
+        assert menu_item_label(.Help, 0, true) == "Key Reference"
+        assert menu_item_label(.Help, 1, true) == "Command Help"
+        assert menu_item_label(.Help, 2, true) == "Shortcuts Guide (HTML)"
+        assert menu_item_label(.Help, 3, true) == "Functions Guide (HTML)"
+
+        effects.MockFs.reset()
+        effects.MockExternalOpen.reset()
+        effects.MockFs.seed("shortcuts.html", "<html>shortcuts</html>")
+        effects.MockFs.seed("functions.html", "<html>functions</html>")
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(4u16, 4u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+
+        // Help > Shortcuts Guide (HTML) at index 2.
+        let seq_alt_h = [alt_input('h')]
+        for ev in seq_alt_h {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.open
+        assert state.menu.section == .Help
+        let seq_down2 = [key_input(.Down), key_input(.Down)]
+        for ev in seq_down2 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.index == 2
+        let seq_enter2 = [key_input(.Enter)]
+        for ev in seq_enter2 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert !state.menu.open
+        assert effects.MockExternalOpen.opened_count() == 1
+        match effects.MockExternalOpen.last_opened_path() {
+            .Some(path) => assert path == "shortcuts.html"
+            .None => assert false
+        }
+        assert state.ui.status_message == "Opened shortcuts.html in browser"
+
+        // Help > Functions Guide (HTML) at index 3.
+        let seq_alt_h2 = [alt_input('h')]
+        for ev in seq_alt_h2 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let seq_down3 = [key_input(.Down), key_input(.Down), key_input(.Down)]
+        for ev in seq_down3 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert state.menu.index == 3
+        let seq_enter3 = [key_input(.Enter)]
+        for ev in seq_enter3 {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        assert !state.menu.open
+        assert effects.MockExternalOpen.opened_count() == 2
+        match effects.MockExternalOpen.last_opened_path() {
+            .Some(path) => assert path == "functions.html"
+            .None => assert false
+        }
+        assert state.ui.status_message == "Opened functions.html in browser"
     }
 }

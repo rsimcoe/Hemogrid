@@ -766,3 +766,159 @@ pub fn MockFileDialog.request_at(index: u64) -> Option<FileDialogRequest> needs 
 pub fn MockFileDialog.requests() -> Vec<FileDialogRequest> needs { MockFileDialogControl } {
     MockFileDialogControl.requests()
 }
+
+// ===========================================================================
+// MockExternalOpen (ExternalOpen + MockExternalOpenControl)
+// ===========================================================================
+
+pub struct MockExternalOpenState {
+    pub queued: Vec<Result<(), model.Diagnostic>>
+    pub opened_paths: Vec<str>
+}
+
+/// Control service for `MockExternalOpen`. Use `MockExternalOpen.<name>(...)` helpers.
+pub shareable service MockExternalOpenControl {
+    fn script_ok()
+    fn script_error(code: str, message: str)
+    fn reset()
+    fn pending_count() -> u64
+    fn opened_count() -> u64
+    fn opened_at(index: u64) -> Option<str>
+    fn opened_paths() -> Vec<str>
+    fn last_opened_path() -> Option<str>
+}
+
+priv fn mxe_open_path(state: view std.sync.Shared<std.sync.Mutex<MockExternalOpenState>>, path: str) -> Result<(), model.Diagnostic> {
+    std.sync.Shared.with_mutex<MockExternalOpenState, Result<(), model.Diagnostic>>(state, |mut st: MockExternalOpenState| {
+        st.opened_paths.push(path.clone())
+        match st.queued.try_remove(0) {
+            .Some(response) => response
+            .None => .Ok(())
+        }
+    })
+}
+
+priv fn mxe_script_ok(state: view std.sync.Shared<std.sync.Mutex<MockExternalOpenState>>) {
+    let _done: bool = std.sync.Shared.with_mutex<MockExternalOpenState, bool>(state, |mut st: MockExternalOpenState| {
+        st.queued.push(.Ok(()))
+        true
+    })
+}
+
+priv fn mxe_script_error(state: view std.sync.Shared<std.sync.Mutex<MockExternalOpenState>>, code: str, message: str) {
+    let _done: bool = std.sync.Shared.with_mutex<MockExternalOpenState, bool>(state, |mut st: MockExternalOpenState| {
+        st.queued.push(.Err(effect_diagnostic(code.clone(), message.clone(), "")))
+        true
+    })
+}
+
+priv fn mxe_reset(state: view std.sync.Shared<std.sync.Mutex<MockExternalOpenState>>) {
+    let _done: bool = std.sync.Shared.with_mutex<MockExternalOpenState, bool>(state, |mut st: MockExternalOpenState| {
+        st.queued.clear()
+        st.opened_paths.clear()
+        true
+    })
+}
+
+priv fn mxe_pending_count(state: view std.sync.Shared<std.sync.Mutex<MockExternalOpenState>>) -> u64 {
+    std.sync.Shared.with_mutex<MockExternalOpenState, u64>(state, |mut st: MockExternalOpenState| st.queued.len())
+}
+
+priv fn mxe_opened_count(state: view std.sync.Shared<std.sync.Mutex<MockExternalOpenState>>) -> u64 {
+    std.sync.Shared.with_mutex<MockExternalOpenState, u64>(state, |mut st: MockExternalOpenState| st.opened_paths.len())
+}
+
+priv fn mxe_opened_at(state: view std.sync.Shared<std.sync.Mutex<MockExternalOpenState>>, index: u64) -> Option<str> {
+    std.sync.Shared.with_mutex<MockExternalOpenState, Option<str>>(state, |mut st: MockExternalOpenState| st.opened_paths.get_cloned(index))
+}
+
+priv fn mxe_opened_paths(state: view std.sync.Shared<std.sync.Mutex<MockExternalOpenState>>) -> Vec<str> {
+    std.sync.Shared.with_mutex<MockExternalOpenState, Vec<str>>(state, |mut st: MockExternalOpenState| st.opened_paths.clone())
+}
+
+priv fn mxe_last_opened_path(state: view std.sync.Shared<std.sync.Mutex<MockExternalOpenState>>) -> Option<str> {
+    std.sync.Shared.with_mutex<MockExternalOpenState, Option<str>>(state, |mut st: MockExternalOpenState| {
+        if st.opened_paths.len() == 0 {
+            .None
+        } else {
+            st.opened_paths.get_cloned(st.opened_paths.len() - 1)
+        }
+    })
+}
+
+/// Deterministic scripted ExternalOpen provider with response queue and path log.
+pub layer MockExternalOpen: ExternalOpen, MockExternalOpenControl {
+    let state: std.sync.Shared<std.sync.Mutex<MockExternalOpenState>> =
+        std.sync.Shared.new_mutex<MockExternalOpenState>(MockExternalOpenState {
+            queued: Vec.new()
+            opened_paths: Vec.new()
+        })
+
+    fn open_path(path: str) -> Result<(), model.Diagnostic> {
+        mxe_open_path(state, path)
+    }
+
+    fn script_ok() {
+        mxe_script_ok(state)
+    }
+
+    fn script_error(code: str, message: str) {
+        mxe_script_error(state, code, message)
+    }
+
+    fn reset() {
+        mxe_reset(state)
+    }
+
+    fn pending_count() -> u64 {
+        mxe_pending_count(state)
+    }
+
+    fn opened_count() -> u64 {
+        mxe_opened_count(state)
+    }
+
+    fn opened_at(index: u64) -> Option<str> {
+        mxe_opened_at(state, index)
+    }
+
+    fn opened_paths() -> Vec<str> {
+        mxe_opened_paths(state)
+    }
+
+    fn last_opened_path() -> Option<str> {
+        mxe_last_opened_path(state)
+    }
+}
+
+pub fn MockExternalOpen.script_ok() needs { MockExternalOpenControl } {
+    MockExternalOpenControl.script_ok()
+}
+
+pub fn MockExternalOpen.script_error(code: str, message: str) needs { MockExternalOpenControl } {
+    MockExternalOpenControl.script_error(code, message)
+}
+
+pub fn MockExternalOpen.reset() needs { MockExternalOpenControl } {
+    MockExternalOpenControl.reset()
+}
+
+pub fn MockExternalOpen.pending_count() -> u64 needs { MockExternalOpenControl } {
+    MockExternalOpenControl.pending_count()
+}
+
+pub fn MockExternalOpen.opened_count() -> u64 needs { MockExternalOpenControl } {
+    MockExternalOpenControl.opened_count()
+}
+
+pub fn MockExternalOpen.opened_at(index: u64) -> Option<str> needs { MockExternalOpenControl } {
+    MockExternalOpenControl.opened_at(index)
+}
+
+pub fn MockExternalOpen.opened_paths() -> Vec<str> needs { MockExternalOpenControl } {
+    MockExternalOpenControl.opened_paths()
+}
+
+pub fn MockExternalOpen.last_opened_path() -> Option<str> needs { MockExternalOpenControl } {
+    MockExternalOpenControl.last_opened_path()
+}

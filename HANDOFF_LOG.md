@@ -1592,7 +1592,7 @@ Each agent MUST append an entry here before ending its session.
 - **Date / Agent:** 2026-12-26 / DeepSeek V4.1 Flash 1214
 - **Task ID & Module:** P16A - `src/model/`, `src/formula/`, `src/engine/`, structural edit tests
 - **Files Created / Modified:**
-  - `docs/CONTRACTS.md` (�1 `PrimitiveMutation`: documented `ReplaceSheet { sheet: SheetId, data: Sheet }`; �3 added `E_BOUNDS`; �4 exit-code 1 engine notes `E_BOUNDS`)
+  - `docs/CONTRACTS.md` (�1 `PrimitiveMutation`: documented `ReplaceSheet { sheet: SheetId, data: Sheet }`; �3 added `E_BOUNDS`; �4 exit-code 1 engine notes `E_BOUNDS`)
   - `src/model/core.blood` (added `PrimitiveMutation.ReplaceSheet { sheet: SheetId, data: Sheet }`; exhaustive matches exist only in `src/engine/engine.blood`)
   - `src/formula/formula.blood` (added `@derive(Copy, Eq) pub enum StructuralOp` + pure token-span-preserving `rewrite_formula_structural(source, owner_sheet_name, target_sheet_name, op)` with `parse_formula` validation, case-insensitive sheet matching, `$` marker preservation while shifting, single-cell/range insert/delete expansion/shift/partial-shrink/full-delete `#REF!`, reversed-range orientation, overflow `#REF!`, verbatim preservation of untouched tokens/whitespace/literals)
   - `src/engine/engine.blood` (`Engine.insert_rows`/`delete_rows`/`insert_cols`/`delete_cols`, free wrappers, `ReplaceSheet` handling in `apply_one`/`capture_before`/`is_sheet_mutation`; validation `E_INVALID_ARG` for `count == 0`, `E_BOUNDS` for out-of-grid or populated-entry shift overflow; sparse shift of inputs/styles/row_heights or col_widths; cross-sheet formula rewriting; `ReplaceSheet` commit/recalc/undo/redo)
@@ -1926,3 +1926,107 @@ Each agent MUST append an entry here before ending its session.
   - Capture script validates sheet cycling through order-independent normalized UI tree fingerprints (element hex slugs stripped, lines sorted) because UIA child ordering is non-deterministic between reads and the tree exposes only generic grid groups (no sheet-name text); end state is confirmed by gt #5 returning to the starting Assumptions fingerprint plus visual inspection of screenshots/status bar. Visible PowerShell host is required for foreground key delivery in this environment (same as P18D).
   - Default window viewport shows rows 1-32; DCF sensitivity rows 33-34 and KPI rows 37-41 / Assumptions rows 33-42 are below the fold (scrollable), not text clipping. Only horizontal clipping was fixed via allowed column-width tweaks; CashFlow already fit at its 14-wide numeric columns and was left unchanged.
   - Gzip bytes (6,473) differ slightly from P19A's 6,457 because the width digits changed; raw length remained 29,708 bytes.
+
+## [P20B] - Categorized Help Entries & `:docs` Semantic Command
+- **Date / Agent:** 2026-12-28 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P20B - `src/commands/` + `src/ui/state/` pure layers
+- **Files Created / Modified:**
+  - `src/commands/commands.blood` (added `UiHints.open_doc: Option<str>` defaulting `.None`; added `CommandKind.Docs`, `docs [shortcuts|functions]` registry entry with `mutate_allowed: false`; added `cmd_docs` with ASCII case-insensitive `shortcuts`/`functions`, case-insensitive default `shortcuts`, `E_INVALID_ARG` for unknown arg, `E_USAGE` for extras, `mutations_applied: 0`, payload `{"doc","file"}`, hint `open_doc: .Some(filename)`; added `docs` argument completion.)
+  - `src/ui/state/state.blood` (added `HelpCategory` enum + `help_category_title` (`NAVIGATION`, `EDITING & VISUAL`, `SHEETS & VIEW`, `COMMANDS & MODES`); added `category` to `HelpEntry`; categorized all 46 existing entries + 3 new docs/Help Ctrl+o/Help Ctrl+f entries (49 total); added `help_entries_for_category` preserving order; extended `help_entries_filtered` to match category titles; added `UiState.pending_open_doc`, set from `UiHints.open_doc` in `apply_command_result`, and `take_pending_open_doc` returning and clearing it.)
+  - `tests/commands_test.blood` (counts 34 -> 35, expected names include `docs`, new `docs` hint/payload/validation/completion/spec/mutate_allowed test.)
+  - `tests/ui_state_test.blood` (new 4-category partition/title/filter tests including `ctrl+o`, `ctrl+f`, `navigation`, `docs`; new `:docs functions` pending/take/clear test.)
+  - `docs/CONTRACTS.md` (§3 `UiHints.open_doc` and `docs [shortcuts|functions]` view-preference command documented.)
+  - `tests/cli_test.blood` (out-of-lane, minimal required suite fix: capabilities command count 34 -> 35 + comment.)
+  - `tests/e2e/parity_test.blood` (out-of-lane, minimal required suite fixes: registry count 34 -> 35; source file-count fixture 24 -> 25 and legacy_files 25 -> 26 for concurrent P20A new `src/effects/external.blood`.)
+  - `HANDOFF_LOG.md` (this entry.)
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `blood.exe test tests/commands_test.blood tests/ui_state_test.blood` -> `picked=62 passed=62 failed=0 skipped=0`
+  - `BLOOD_NO_VERDICT_CACHE=1 blood.exe test` -> `picked=399 passed=399 failed=0 skipped=0 refused=0` (exit 0)
+  - `blood.exe build cli.main -o <temp>/p20b_hemo.exe` -> exit 0; smoke: `hemo capabilities` reports `docs {usage: "docs [shortcuts|functions]", mutate_allowed: false}`, `hemo mutate <file> --cmd "docs functions"` -> exit 1 / `E_COMMAND_REJECTED` leaving file untouched.
+  - `blood.exe build cli.main -o hemo.exe` -> blocked at time of handoff by running GUI process holding `hemo.exe` (PID 31100 `hemo.exe ui examples/acme_3statement_model.hemo`, parent `Hemogrid.exe` PID 46696); link fails `errno 13`. Retry after closing that app.
+- **Assumptions or Contract Questions:**
+  - `docs` payload `doc` is canonical lowercase (`shortcuts`/`functions`) even when the argument is uppercase (`FUNCTIONS` -> `functions.html`); `docs` argument completion returns `shortcuts`/`functions`.
+  - `help_entries_filtered` now also matches category titles, so filters like `"navigation"` or `"sheets & view"` return their category entries; existing `"UNDO"` golden snapshot remains 1 entry unchanged.
+  - `pending_open_doc` is intentionally not added to `ViewportSnapshot` (P20C consumes via `take_pending_open_doc`).
+  - Out-of-lane test count updates (`tests/cli_test.blood`, `tests/e2e/parity_test.blood`) were required for the shared suite to pass; parity source-file count update was required by concurrent P20A adding `src/effects/external.blood`. All flagged for review.
+
+## [P20A] - ExternalOpen Service, Windows Browser/File Launcher Effect & Mock
+- **Date / Agent:** 2026-12-28 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P20A - `src/effects/` (`external.blood`, `mock.blood`), `tests/effects_test.blood`, `docs/PRODUCT_GUIDE.md`, `HANDOFF_LOG.md`
+- **Files Created / Modified:**
+  - `src/effects/external.blood` (new): `pub service ExternalOpen default RealExternalOpen { fn open_path(path: str) -> Result<(), model.Diagnostic> }`; free helper `pub fn open_path(path)`; pure `build_windows_open_script(path)` emitting `Start-Process -FilePath '<escaped>'` via shared `ps_single_quote`; pure `help_doc_candidates(filename, exe_dir)` returning exe-dir candidate first (no doubled separator when dir ends with `\` or `/`) then bare `filename`; `RealExternalOpen` layer building `powershell.exe` `-NoProfile -NonInteractive -WindowStyle Hidden -Command <script>`, rejecting empty paths with `E_IO` `"Cannot open empty path"` and mapping `std.sys.IoError`/`Nonzero` to `E_IO` `"Failed to open external document"`.
+  - `src/effects/mock.blood`: added `MockExternalOpenState`, `MockExternalOpenControl`, and `MockExternalOpen` layer/service with queued `Result<(), model.Diagnostic>` responses (default `.Ok(())` when exhausted), `opened_paths` log, and helpers `script_ok`, `script_error(code, message)`, `reset`, `pending_count`, `opened_count`, `opened_at(index)`, `opened_paths`, `last_opened_path`.
+  - `tests/effects_test.blood`: 3 new tests for safe script quoting (simple + spaces/apostrophe/backslashes), `help_doc_candidates` (with/without trailing separator, `.None`, empty dir), and `MockExternalOpen` ordered success/error/default-success responses plus path log/reset. All tests use the mock; zero browser windows spawned.
+  - `docs/PRODUCT_GUIDE.md`: one concise §3.1 sentence noting keyboard-invoked Help (`?`, Help menu, `:docs`) may open `shortcuts.html`/`functions.html` in the system browser via an explicit host effect without replacing the in-app keyboard reference.
+  - `HANDOFF_LOG.md`: this entry.
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `BLOOD_NO_VERDICT_CACHE=1 blood.exe test` -> `picked=399 executed=399 passed=399 failed=0 skipped=0 refused=0` (exit 0)
+  - Targeted `blood.exe test tests/effects_test.blood` -> `picked=21 passed=21 failed=0 skipped=0` (3 new + 18 existing)
+  - `blood.exe build cli.main -o hemo.exe` -> blocked at handoff by running GUI process holding `hemo.exe` (PID 31100 `hemo.exe ui examples/acme_3statement_model.hemo`, parent `Hemogrid.exe` PID 46696): `native link failed ... errno 13`. `blood.exe build cli.main -o hemo_p20a.exe` -> `ok: built cli.main -> hemo_p20a.exe` (exit 0; temp artifact removed). Retry `-o hemo.exe` after closing that app.
+- **Assumptions or Contract Questions:**
+  - `help_doc_candidates` keeps an existing trailing `/` or `\` as the separator and appends `\` otherwise; `.Some("")` and `.None` yield only `[filename]`. Repeated basenames are not deduplicated (`Some(".")` -> `.\shortcuts.html`, `shortcuts.html`).
+  - `MockExternalOpen.open_path` logs every received path before popping the next scripted response and defaults to `.Ok(())` once the queue is empty; helper names mirror `MockFileDialog` conventions for P20C (`opened_paths()`, `opened_at(i)`, `last_opened_path()`, `script_ok()`, `script_error(code, message)`).
+  - `RealExternalOpen` is Windows-backed (`powershell.exe` `Start-Process`) and inherits `ps_single_quote` from `src/effects/dialog.blood`; no engine/commands/UI dependencies were added to `src/effects/`.
+  - No out-of-lane edits were made by P20A. P20B updated shared suite count assertions (`tests/cli_test.blood`, `tests/e2e/parity_test.blood` including source file count 24 -> 25 for new `src/effects/external.blood`) to keep the shared full suite green.
+
+## [P20C] - Concept B Multi-Column Which-Key Help Drawer & HTML Guide Link-Out
+- **Date / Agent:** 2026-12-28 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P20C - `src/ui/native/` + `src/cli/main.blood` + `tests/ui_native_test.blood`
+- **Files Created / Modified:**
+  - `src/ui/native/view.blood` (`HelpOverlayView.total_entries: u64` populated from `key_help_entries().len()`; `HELP_FIELD_KEY = "help-filter"` and `"Filter key reference"` unchanged).
+  - `src/ui/native/app.blood` (replaced 12-line help overlay with opaque Concept B bottom drawer: solid `color_surface()` container with border/pad, 2.0pt `color_accent()` top bar, header title `"Key reference"` + fixed-width filter field + `"N / 49"` live count + `"Ctrl+O: shortcuts.html  ·  Ctrl+F: functions.html  ·  Esc: Close"` hint, 4 category columns in order with per-column `HELP_MAX_ROWS_PER_COL = 16` cap and `"+N more (filter)"`, zero-match empty-state line, grid `clip_children` + row cap 6 while help open; added `open_help_doc` using `effects.help_doc_candidates(..., .None)`, `effects.exists`, `effects.open_path` with exact status messages; added `Ctrl+O`/`Ctrl+F` help shortcuts and pending_open_doc consumption in `on`; added `effects.ExternalOpen` to `on` and `run_native`; `field_id(HELP_FIELD_KEY)` now resolves the nested drawer field path).
+  - `src/ui/native/menubar.blood` (`.Help` count 2 -> 4 with `Shortcuts Guide (HTML)` / `Functions Guide (HTML)` items dispatching `docs shortcuts` / `docs functions`).
+  - `src/cli/main.blood` (added `effects.ExternalOpen` to `main()`; default RealExternalOpen layer).
+  - `tests/ui_native_test.blood` (added `effects.MockExternalOpen` to all `on(...)` test providers; updated old `more (type to filter)` assertions to per-column `more (filter)` and nested `field_id(HELP_FIELD_KEY)`; added 6 tests for drawer header/columns/opaque styles/filter/empty-state, Ctrl+O success, Ctrl+F success, Ctrl+O missing file error without open, `:docs shortcuts` via pending_open_doc, and Help menu index 2/3 activation).
+  - `HANDOFF_LOG.md` (this entry).
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check` (exit 0)
+  - `blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `BLOOD_NO_VERDICT_CACHE=1 blood.exe test tests/ui_native_test.blood` -> `picked=47 passed=47 failed=0 skipped=0 refused=0` (exit 0; 41 existing + 6 new)
+  - `BLOOD_NO_VERDICT_CACHE=1 blood.exe test` -> `picked=405 passed=405 failed=0 skipped=0 refused=0` (exit 0)
+  - `blood.exe build cli.main -o hemo.exe` -> `ok: built cli.main -> hemo.exe` (exit 0; no lock/process conflict)
+- **Assumptions / Contract Questions:**
+  - The help filter field now lives inside the drawer header (`root/help-drawer/help-header/help-filter`), so `field_id(HELP_FIELD_KEY)` was updated to that nested path while `HELP_FIELD_KEY` and field label stay unchanged; existing focus/field tests were updated accordingly.
+  - `open_help_doc` uses `effects.help_doc_candidates(filename, .None)` (CWD-relative `filename` fallback) because obtaining the executable directory would require an extra host effect/service outside the specified `open_help_doc` needs; bundled docs must be present in the process working directory (repo/install root).
+  - Filter `"gg"` matches 3 entries (`gg / G` plus two `Toggle ...` descriptions from P20B entries), leaving Navigation, Editing and Sheets/View columns visible and hiding the empty Commands column; tests assert that empty categories collapse rather than assuming only Navigation survives.
+  - `Ctrl+O`/`Ctrl+F` are checked before generic Ctrl/Alt menu-section shortcuts so `Ctrl+F` opens `functions.html` while the help drawer is open instead of opening the File menu.
+  - No files outside the P20C Allowed Files list were modified; all new tests use `MockExternalOpen` and never launch a real browser.
+
+## [P20D] - Help Drawer WinApp E2E, Visual Verification & Docs Update
+- **Date / Agent:** 2026-12-28 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P20D - `tests/winapp/11_help_drawer_and_docs.ps1` + `README.md` + `shortcuts.html` + `HANDOFF_LOG.md`
+- **Files Created / Modified:**
+  - `tests/winapp/11_help_drawer_and_docs.ps1` (new): WinApp keyboard-only E2E test seeding a populated 40-row `A1:D40` workbook (`HelpDrawer`), pressing `?` to open the multi-column Key Reference drawer and asserting header/labels/categories (`Key reference`, `Filter key reference`, `NAVIGATION`, `EDITING & VISUAL`, `SHEETS & VIEW`, `COMMANDS & MODES`), typing `sheet` to filter and asserting `SHEETS & VIEW` + `:sheet-new` survive while `Move active cell` is hidden, pressing `Esc` to close and asserting `Filter key reference` is absent, pressing `Ctrl+H` to open the Help menu and verifying it via screenshot + keyboard activation of item 0 (Key Reference) which opens the drawer, then closing drawer/menu and quitting with `:q` (exit 0, workbook unchanged, `hemo check` ok, cells A1/C40/D40 verified). Adds a local `Get-HemoUiTreeDeep` helper (`winapp ui inspect --depth 8`) because the shared module's `Get-HemoUiTree` uses default depth 4. Never activates `Ctrl+O`, `Ctrl+F`, `:docs` or the HTML guide menu items, so no browser window is spawned. `Stop-HemoSession` in `finally`.
+  - `README.md`: documented the multi-column `?` Key Reference drawer (4 categories, opaque panel, live filter, match counter, Ctrl+O/Ctrl+F/Esc hints), `Ctrl+O`/`Ctrl+F` browser guide link-out while the drawer is open (keyboard-invoked external effect, never modifies workbook), `:docs [shortcuts|functions]` in the command list, and Help menu entries (`Shortcuts Guide (HTML)`, `Functions Guide (HTML)`).
+  - `shortcuts.html`: renamed the Search/Help section to "Search (/) & Help Drawer (?)" with the 4-column drawer note and `Ctrl+O` -> `shortcuts.html`, `Ctrl+F` -> `functions.html` rows; added `:docs [shortcuts|functions]` to the Files & Sheets command card with caveat note; updated Help menu note, command total tag (`35 total`) and capabilities manifest row (`49 functions & 35 commands`).
+  - `HANDOFF_LOG.md`: this entry.
+- **Tests Run & Pass/Fail Count:**
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> `ok: built cli.main -> hemo.exe`, icon assets up to date, `Hemogrid.exe` compiled, **exit 0**.
+  - `BLOOD_NO_VERDICT_CACHE=1 C:\Users\rober\blood-win\blood.exe test` -> **picked=405 executed=405 passed=405 failed=0 skipped=0 refused=0** (exit 0).
+  - `hemo.exe capabilities` smoke -> functions=49 commands=35 (matches updated `shortcuts.html` counts).
+  - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1 -Filter 11_help_drawer_and_docs -CaptureScreenshots` -> **PASS**, 1 passed / 0 failed / 1 total, exit 0 (13.75s). Captured artifacts in `tests/winapp/artifacts/20261228-091431/`: `11-help-drawer-full.png` (117,332 B), `11-help-drawer-filtered.png` (66,493 B), `11-help-menu.png` (84,175 B).
+  - Full WinApp regression in visible PowerShell host (`Start-Process powershell.exe -WindowStyle Normal -Wait -File tests/winapp/run_winapp_tests.ps1`) -> **10 passed / 1 failed / 11 total**: 01, 02, 03, 05, 06, 07, 08, 09, 10, 11 all PASS; **04_commands_menus_overlays.ps1 FAILS `HelpOverlay` only** (`Timed out waiting for UI tree pattern 'gridlines'`; tree shows `grp-2211 Group ... +more` at `--depth 4`). Runner reported **0 orphan hemo.exe/Hemogrid.exe processes**; post-run `Get-Process hemo,Hemogrid` empty.
+  - Visual inspection of the 3 screenshots: full drawer shows populated rows 1-6 visible above a solid opaque drawer (`#18181b` surface) with **zero gridline or row-number bleed-through** inside the drawer; header shows `Key reference`, `Filter key reference` box, `49 / 49` count, and `Ctrl+O: shortcuts.html · Ctrl+F: functions.html · Esc: Close` hint; all 4 category columns (`NAVIGATION`, `EDITING & VISUAL`, `SHEETS & VIEW`, `COMMANDS & MODES`) legible, evenly spaced and non-overlapping (Editing shows `+2 more (filter)`). Filtered screenshot shows `sheet` in filter, `12 / 49` count, only SHEETS & VIEW populated with `:sheet-new [name]` visible, solid opaque background. Menu screenshot shows Help menu with Key Reference highlighted, Command Help, Shortcuts Guide (HTML), Functions Guide (HTML).
+  - Hygiene scan over new test for `excel|mouse|pointer|click|drag|hover|ribbon` -> 0 matches.
+- **Assumptions or Contract Questions:**
+  - **Out-of-lane regression blocker flagged:** `04_commands_menus_overlays.ps1::HelpOverlay` now fails because P20C nested help entries under `help-drawer/help-columns/help-col/help-entry` (depth 6+), while the shared `tests/winapp/HemogridWinApp.psm1::Get-HemoUiTree` invokes `winapp ui inspect` at default depth 4 and collapses the column group into `+more`. Minimal fix (outside P20D Allowed Files, not applied): append `'--depth', '8'` to the `ui inspect` arguments in `HemogridWinApp.psm1` (then test 11 can drop its local deep helper and 04 passes). Flagged for orchestrator review.
+  - Blood's UIA tree omits menu-bar/dropdown labels because `src/ui/native/menubar.blood` marks menu chrome with `v.decorative()`. Therefore test 11 could not literally assert `Shortcuts Guide (HTML)` / `Functions Guide (HTML)` in the UI tree; it captures `11-help-menu.png` (visually inspected: both labels present) and proves the Ctrl+H Help menu is active by navigating through all 4 items (Down x3 / Up x3) and activating item 0 (Key Reference) to open the Help drawer via Enter, without activating the two HTML guide items so no browser launches. P20C Blood tests already assert the guide labels and `docs` activation deterministically.
+  - Test 11's local `Get-HemoUiTreeDeep` uses `winapp ui inspect --depth 8` resolved via `Get-Command winapp` or the existing `%LOCALAPPDATA%\Microsoft\WindowsApps\winapp.exe` fallback, matching the shared module's resolution.
+  - Full WinApp regression requires a visible/interactive PowerShell host because foreground window activation fails across multi-case tests when launched from a hidden background shell; the run above used `Start-Process powershell.exe -WindowStyle Normal -Wait`.
+  - No files outside P20D Allowed Files were modified; no browser window was opened by the P20D test (no `Ctrl+O`, `Ctrl+F`, `:docs` or HTML guide item activation). Edge already displayed unrelated "Hemogrid — Shortcuts" tabs in the window list before/independent of this test run.
+
+## [P20 Integration] - Wave 3 Gate Fix (`Get-HemoUiTree` depth)
+- **Date / Agent:** 2026-12-28 / Orchestrator (DeepSeek V4.1 Flash 1214)
+- **Files Created / Modified:**
+  - `tests/winapp/HemogridWinApp.psm1` (`Get-HemoUiTree` now passes `--depth 8` to `winapp ui inspect`, fixing the P20D-flagged `04_commands_menus_overlays.ps1::HelpOverlay` regression caused by deeper Concept B help-drawer UI nesting while keeping existing assertions).
+  - `HANDOFF_LOG.md`: this entry.
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> ok; `blood.exe lint` -> ok: 0 lint findings.
+  - `BLOOD_NO_VERDICT_CACHE=1 blood.exe test` -> 405 passed, 0 failed, 0 skipped.
+  - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1 -Filter 11_help_drawer_and_docs -CaptureScreenshots` (visible host) -> 1 passed, 0 failed; latest artifacts `tests/winapp/artifacts/20261228-092804/` visually confirmed opaque 4-column drawer with zero bleed-through.
+  - Full WinApp regression (visible host) -> 11 passed, 0 failed, 0 orphan `hemo.exe`/`Hemogrid.exe` processes.
+- **Assumptions / Contract Questions:** The depth-8 test-infrastructure change was required because P20D's Allowed Files excluded `HemogridWinApp.psm1`; no application source, model/engine, or contract files were changed in this integration step.

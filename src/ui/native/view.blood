@@ -94,6 +94,7 @@ pub struct SearchBarView {
 pub struct HelpOverlayView {
     pub field: TextFieldBinding
     pub entries: Vec<hemo_ui.state.HelpEntry>
+    pub total_entries: u64
 }
 
 pub struct PromptActionView {
@@ -463,9 +464,11 @@ pub fn help_overlay(snapshot: hemo_ui.state.ViewportSnapshot) -> Option<HelpOver
             for e in snapshot.help_entries {
                 entries.push(e.clone())
             }
+            let total = hemo_ui.state.key_help_entries().len()
             .Some(HelpOverlayView {
                 field: field
                 entries: entries
+                total_entries: total
             })
         }
         .None => .None

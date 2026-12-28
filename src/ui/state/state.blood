@@ -150,8 +150,17 @@ pub struct ExternalPrompt {
     pub message: str
 }
 
+@derive(Copy, Eq)
+pub enum HelpCategory {
+    Navigation
+    Editing
+    SheetsView
+    Commands
+}
+
 @derive(Eq)
 pub struct HelpEntry {
+    pub category: HelpCategory
     pub keys: str
     pub description: str
 }
@@ -211,6 +220,8 @@ pub struct UiState {
     // `?` key reference overlay (searchable/filterable).
     pub help_open: bool
     pub help_filter: str
+    // Local HTML guide requested by `:docs` via UiHints.open_doc (consumed by the shell).
+    pub pending_open_doc: Option<str>
     // Feedback for the status line.
     pub status_message: str
     pub status_level: StatusLevel
@@ -607,6 +618,7 @@ pub fn UiState.new(move session: commands.CommandSession) -> UiState {
         search_index: 0
         help_open: false
         help_filter: ""
+        pending_open_doc: .None
         status_message: ""
         status_level: .Info
         show_gridlines: true
@@ -1781,55 +1793,77 @@ priv fn handle_search_key(mut state: UiState, key: KeyEvent) -> UiAction {
 // Help overlay (`?` searchable key reference)
 // ---------------------------------------------------------------------------
 
+pub fn help_category_title(cat: HelpCategory) -> str {
+    match cat {
+        .Navigation => "NAVIGATION"
+        .Editing => "EDITING & VISUAL"
+        .SheetsView => "SHEETS & VIEW"
+        .Commands => "COMMANDS & MODES"
+    }
+}
+
 pub fn key_help_entries() -> Vec<HelpEntry> {
     let xs: Vec<HelpEntry> = []
-    xs.push(HelpEntry { keys: "h j k l / arrows", description: "Move active cell" })
-    xs.push(HelpEntry { keys: "gg / G", description: "Jump to A1 / last populated row" })
-    xs.push(HelpEntry { keys: "gt / gT", description: "Switch to next / previous sheet" })
-    xs.push(HelpEntry { keys: "Home / End", description: "First column / last populated column" })
-    xs.push(HelpEntry { keys: "PageUp / PageDown", description: "Move one viewport page" })
-    xs.push(HelpEntry { keys: "i / Enter", description: "Edit active cell in Insert mode" })
-    xs.push(HelpEntry { keys: "v", description: "Enter Visual range selection" })
-    xs.push(HelpEntry { keys: "y", description: "Copy active cell or selected range" })
-    xs.push(HelpEntry { keys: "d", description: "Clear contents of active cell or selection" })
-    xs.push(HelpEntry { keys: "p", description: "Paste clipboard at active cell" })
-    xs.push(HelpEntry { keys: "u / Ctrl+r", description: "Undo / redo" })
-    xs.push(HelpEntry { keys: ":", description: "Open command line" })
-    xs.push(HelpEntry { keys: ":gridlines [on|off]", description: "Toggle or set cell gridlines" })
-    xs.push(HelpEntry { keys: ":freeze [A1]", description: "Freeze rows above and columns left of a cell" })
-    xs.push(HelpEntry { keys: ":unfreeze", description: "Clear frozen rows and columns" })
-    xs.push(HelpEntry { keys: ":sheet [name|index]", description: "Show or switch active sheet" })
-    xs.push(HelpEntry { keys: ":sheet-new [name]", description: "Add a new sheet and switch to it" })
-    xs.push(HelpEntry { keys: ":sheet-rename <name>", description: "Rename the active sheet" })
-    xs.push(HelpEntry { keys: ":sheet-delete [name]", description: "Delete a sheet (not the last)" })
-    xs.push(HelpEntry { keys: ":row-insert [row] [count]", description: "Insert rows before a row" })
-    xs.push(HelpEntry { keys: ":row-delete [row] [count]", description: "Delete rows starting at a row" })
-    xs.push(HelpEntry { keys: ":col-insert [col] [count]", description: "Insert columns before a column" })
-    xs.push(HelpEntry { keys: ":col-delete [col] [count]", description: "Delete columns starting at a column" })
-    xs.push(HelpEntry { keys: "/", description: "Search values and formulas" })
-    xs.push(HelpEntry { keys: "n / N", description: "Next / previous search match" })
-    xs.push(HelpEntry { keys: "?", description: "Open this searchable key reference" })
-    xs.push(HelpEntry { keys: "Esc", description: "Cancel pending input or close overlay" })
-    xs.push(HelpEntry { keys: "Insert: Esc", description: "Commit edit and return to Normal" })
-    xs.push(HelpEntry { keys: "Insert: Ctrl+c", description: "Discard edit and return to Normal" })
-    xs.push(HelpEntry { keys: "Insert: Enter / Shift+Enter", description: "Commit and move down / up" })
-    xs.push(HelpEntry { keys: "Insert: Tab / Shift+Tab", description: "Commit and move right / left" })
-    xs.push(HelpEntry { keys: "Insert: Left/Right/Home/End", description: "Move editor cursor" })
-    xs.push(HelpEntry { keys: "Insert: Backspace/Delete", description: "Delete character before / at cursor" })
-    xs.push(HelpEntry { keys: "Insert (=): Arrows / Shift+Arrows", description: "Pick cell / extend range in formula" })
-    xs.push(HelpEntry { keys: "Insert (=): F4", description: "Cycle $ absolute markers while picking" })
-    xs.push(HelpEntry { keys: "Insert (=): F2", description: "Toggle formula cell-picking mode" })
-    xs.push(HelpEntry { keys: "Visual: motions", description: "Extend selection rectangle" })
-    xs.push(HelpEntry { keys: "Visual: y / d / :", description: "Copy / clear / command on selection" })
-    xs.push(HelpEntry { keys: "Visual: v / Esc", description: "Leave Visual mode" })
-    xs.push(HelpEntry { keys: "Command: Tab", description: "Complete command name or argument token" })
-    xs.push(HelpEntry { keys: "Command: Enter", description: "Execute command line" })
-    xs.push(HelpEntry { keys: "Command: Esc / Ctrl+c", description: "Cancel command line" })
-    xs.push(HelpEntry { keys: "Search: Enter", description: "Run search and jump to first match" })
-    xs.push(HelpEntry { keys: "Search: Esc / Ctrl+c", description: "Cancel search input" })
-    xs.push(HelpEntry { keys: "Help: typing / Backspace", description: "Filter key reference entries" })
-    xs.push(HelpEntry { keys: "Help: Esc", description: "Close key reference overlay" })
+    xs.push(HelpEntry { category: .Navigation, keys: "h j k l / arrows", description: "Move active cell" })
+    xs.push(HelpEntry { category: .Navigation, keys: "gg / G", description: "Jump to A1 / last populated row" })
+    xs.push(HelpEntry { category: .SheetsView, keys: "gt / gT", description: "Switch to next / previous sheet" })
+    xs.push(HelpEntry { category: .Navigation, keys: "Home / End", description: "First column / last populated column" })
+    xs.push(HelpEntry { category: .Navigation, keys: "PageUp / PageDown", description: "Move one viewport page" })
+    xs.push(HelpEntry { category: .Editing, keys: "i / Enter", description: "Edit active cell in Insert mode" })
+    xs.push(HelpEntry { category: .Editing, keys: "v", description: "Enter Visual range selection" })
+    xs.push(HelpEntry { category: .Editing, keys: "y", description: "Copy active cell or selected range" })
+    xs.push(HelpEntry { category: .Editing, keys: "d", description: "Clear contents of active cell or selection" })
+    xs.push(HelpEntry { category: .Editing, keys: "p", description: "Paste clipboard at active cell" })
+    xs.push(HelpEntry { category: .Editing, keys: "u / Ctrl+r", description: "Undo / redo" })
+    xs.push(HelpEntry { category: .Commands, keys: ":", description: "Open command line" })
+    xs.push(HelpEntry { category: .SheetsView, keys: ":gridlines [on|off]", description: "Toggle or set cell gridlines" })
+    xs.push(HelpEntry { category: .SheetsView, keys: ":freeze [A1]", description: "Freeze rows above and columns left of a cell" })
+    xs.push(HelpEntry { category: .SheetsView, keys: ":unfreeze", description: "Clear frozen rows and columns" })
+    xs.push(HelpEntry { category: .SheetsView, keys: ":sheet [name|index]", description: "Show or switch active sheet" })
+    xs.push(HelpEntry { category: .SheetsView, keys: ":sheet-new [name]", description: "Add a new sheet and switch to it" })
+    xs.push(HelpEntry { category: .SheetsView, keys: ":sheet-rename <name>", description: "Rename the active sheet" })
+    xs.push(HelpEntry { category: .SheetsView, keys: ":sheet-delete [name]", description: "Delete a sheet (not the last)" })
+    xs.push(HelpEntry { category: .SheetsView, keys: ":row-insert [row] [count]", description: "Insert rows before a row" })
+    xs.push(HelpEntry { category: .SheetsView, keys: ":row-delete [row] [count]", description: "Delete rows starting at a row" })
+    xs.push(HelpEntry { category: .SheetsView, keys: ":col-insert [col] [count]", description: "Insert columns before a column" })
+    xs.push(HelpEntry { category: .SheetsView, keys: ":col-delete [col] [count]", description: "Delete columns starting at a column" })
+    xs.push(HelpEntry { category: .Navigation, keys: "/", description: "Search values and formulas" })
+    xs.push(HelpEntry { category: .Navigation, keys: "n / N", description: "Next / previous search match" })
+    xs.push(HelpEntry { category: .Commands, keys: "?", description: "Open this searchable key reference" })
+    xs.push(HelpEntry { category: .Commands, keys: "Esc", description: "Cancel pending input or close overlay" })
+    xs.push(HelpEntry { category: .Editing, keys: "Insert: Esc", description: "Commit edit and return to Normal" })
+    xs.push(HelpEntry { category: .Editing, keys: "Insert: Ctrl+c", description: "Discard edit and return to Normal" })
+    xs.push(HelpEntry { category: .Editing, keys: "Insert: Enter / Shift+Enter", description: "Commit and move down / up" })
+    xs.push(HelpEntry { category: .Editing, keys: "Insert: Tab / Shift+Tab", description: "Commit and move right / left" })
+    xs.push(HelpEntry { category: .Editing, keys: "Insert: Left/Right/Home/End", description: "Move editor cursor" })
+    xs.push(HelpEntry { category: .Editing, keys: "Insert: Backspace/Delete", description: "Delete character before / at cursor" })
+    xs.push(HelpEntry { category: .Editing, keys: "Insert (=): Arrows / Shift+Arrows", description: "Pick cell / extend range in formula" })
+    xs.push(HelpEntry { category: .Editing, keys: "Insert (=): F4", description: "Cycle $ absolute markers while picking" })
+    xs.push(HelpEntry { category: .Editing, keys: "Insert (=): F2", description: "Toggle formula cell-picking mode" })
+    xs.push(HelpEntry { category: .Editing, keys: "Visual: motions", description: "Extend selection rectangle" })
+    xs.push(HelpEntry { category: .Editing, keys: "Visual: y / d / :", description: "Copy / clear / command on selection" })
+    xs.push(HelpEntry { category: .Editing, keys: "Visual: v / Esc", description: "Leave Visual mode" })
+    xs.push(HelpEntry { category: .Commands, keys: "Command: Tab", description: "Complete command name or argument token" })
+    xs.push(HelpEntry { category: .Commands, keys: "Command: Enter", description: "Execute command line" })
+    xs.push(HelpEntry { category: .Commands, keys: "Command: Esc / Ctrl+c", description: "Cancel command line" })
+    xs.push(HelpEntry { category: .Navigation, keys: "Search: Enter", description: "Run search and jump to first match" })
+    xs.push(HelpEntry { category: .Navigation, keys: "Search: Esc / Ctrl+c", description: "Cancel search input" })
+    xs.push(HelpEntry { category: .Commands, keys: "Help: typing / Backspace", description: "Filter key reference entries" })
+    xs.push(HelpEntry { category: .Commands, keys: "Help: Esc", description: "Close key reference overlay" })
+    xs.push(HelpEntry { category: .Commands, keys: ":docs [shortcuts|functions]", description: "Open HTML guide in browser" })
+    xs.push(HelpEntry { category: .Commands, keys: "Help: Ctrl+o", description: "Open shortcuts.html in browser" })
+    xs.push(HelpEntry { category: .Commands, keys: "Help: Ctrl+f", description: "Open functions.html in browser" })
     xs
+}
+
+pub fn help_entries_for_category(entries: Vec<HelpEntry>, cat: HelpCategory) -> Vec<HelpEntry> {
+    let out: Vec<HelpEntry> = []
+    for e in entries {
+        if e.category == cat {
+            out.push(e.clone())
+        }
+    }
+    out
 }
 
 pub fn help_entries_filtered(filter: str) -> Vec<HelpEntry> {
@@ -1839,7 +1873,8 @@ pub fn help_entries_filtered(filter: str) -> Vec<HelpEntry> {
     }
     let out: Vec<HelpEntry> = []
     for e in all {
-        if contains_ci(e.keys, filter) || contains_ci(e.description, filter) {
+        let title = help_category_title(e.category)
+        if contains_ci(e.keys, filter) || contains_ci(e.description, filter) || contains_ci(title, filter) {
             out.push(e.clone())
         }
     }
@@ -2230,6 +2265,10 @@ pub fn apply_command_result(mut state: UiState, result: commands.CommandResult) 
         }
         .None => {}
     }
+    match hints.open_doc.clone() {
+        .Some(doc) => state.pending_open_doc = .Some(doc)
+        .None => {}
+    }
 
     if hints.quit {
         state.quit_requested = true
@@ -2267,6 +2306,13 @@ pub fn apply_command_result(mut state: UiState, result: commands.CommandResult) 
     } else {
         set_status(mut state, .Info, "ok")
     }
+}
+
+/// Consume the pending local HTML guide filename requested by `:docs`, if any.
+pub fn take_pending_open_doc(mut state: UiState) -> Option<str> {
+    let got = state.pending_open_doc.clone()
+    state.pending_open_doc = .None
+    got
 }
 
 // ---------------------------------------------------------------------------

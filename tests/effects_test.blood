@@ -549,3 +549,99 @@ test "effects: MockFileDialog returns scripted responses in order and logs reque
         assert MockFileDialog.requests().len() == 0
     }
 }
+
+test "effects: build_windows_open_script quotes paths safely" {
+    let simple = build_windows_open_script("shortcuts.html")
+    assert simple == "Start-Process -FilePath 'shortcuts.html'"
+    assert simple.contains("Start-Process -FilePath 'shortcuts.html'")
+
+    let tricky = build_windows_open_script("C:\\Users\\O'Brien\\My Docs\\shortcuts.html")
+    assert tricky == "Start-Process -FilePath 'C:\\Users\\O''Brien\\My Docs\\shortcuts.html'"
+    assert tricky.contains("'C:\\Users\\O''Brien\\My Docs\\shortcuts.html'")
+    assert !tricky.contains("O'Brien")
+}
+
+test "effects: help_doc_candidates resolves exe directory and working-directory fallback" {
+    let with_dir = help_doc_candidates("shortcuts.html", .Some("C:\\App"))
+    assert with_dir.len() == 2
+    assert with_dir[0] == "C:\\App\\shortcuts.html"
+    assert with_dir[1] == "shortcuts.html"
+
+    let with_trailing = help_doc_candidates("shortcuts.html", .Some("C:\\App\\"))
+    assert with_trailing.len() == 2
+    assert with_trailing[0] == "C:\\App\\shortcuts.html"
+    assert !with_trailing[0].contains("\\\\")
+    assert with_trailing[1] == "shortcuts.html"
+
+    let with_slash = help_doc_candidates("functions.html", .Some("C:/App/"))
+    assert with_slash.len() == 2
+    assert with_slash[0] == "C:/App/functions.html"
+    assert with_slash[1] == "functions.html"
+
+    let no_dir = help_doc_candidates("shortcuts.html", .None)
+    assert no_dir.len() == 1
+    assert no_dir[0] == "shortcuts.html"
+
+    let empty_dir = help_doc_candidates("shortcuts.html", .Some(""))
+    assert empty_dir.len() == 1
+    assert empty_dir[0] == "shortcuts.html"
+}
+
+test "effects: MockExternalOpen returns scripted results in order and records opened paths" {
+    provide { MockExternalOpen } {
+        MockExternalOpen.reset()
+        assert MockExternalOpen.pending_count() == 0
+        assert MockExternalOpen.opened_count() == 0
+        assert MockExternalOpen.opened_paths().len() == 0
+        assert MockExternalOpen.last_opened_path().is_none()
+
+        MockExternalOpen.script_ok()
+        MockExternalOpen.script_error(E_IO, "Failed to open external document")
+        assert MockExternalOpen.pending_count() == 2
+
+        match open_path("shortcuts.html") {
+            .Ok(_) => {}
+            .Err(_) => assert false
+        }
+        assert MockExternalOpen.pending_count() == 1
+
+        match open_path("functions.html") {
+            .Ok(_) => assert false
+            .Err(d) => {
+                assert d.code == E_IO
+                assert d.message == "Failed to open external document"
+                assert d.file == .Some("")
+            }
+        }
+        assert MockExternalOpen.pending_count() == 0
+
+        // Exhausted queue defaults to success.
+        match open_path("C:\\Docs\\guide.html") {
+            .Ok(_) => {}
+            .Err(_) => assert false
+        }
+        assert MockExternalOpen.pending_count() == 0
+
+        assert MockExternalOpen.opened_count() == 3
+        let paths = MockExternalOpen.opened_paths()
+        assert paths.len() == 3
+        assert paths[0] == "shortcuts.html"
+        assert paths[1] == "functions.html"
+        assert paths[2] == "C:\\Docs\\guide.html"
+        match MockExternalOpen.opened_at(1) {
+            .Some(p) => assert p == "functions.html"
+            .None => assert false
+        }
+        assert MockExternalOpen.opened_at(9).is_none()
+        match MockExternalOpen.last_opened_path() {
+            .Some(p) => assert p == "C:\\Docs\\guide.html"
+            .None => assert false
+        }
+
+        MockExternalOpen.reset()
+        assert MockExternalOpen.pending_count() == 0
+        assert MockExternalOpen.opened_count() == 0
+        assert MockExternalOpen.opened_paths().len() == 0
+        assert MockExternalOpen.last_opened_path().is_none()
+    }
+}

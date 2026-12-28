@@ -2537,14 +2537,14 @@ test "cli: mutate supports structural row/column commands with cross-sheet rewri
         assert diag_has_code(parse_json(bad_err), "E_INVALID_ROW")
         assert effects.read_text("bad_struct.hemo")? == initial
 
-        // capabilities reports 34 commands (including view-preference freeze/unfreeze) with all four structural commands mutate-allowed.
+        // capabilities reports 35 commands (including view-preference freeze/unfreeze and docs) with all four structural commands mutate-allowed.
         let (cap_code, cap_out, cap_err) = cli_capture_read(["capabilities"])
         assert cap_code == 0 && cap_err == ""
         let cap_env = parse_json(cap_out)
         assert_envelope(cap_env, "capabilities", true)
         let cap_data = jget(cap_env, "data")
         let cap_cmds = jget(cap_data, "commands")
-        assert jlen(cap_cmds) == 34
+        assert jlen(cap_cmds) == 35
         assert jlen(jget(cap_data, "functions")) == 49
         let saw_row_insert = false
         let saw_row_delete = false

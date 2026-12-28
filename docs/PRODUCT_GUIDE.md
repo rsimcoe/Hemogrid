@@ -52,6 +52,7 @@ These are invariants. A feature that violates one of them does not fit Hemogrid 
 - File opening and saving use commands and paths as the primary interface (preserving headless CLI parity). An optional keyboard-invoked Explorer path picker (`Ctrl+B` in Command mode) may populate the command line path, but never replaces text-command file operations.
 - Cell editing and formula entry use existing Blood UI text-editing controls. Text editing, selection and input-method composition are not reimplemented from scratch.
 - Keyboard access does not replace semantic accessibility. The grid exposes an active cell and its value, position and mode to assistive technology.
+- Keyboard-invoked Help (`?`, the Help menu, or `:docs`) may open local HTML reference guides (`shortcuts.html`, `functions.html`) in the system browser through an explicit host effect, without replacing the in-app keyboard reference.
 
 ### 3.2 Agent parity
 

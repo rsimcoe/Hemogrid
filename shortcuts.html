@@ -339,14 +339,17 @@ const SECTIONS = [
     ]
   },
   {
-    title: "Search (/) & Help (?)",
+    title: "Search (/) & Help Drawer (?)",
     accent: "violet",
     rows: [
       ["[/] text [Enter]", "Search displayed values & formula source"],
       ["[n] / [N]", "Jump next / previous match (wraps)"],
-      ["[?] text", "Filter built-in key reference"],
-      ["[Esc] / [Ctrl]+[c]", "Cancel Search / close Help"]
-    ]
+      ["[?] text", "Open 4-column Key Reference drawer; type to filter"],
+      ["[Ctrl]+[o]", "With Help drawer open: open `shortcuts.html` in browser"],
+      ["[Ctrl]+[f]", "With Help drawer open: open `functions.html` in browser"],
+      ["[Esc] / [Ctrl]+[c]", "Cancel Search / close Help drawer"]
+    ],
+    note: "The `?` drawer shows NAVIGATION, EDITING & VISUAL, SHEETS & VIEW and COMMANDS & MODES columns with a live filter, match counter and `Ctrl+O` / `Ctrl+F` guide hints."
   },
   {
     title: "Top Menu Bar",
@@ -359,7 +362,7 @@ const SECTIONS = [
       ["[j][k] / [↑][↓]", "Move item highlight (wraps)"],
       ["[Enter] / [Esc]", "Run or prefill `:` / close (keeps Visual)"]
     ],
-    note: "`Alt+f/e/v/s/h` also works. Edit includes Insert/Delete Row & Column; View includes Gridlines, Freeze/Unfreeze Panes + all Sheet actions."
+    note: "`Alt+f/e/v/s/h` also works. Edit includes Insert/Delete Row & Column; View includes Gridlines, Freeze/Unfreeze Panes + all Sheet actions; Help includes Key Reference, Command Help, Shortcuts Guide (HTML) and Functions Guide (HTML)."
   },
   {
     title: "Commands — Files & Sheets",
@@ -376,13 +379,14 @@ const SECTIONS = [
       ["`:sheet-new [name]`", "Create & switch to new sheet"],
       ["`:sheet-rename <name>`", "Rename active sheet"],
       ["`:sheet-delete [id]`", "Delete sheet (undoable)"],
-      ["`:sheet-next` / `-prev`", "Cycle sheets (same as `gt` / `gT`)"]
+      ["`:sheet-next` / `-prev`", "Cycle sheets (same as `gt` / `gT`)"],
+      ["`:docs [shortcuts|functions]`", "Open `shortcuts.html` (default) / `functions.html` HTML guide in browser"]
     ],
-    note: "External disk change prompts `:e!` (reload) or `:w!` (overwrite)."
+    note: "External disk change prompts `:e!` (reload) or `:w!` (overwrite). `:docs` and the Help menu guide links are keyboard-invoked external effects and never modify the workbook."
   },
   {
     title: "Commands — Edit, Rows/Cols & View",
-    tag: "34 total",
+    tag: "35 total",
     accent: "amber",
     rows: [
       ["`:goto <A1>`", "Jump active cell to `A1`"],
@@ -435,7 +439,7 @@ const SECTIONS = [
       ["`hemo read <f> [--range] [--compact]`", "Read summary or compact range JSON (`--sheet`)"],
       ["`hemo inspect / explain <f> <A1>`", "Cross-sheet precedents, dependents & error origin"],
       ["`hemo mutate <f> --cmd / --stdin / --script`", "Atomic batch edit (revision-checked; `--force`)"],
-      ["`hemo capabilities`", "JSON manifest of all 49 functions & 34 commands"],
+      ["`hemo capabilities`", "JSON manifest of all 49 functions & 35 commands"],
       ["`hemo format <file>`", "Rewrite canonical `.hemo 1` with coalesced formats"]
     ]
   }

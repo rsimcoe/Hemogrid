@@ -27,7 +27,10 @@ pub const FIELD_HEIGHT_PT: f32 = 32.0
 pub const BODY_PT: f32 = 13.0
 pub const HEADER_PT: f32 = 12.0
 pub const HELP_ENTRY_PT: f32 = 12.0
-pub const HELP_MAX_VISIBLE_ENTRIES: u64 = 12u64
+pub const HELP_MAX_ROWS_PER_COL: u64 = 16u64
+pub const HELP_KEY_COL_WIDTH_PT: f32 = 115.0
+pub const HELP_FILTER_WIDTH_PT: f32 = 260.0
+pub const HELP_OPEN_GRID_ROWS: u64 = 6u64
 pub const EXTERNAL_CHECK_MS: i64 = 500i64
 
 pub const FORMULA_BAR_KEY: str = "formula-bar"
@@ -307,6 +310,8 @@ pub fn field_id(key: str) -> ui.Id {
         ui.key("root").child(COMMAND_BAR_KEY).child(key)
     } else if key == SEARCH_FIELD_KEY {
         ui.key("root").child(SEARCH_BAR_KEY).child(key)
+    } else if key == HELP_FIELD_KEY {
+        ui.key("root").child("help-drawer").child("help-header").child(key)
     } else {
         ui.key("root").child(key)
     }
@@ -473,6 +478,8 @@ fn bind_help_keys(mut v: ui.View<AppMsg>) {
     let primary = mods_primary()
     bind_key(mut v, .Escape, none, false, false, false)
     bind_char(mut v, 'c', primary, true, false, false)
+    bind_char(mut v, 'o', primary, true, false, false)
+    bind_char(mut v, 'f', primary, true, false, false)
 }
 
 fn draw_shortcuts(frame: FrameView, mut v: ui.View<AppMsg>) {
@@ -551,6 +558,7 @@ fn grid_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(color_bg())
         pad: ui.Insets.zero()
+        clip_children: true
     })
 }
 
@@ -1007,9 +1015,12 @@ fn draw_grid_cells(frame: FrameView, mut v: ui.View<AppMsg>, grid_st: ui.StyleId
     }
 
     // Visible data rows, matched against the row-major visible cell list.
+    // While the help drawer is open, draw a bounded subset of rows so the grid
+    // stays clear of the docked drawer above the sheet bar.
+    let row_cap: u64 = if frame.help.is_some() { HELP_OPEN_GRID_ROWS } else { frame.row_headers.len() }
     let cell_ix: u64 = 0
     let rix: u64 = 0
-    while rix < frame.row_headers.len() {
+    while rix < frame.row_headers.len() && rix < row_cap {
         let rh = frame.row_headers[rix]
         let row_h = row_height_pt(rh.height)
         let row_box = if rh.active { hbox_active } else if rh.in_selection { hbox_selected } else { hbox_normal }
@@ -1338,33 +1349,117 @@ fn draw_search_bar(frame: FrameView, mut v: ui.View<AppMsg>) {
 fn draw_help_overlay(frame: FrameView, mut v: ui.View<AppMsg>) {
     match frame.help {
         .Some(help) => {
+            let drawer_st = v.style(ui.Style {
+                bg: .Some(color_surface())
+                border_w: 1.0
+                border: .Some(color_border())
+                pad: ui.Insets.xy(12.0, 8.0)
+            })
+            let accent_st = v.style(ui.Style {
+                bg: .Some(color_accent())
+                pad: ui.Insets.zero()
+            })
             let title_st = text_style_id(mut v, HEADER_PT, ui.FACE_SEMIBOLD, color_text())
-            v.text_box("help-title", "Key reference", .Fill, .Fixed { pt: 22.0 }, title_st)
-            v.field(
-                help.field.key.clone(),
-                help.field.label.clone(),
-                help.field.value.clone(),
-                field_spec(),
-                |move next| AppMsg.HelpChanged { value: move next },
-            )
-            let entry_st = text_style_id(mut v, HELP_ENTRY_PT, ui.FACE_REGULAR, color_muted())
-            let total = help.entries.len()
-            let limit = if total > HELP_MAX_VISIBLE_ENTRIES { HELP_MAX_VISIBLE_ENTRIES } else { total }
-            let i: u64 = 0
-            while i < limit {
-                let e = help.entries[i]
-                let line: str = e.keys.clone()
-                std.text.push(mut line, "  ")
-                std.text.push(mut line, e.description)
-                v.text_box(index_key("help-entry-", i), line, .Fill, .Fixed { pt: 18.0 }, entry_st)
-                i += 1
-            }
-            if total > limit {
-                let more: str = "... +"
-                std.text.push_u64(mut more, total - limit)
-                std.text.push(mut more, " more (type to filter)")
-                v.text_box("help-more", more, .Fill, .Fixed { pt: 18.0 }, entry_st)
-            }
+            let count_st = text_style_id(mut v, HELP_ENTRY_PT, ui.FACE_SEMIBOLD, color_muted())
+            let hint_st = text_style_id(mut v, HELP_ENTRY_PT, ui.FACE_REGULAR, color_muted())
+            let cat_st = v.style(ui.Style {
+                font: ui.Font.aligned(HELP_ENTRY_PT, ui.FACE_SEMIBOLD, .Left)
+                color: .Some(color_accent())
+                pad: ui.Insets.xy(2.0, 2.0)
+                text_align: .Some(.Left)
+                text_trim: .Cap
+            })
+            let key_st = v.style(ui.Style {
+                font: ui.Font.aligned(HELP_ENTRY_PT, ui.FACE_SEMIBOLD, .Left)
+                color: .Some(color_text())
+                bg: .Some(color_bg())
+                radius: 3.0
+                pad: ui.Insets.xy(4.0, 1.0)
+                text_align: .Some(.Left)
+                text_trim: .Cap
+            })
+            let desc_st = v.style(ui.Style {
+                font: ui.Font.aligned(HELP_ENTRY_PT, ui.FACE_REGULAR, .Left)
+                color: .Some(color_muted())
+                pad: ui.Insets.xy(2.0, 2.0)
+                text_align: .Some(.Left)
+                text_trim: .Cap
+            })
+            let overflow_st = v.style(ui.Style {
+                font: ui.Font.aligned(HELP_ENTRY_PT, ui.FACE_MEDIUM, .Left)
+                color: .Some(color_accent())
+                pad: ui.Insets.xy(4.0, 1.0)
+                text_align: .Some(.Left)
+                text_trim: .Cap
+            })
+            let count_text: str = ""
+            std.text.push_u64(mut count_text, help.entries.len())
+            std.text.push(mut count_text, " / ")
+            std.text.push_u64(mut count_text, help.total_entries)
+
+            v.col("help-drawer", ui.Box { w: .Fill, h: .Hug, style: drawer_st, gap: 6.0 }, |mut v| {
+                v.rect("help-accent", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: accent_st })
+                v.row("help-header", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                    v.text_box("help-title", "Key reference", .Hug, .Hug, title_st)
+                    v.field(
+                        help.field.key.clone(),
+                        help.field.label.clone(),
+                        help.field.value.clone(),
+                        ui.FieldSpec { w: .Fixed { pt: HELP_FILTER_WIDTH_PT }, h: .Fixed { pt: 28.0 } },
+                        |move next| AppMsg.HelpChanged { value: move next },
+                    )
+                    v.text_box("help-count", count_text.clone(), .Hug, .Hug, count_st)
+                    v.spacer("help-header-spacer", .Fill, .Fixed { pt: 1.0 })
+                    v.text_box(
+                        "help-hint",
+                        "Ctrl+O: shortcuts.html  ·  Ctrl+F: functions.html  ·  Esc: Close",
+                        .Hug,
+                        .Hug,
+                        hint_st,
+                    )
+                })
+                if help.entries.len() == 0 {
+                    v.text_box(
+                        "help-empty",
+                        "No matching shortcuts — press Backspace to clear or Ctrl+O to open shortcuts.html",
+                        .Fill,
+                        .Fixed { pt: 18.0 },
+                        desc_st,
+                    )
+                } else {
+                    let cats: [hemo_ui.state.HelpCategory; 4] = [.Navigation, .Editing, .SheetsView, .Commands]
+                    v.row("help-columns", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, |mut v| {
+                        let ci: u64 = 0
+                        while ci < 4 {
+                            let cat = cats[ci]
+                            let grouped = hemo_ui.state.help_entries_for_category(help.entries, cat)
+                            if grouped.len() > 0 {
+                                v.col(index_key("help-col-", ci), ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                                    v.text_box("title", hemo_ui.state.help_category_title(cat), .Fill, .Fixed { pt: 17.0 }, cat_st)
+                                    let limit = if grouped.len() > HELP_MAX_ROWS_PER_COL { HELP_MAX_ROWS_PER_COL } else { grouped.len() }
+                                    let ei: u64 = 0
+                                    while ei < limit {
+                                        let e = grouped[ei]
+                                        let row_key = index_key("help-entry-", ci * 1000u64 + ei)
+                                        v.row(row_key, ui.Box { w: .Fill, h: .Fixed { pt: 17.0 }, gap: 6.0, align: .Center }, |mut v| {
+                                            v.text_box("keys", e.keys.clone(), .Fixed { pt: HELP_KEY_COL_WIDTH_PT }, .Fill, key_st)
+                                            v.text_box("desc", e.description.clone(), .Fill, .Fill, desc_st)
+                                        })
+                                        ei += 1
+                                    }
+                                    if grouped.len() > limit {
+                                        let more: str = "+"
+                                        std.text.push_u64(mut more, grouped.len() - limit)
+                                        std.text.push(mut more, " more (filter)")
+                                        v.text_box("more", more, .Fill, .Fixed { pt: 17.0 }, overflow_st)
+                                    }
+                                })
+                            }
+                            ci += 1
+                        }
+                    })
+                }
+            })
         }
         .None => {}
     }
@@ -1655,6 +1750,53 @@ fn browse_command_path(mut state: AppState) needs { effects.FileDialog } {
 }
 
 // ---------------------------------------------------------------------------
+// Local HTML reference guide link-out
+// ---------------------------------------------------------------------------
+
+pub fn open_help_doc(mut state: AppState, filename: str) needs { effects.FileSystem, effects.ExternalOpen } {
+    let exe_dir: Option<str> = .None
+    let candidates: Vec<str> = effects.help_doc_candidates(filename.clone(), exe_dir)
+    let found: Option<str> = .None
+    let i: u64 = 0
+    while i < candidates.len() {
+        let cand = candidates[i].clone()
+        let present = false
+        match effects.exists(cand.clone()) {
+            .Ok(yes) => present = yes
+            .Err(_) => present = false
+        }
+        if present {
+            found = .Some(cand)
+            break
+        }
+        i += 1
+    }
+    match found {
+        .Some(path) => {
+            match effects.open_path(path) {
+                .Ok(()) => {
+                    let msg: str = "Opened "
+                    std.text.push(mut msg, filename)
+                    std.text.push(mut msg, " in browser")
+                    state.ui.status_message = msg
+                    state.ui.status_level = .Info
+                }
+                .Err(d) => {
+                    state.ui.status_message = d.message
+                    state.ui.status_level = .Error
+                }
+            }
+        }
+        .None => {
+            let msg: str = "Could not find "
+            std.text.push(mut msg, filename)
+            state.ui.status_message = msg
+            state.ui.status_level = .Error
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Update loop
 // ---------------------------------------------------------------------------
 
@@ -1662,7 +1804,7 @@ pub fn on(
     mut state: AppState,
     move msg: AppMsg,
     mut cmds: ui.Cmds<AppMsg>
-) needs { effects.FileSystem, effects.FileDialog } {
+) needs { effects.FileSystem, effects.FileDialog, effects.ExternalOpen } {
     let before_field = active_field_key(state.ui)
     match move msg {
         .Key { key, ctrl, shift, alt } => {
@@ -1676,6 +1818,20 @@ pub fn on(
                             menu_open_section(mut state.menu, .File)
                         }
                         menu_handled = true
+                    }
+                    _ => {}
+                }
+            }
+            if !menu_handled && state.ui.help_open && ctrl && !shift && !alt {
+                match key {
+                    .Char(ch) => {
+                        if ch == 'o' || ch == 'O' {
+                            open_help_doc(mut state, "shortcuts.html")
+                            menu_handled = true
+                        } else if ch == 'f' || ch == 'F' {
+                            open_help_doc(mut state, "functions.html")
+                            menu_handled = true
+                        }
                     }
                     _ => {}
                 }
@@ -1718,6 +1874,10 @@ pub fn on(
                     alt: alt
                 }
                 let _outcome = dispatch_host_key(mut state.ui, event)
+            }
+            match hemo_ui.state.take_pending_open_doc(mut state.ui) {
+                .Some(filename) => open_help_doc(mut state, filename)
+                .None => {}
             }
         }
         .EditorChanged { value } => apply_editor_change(mut state, move value)
@@ -1832,7 +1992,7 @@ pub fn app_window_draw(_wid: ui.app.Main, state: AppState, mut v: ui.View<AppMsg
 
 /// Native Blood window shell body. The manifest entry `cli.main` provides
 /// `ui.WindowHost` and calls this when launched as `hemo ui [file]`.
-pub fn run_native(initial_path: Option<str>) -> u8 needs { ui.WindowHost, effects.FileSystem, effects.FileDialog } {
+pub fn run_native(initial_path: Option<str>) -> u8 needs { ui.WindowHost, effects.FileSystem, effects.FileDialog, effects.ExternalOpen } {
     let r = ui.app.Runner.open<ui.app.Main, AppMsg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
