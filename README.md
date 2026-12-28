@@ -1,15 +1,54 @@
+<div align="center">
+
+<img src="assets/hemogrid.png" alt="Hemogrid" width="112">
+
 # Hemogrid
 
-Hemogrid is a local-first, keyboard-only spreadsheet written in Blood. It combines a modal, Vim-inspired editor, a practical spreadsheet formula engine, a plain-text `.grid` (`hemo 1`) workbook format, and a headless `hemo` CLI with the same semantic core.
+**A local-first, keyboard-only, agent-first spreadsheet built in [Blood](https://blood-lang.org).**
 
-- **Hemogrid** — the product.
-- `hemo` — the executable (headless subcommands plus the native window shell).
-- `.grid` — the native UTF-8, line-oriented workbook file (`hemo 1` format).
-- **Workbook**, **sheet**, **cell**, **command**, **keybinding** — the core vocabulary. There is no pointer interface.
+[Quick Install (Windows)](#quick-install-windows) · [Demo & Benchmarks](#finance-team-demo--benchmarks) · [Headless CLI](#headless-hemo-cli) · [Keyboard Reference](#keyboard-reference) · [Build from Source](#build-from-source)
 
-The UI, command layer, engine and CLI all dispatch through one command registry and one calculation engine (`src/engine/`, `src/commands/`). No calculation, formatting or reference-translation logic is duplicated in `src/cli/` or `src/ui/`.
+<br>
 
-## Build and test
+<img src="assets/screenshot-income-statement.png" alt="Hemogrid running a 5-sheet linked 3-statement financial model with SEC formatting" width="900">
+
+*Hemogrid rendering the flagship 5-sheet linked 3-statement + DCF model (`examples/acme_3statement_model.grid`) with `align:center-across` SEC headers, `indent:1` hierarchies, double accounting underlines, and live cross-sheet formulas.*
+
+</div>
+
+---
+
+## Why Hemogrid?
+
+- **Built 100% in [Blood](https://blood-lang.org)** (`anomalyco/blood`) — one native executable (`hemo.exe`) with zero runtime dependencies, from the calculation engine and native desktop UI to one-way `.xlsx` deliverable export.
+- **Plain-text `.grid` (`hemo 1`) workbooks** — UTF-8, human- and LLM-readable, 1-line Git diffs, atomic saves, and revision-conflict protection (zero silent corruption or stale caches).
+- **Agent-first headless CLI (`hemo`)** — structured JSON `check`, `read --compact`, cross-sheet `inspect`/`explain`, atomic `--stdin`/`--script` batching, and `hemo capabilities` (49 functions incl. `NPV`/`IRR`/`PMT`/`XLOOKUP`/`DIV`, 36 commands, 27 SEC/Wall Street format tokens).
+- **Fast & lightweight** — cold-loads and recalculates the 5-sheet, 645-cell, 440-formula demo model in **~33 ms** (~8 MB RAM), and a 100,000-cell / 25,250-formula workbook in **~0.6 s**.
+- **Keyboard-only, Vim-inspired UI** — modal navigation, Formula Point Mode (`F2`/`F4`), `:freeze` panes, `align:center-across` (no merged cells), double accounting underlines, and one-way `.grid → .xlsx` export for external stakeholders.
+
+The UI, command layer, engine, and CLI all dispatch through one command registry and one calculation engine (`src/engine/`, `src/commands/`). No calculation, formatting, or reference-translation logic is duplicated in `src/cli/` or `src/ui/`.
+
+## Quick Install (Windows)
+
+1. **Download & extract the `.zip`:**
+   - Download the Hemogrid `.zip` archive (from Releases or **Code → Download ZIP**) and extract it to a permanent folder (for example `C:\Hemogrid`).
+2. **Build binaries *(only needed if you downloaded a source `.zip` without `hemo.exe` / `Hemogrid.exe`)*:**
+   - Requires the [Blood](https://github.com/anomalyco/blood) 0.0.19 toolchain (`blood.exe` on PATH, in `BLOOD_EXE`, or at `%USERPROFILE%\blood-win\blood.exe`):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release
+   ```
+3. **Install desktop shortcuts & `.grid` file association (per-user, no Administrator/UAC prompt):**
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts/install-desktop.ps1
+   ```
+   This creates Start Menu and Desktop shortcuts for **Hemogrid** and associates `.grid` files with `Hemogrid.exe` (writing only `%APPDATA%`, your Desktop folder, and `HKCU:\Software\Classes`).
+4. **Launch:**
+   - Double-click **Hemogrid** on your Desktop/Start Menu, or double-click `examples\acme_3statement_model.grid` to explore the 5-sheet linked 3-statement + DCF demo right away!
+   - Press `?` inside the app for the searchable Key Reference drawer (`Ctrl+O` / `Ctrl+F` open the full HTML Shortcuts and Functions cheat sheets).
+
+Installer options: `-NoDesktop` skips the Desktop shortcut, `-NoFileAssoc` skips the `.grid` file association, and `-Uninstall` cleanly removes the shortcuts and `HKCU` registry keys.
+
+## Build from Source
 
 With a Windows-native Blood 0.0.19 toolchain (`blood.exe` on PATH, in `BLOOD_EXE`, or at `%USERPROFILE%\blood-win\blood.exe`), run from the repository root:
 
@@ -39,24 +78,7 @@ Notes:
 
 - Plain `blood build` also exits 0 and produces the default artifact `cli` (the manifest entry is `cli.main`). Use `-o hemo.exe` (or `-o hemo`) to name the executable.
 - Native UI build: the same binary compiles both the headless CLI and the desktop window shell. Launch the GUI with `.\hemo.exe ui` or `.\hemo.exe ui examples\acme_3statement_model.grid`. All other invocations are headless CLI commands.
-
-## Windows Desktop Launch & File Association
-
-Build both `hemo.exe` and `Hemogrid.exe` (the native GUI launcher with the embedded Hemogrid icon) in one step (pass `-Release` for optimized `--release --opt 3 --lto thin` builds):
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release
-```
-
-Double-click `Hemogrid.exe` to open Hemogrid. It is a GUI-subsystem executable, so no PowerShell window appears; it starts `hemo.exe ui` hidden and forwards an optional `.grid` file path, so double-clicking `budget.grid` (once associated) opens that workbook.
-
-To create per-user Start Menu and Desktop shortcuts and register `.grid` as a double-click file association (no Administrator or UAC elevation; writes only `%APPDATA%`, `%USERPROFILE%\Desktop` and `HKCU:\Software\Classes`):
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install-desktop.ps1
-```
-
-Options: `-NoDesktop` skips the Desktop shortcut, `-NoFileAssoc` skips the `.grid` association, and `-Uninstall` removes the Shortcuts and the `HKCU` `.grid` / `Hemogrid.Workbook` registry keys. Windows File Explorer is refreshed immediately via `SHChangeNotify`.
+- `scripts/build-windows.ps1 -Release` compiles both `hemo.exe` (`--release --opt 3 --lto thin`) and `Hemogrid.exe` (the GUI-subsystem launcher with the embedded Hemogrid icon so no console window appears on launch).
 
 ## Automated native UI tests (WinApp CLI)
 
