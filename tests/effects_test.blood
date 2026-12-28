@@ -645,3 +645,114 @@ test "effects: MockExternalOpen returns scripted results in order and records op
         assert MockExternalOpen.last_opened_path().is_none()
     }
 }
+
+test "effects: MockFs write_bytes_atomic stores binary buffers and supports get_binary" {
+    provide { MockFs } {
+        MockFs.reset()
+        let payload: Vec<u8> = [80u8, 75u8, 3u8, 4u8, 255u8, 0u8]
+        let written = write_bytes_atomic("out.xlsx", payload.clone())?
+        assert written == 6
+        assert exists("out.xlsx")? == true
+        assert MockFs.has_file("out.xlsx")
+        assert MockFs.file_count() == 1
+        assert MockFs.atomic_write_count() == 1
+        assert MockFs.temp_count() == 0
+        assert MockFs.get_binary("missing.xlsx").is_none()
+        match MockFs.get_binary("out.xlsx") {
+            .Some(got) => {
+                assert got.len() == payload.len()
+                let i: u64 = 0
+                while i < payload.len() {
+                    assert got[i] == payload[i]
+                    i += 1
+                }
+            }
+            .None => assert false
+        }
+
+        let payload2: Vec<u8> = [1u8, 2u8, 3u8]
+        let written2 = write_bytes_atomic("out.xlsx", payload2.clone())?
+        assert written2 == 3
+        assert MockFs.file_count() == 1
+        assert MockFs.atomic_write_count() == 2
+        match MockFs.get_binary("out.xlsx") {
+            .Some(got) => assert got.len() == 3
+            .None => assert false
+        }
+
+        // Text write replaces a binary file at the same path.
+        let rev = write_force("out.xlsx", "text")?
+        assert rev.size == 4
+        assert exists("out.xlsx")? == true
+        assert read_text("out.xlsx")? == "text"
+        assert MockFs.get_binary("out.xlsx").is_none()
+        assert MockFs.file_count() == 1
+
+        MockFs.reset()
+        assert exists("out.xlsx")? == false
+        assert MockFs.get_binary("out.xlsx").is_none()
+    }
+}
+
+test "effects: MockFs write_bytes_atomic failures leave existing binary intact" {
+    provide { MockFs } {
+        MockFs.reset()
+        let payload: Vec<u8> = [9u8, 8u8]
+        let written = write_bytes_atomic("data.bin", payload.clone())?
+        assert written == 2
+        let bad: Vec<u8> = [1u8]
+
+        MockFs.fail_writes(true)
+        match write_bytes_atomic("data.bin", bad.clone()) {
+            .Ok(_) => assert false
+            .Err(d) => assert d.code == E_IO
+        }
+        MockFs.fail_writes(false)
+
+        MockFs.fail_after_temp(true)
+        match write_bytes_atomic("data.bin", bad.clone()) {
+            .Ok(_) => assert false
+            .Err(d) => assert d.code == E_IO
+        }
+        MockFs.fail_after_temp(false)
+
+        MockFs.fail_rename(true)
+        match write_bytes_atomic("data.bin", bad.clone()) {
+            .Ok(_) => assert false
+            .Err(d) => assert d.code == E_IO
+        }
+        MockFs.fail_rename(false)
+
+        match MockFs.get_binary("data.bin") {
+            .Some(got) => {
+                assert got.len() == 2
+                assert got[0] == 9u8
+                assert got[1] == 8u8
+            }
+            .None => assert false
+        }
+        assert MockFs.atomic_write_count() == 1
+        assert MockFs.temp_count() == 0
+    }
+}
+
+test "effects: real filesystem atomic binary write smoke test" {
+    provide { std.sys.Host, RealFileSystem } {
+        let td = std.r#test.TempDir.with_prefix("hemo_effects_bin_")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path = td.join("out.bin")?
+        let payload: Vec<u8> = [0u8, 1u8, 2u8, 80u8, 75u8, 255u8]
+        let written = write_bytes_atomic(path, payload.clone())?
+        assert written == 6
+        assert exists(path)? == true
+        let back = std.sys.Fs.read(path)?
+        assert back.len() == payload.len()
+        let i: u64 = 0
+        while i < payload.len() {
+            assert back[i] == payload[i]
+            i += 1
+        }
+        let entries = std.sys.Fs.list(td.path())?
+        assert entries.len() == 1
+    }
+}

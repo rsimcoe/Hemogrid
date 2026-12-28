@@ -369,12 +369,13 @@ const SECTIONS = [
     tag: ":Tab completes",
     accent: "amber",
     rows: [
-      ["[Ctrl]+[b]", "Browse Windows Explorer (on `:w`, `:e`, `:import`, `:export`)"],
+      ["[Ctrl]+[b]", "Browse Windows Explorer (on `:w`, `:e`, `:import`, `:export`, `:export-xlsx`)"],
       ["`:w [path]` / `:w!`", "Save (revision-checked) / force overwrite"],
       ["`:e [path]` / `:e!`", "Open or reload / force discard edits"],
       ["`:q` / `:q!`", "Quit / force quit"],
       ["`:import <csv>`", "Replace workbook with CSV values"],
       ["`:export <csv>`", "Write active sheet values as CSV"],
+      ["`:export-xlsx <xlsx>`", "Write one-way `.xlsx` deliverable (all sheets; `Ctrl+B` browse)"],
       ["`:sheet [name|idx]`", "List sheets or switch (`Tab` completes)"],
       ["`:sheet-new [name]`", "Create & switch to new sheet"],
       ["`:sheet-rename <name>`", "Rename active sheet"],
@@ -386,7 +387,7 @@ const SECTIONS = [
   },
   {
     title: "Commands — Edit, Rows/Cols & View",
-    tag: "35 total",
+    tag: "36 total",
     accent: "amber",
     rows: [
       ["`:goto <A1>`", "Jump active cell to `A1`"],
@@ -439,8 +440,9 @@ const SECTIONS = [
       ["`hemo read <f> [--range] [--compact]`", "Read summary or compact range JSON (`--sheet`)"],
       ["`hemo inspect / explain <f> <A1>`", "Cross-sheet precedents, dependents & error origin"],
       ["`hemo mutate <f> --cmd / --stdin / --script`", "Atomic batch edit (revision-checked; `--force`)"],
-      ["`hemo capabilities`", "JSON manifest of all 49 functions & 35 commands"],
-      ["`hemo format <file>`", "Rewrite canonical `.grid` (`hemo 1`) with coalesced formats"]
+      ["`hemo capabilities`", "JSON manifest of all 49 functions & 36 commands"],
+      ["`hemo format <file>`", "Rewrite canonical `.grid` (`hemo 1`) with coalesced formats"],
+      ["`hemo export-xlsx <f> <xlsx>`", "Write one-way OOXML `.xlsx` deliverable (all sheets, formulas, styles)"]
     ]
   }
 ];

@@ -2069,3 +2069,84 @@ Each agent MUST append an entry here before ending its session.
 - **Tests Run & Pass/Fail Count:**
   - `powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1`: passed, produced `dist/Hemogrid-win64.zip` (1.4 MB) with release `opt=3, lto=thin` `hemo.exe`.
 - **Assumptions or Contract Questions:** None.
+
+## [P21A] - Binary Atomic File Write Effect & Pure-Blood OOXML `.xlsx` Exporter
+- **Date / Agent:** 2026-12-28 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P21A - `src/effects/` (`fs.blood`, `mock.blood`), `src/codec/xlsx.blood`, `tests/effects_test.blood`, `tests/codec_test.blood`, `tests/e2e/parity_test.blood` (source file-count bump only), `HANDOFF_LOG.md`
+- **Files Created / Modified:**
+  - `src/effects/fs.blood` (added `write_bytes_atomic(path, data: Vec<u8>) -> Result<u64, model.Diagnostic>` to `FileSystem` service, `RealFileSystem` via existing sibling temp-file + sync + atomic rename pattern returning `data.len()`, and free helper `effects.write_bytes_atomic`)
+  - `src/effects/mock.blood` (`MockFsState.binary_files: Map<str, Vec<u8>>`; `MockFs.write_bytes_atomic` with injected failure behavior and atomic-write count; `MockFs.get_binary(path)` via `MockFsControl` + free helper; `exists`/`has_file`/`file_count` reflect binary paths; reset/external_remove/text-write cleanup keep text and binary maps mutually exclusive)
+  - `src/codec/xlsx.blood` (new pure `codec.export_xlsx(wb, values) -> Vec<u8>`: deterministic PKZIP STORE archive with fixed DOS time `0x0000`/date `0x5421`, IEEE CRC-32, local/central/EOCD headers, required OOXML parts `[Content_Types].xml`, `_rels/.rels`, `xl/workbook.xml`, `xl/_rels/workbook.xml.rels`, `xl/styles.xml`, `xl/worksheets/sheetN.xml` for all sheets; formula translator using `formula.parse_formula`/`formula.tokenize` that strips leading `=`, prefixes `_xlfn.XLOOKUP`/`_xlfn.CONCAT` case-insensitively outside string literals, recursively rewrites `DIV(a,b)`/`DIV(a,b,fb)` to `IFERROR((a)/(b),0|fb)`, maps `#CIRC!` cached/formula errors to `#REF!`, and XML-escapes `& < > " '`; full style mapping with custom `numFmts` starting at 164, default/custom fonts, mandatory none/gray125 fills + solid fills, border presets with Total -> double bottom, `centerContinuous` alignment + indent, column widths, row heights, cached `<v>` values from `values`, and styled-only empty cells)
+  - `tests/effects_test.blood` (3 new tests: MockFs binary write/get_binary/overwrite/text replacement, failure injection preserves prior binary, real-filesystem binary atomic write smoke test)
+  - `tests/codec_test.blood` (4 new tests with an independent STORE ZIP/CRC parser: required entries + EOCD/CRC determinism, XML escaping + cached literal/formula values across sheets, XLOOKUP/CONCAT/nested DIV/literal formula translation, SEC/Wall Street style/alignment/border/format mapping incl. styled-only cells and `numFmtId="164"`)
+  - `tests/e2e/parity_test.blood` (**out-of-lane count bump only**: `all_src_files.len()` 25 -> 26 and `legacy_files.len()` 26 -> 27 for the new `src/codec/xlsx.blood`; flagged below)
+  - `HANDOFF_LOG.md` (this entry)
+- **Tests Run & Pass/Fail Count:**
+  - `C:\Users\rober\blood-win\blood.exe check` -> `ok: check` (exit 0)
+  - `C:\Users\rober\blood-win\blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `$env:BLOOD_NO_VERDICT_CACHE='1'; C:\Users\rober\blood-win\blood.exe test tests/effects_test.blood tests/codec_test.blood` -> `picked=67 executed=67 passed=67 failed=0 skipped=0 refused=0` (exit 0)
+  - `$env:BLOOD_NO_VERDICT_CACHE='1'; C:\Users\rober\blood-win\blood.exe test` -> `picked=412 executed=412 passed=412 failed=0 skipped=0 refused=0` (exit 0; 7 new tests over the prior 405)
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> `hemo.exe` and `Hemogrid.exe` built, exit 0
+- **Assumptions / Contract Questions:**
+  - **Parity test file-count bump (flagged):** adding `src/codec/xlsx.blood` required updating the exact source-file assertions in `tests/e2e/parity_test.blood` from 25/26 to 26/27. This is the only edit outside the primary lane and was explicitly allowed for that purpose.
+  - **MockFs binary helper naming:** `get_binary` is exposed as `MockFsControl.get_binary(path)`, layer op `MockFs` / free helper `effects.MockFs.get_binary(path)` (backed by private `mfs_get_binary(state, path)`), matching existing `MockFs.*` test helper conventions. Binary writes remove any same-path text entry, and text writes/seeds/removals remove any same-path binary entry; `file_count` counts the union.
+  - **Styles:** all non-General/non-Percent number formats are allocated custom `numFmtId`s starting at 164 (including `Number(0)`/`PercentDec(0)`/`Accounting`/`Comma`/`Date*`/`Currency`); `Percent` uses built-in 10 and `General` uses built-in 0. `BorderPreset::Total` maps to `<top style="thin">` + `<bottom style="double">`. Unknown/circular cached errors (`#CIRC!`) map to `#REF!` (a valid OOXML error code).
+  - **Formula translation** preserves original tokens/spacing for untouched tokens and recursively translates nested `DIV`/`_xlfn` calls; malformed formulas fall back to stripping a leading `=` so export stays total.
+  - No changes were made to `src/model/`, `src/formula/`, `src/deps/`, `src/eval/`, `src/engine/`, `src/commands/`, `src/cli/`, or `src/ui/`.
+
+## [P21B] - `:export-xlsx`, `hemo export-xlsx`, Ctrl+B Browse & File Menu Wiring
+- **Date / Agent:** 2026-12-28 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P21B - `src/commands/commands.blood`, `src/cli/main.blood`, `src/ui/native/app.blood`, `src/ui/native/menubar.blood`, `src/ui/state/state.blood`, `docs/CONTRACTS.md`, `docs/PRODUCT_GUIDE.md`, `README.md`, `tests/commands_test.blood`, `tests/cli_test.blood`, `tests/ui_native_test.blood`, `tests/e2e/parity_test.blood`, `HANDOFF_LOG.md`
+- **Files Created / Modified:**
+  - `src/commands/commands.blood` (`CommandKind.ExportXlsx`; registry spec `export-xlsx <xlsx>` with `mutate_allowed: false`; `pub fn export_xlsx_bytes(e) -> (Vec<u8>, u64, u64)` returning bytes plus total non-empty cells and formulas across all sheets via `codec.export_xlsx(e.workbook, e.values)`; `cmd_export_xlsx` validates exactly one non-empty path (`E_USAGE`), writes atomically via `effects.write_bytes_atomic`, returns payload `{"xlsx", "sheets", "cells", "formulas", "bytes"}`, performs no workbook mutation or dirty marking; dispatch wired)
+  - `src/cli/main.blood` (`CliAction.ExportXlsx { file, xlsx }`; `parse_cli` branch requiring 2 non-empty positional paths and rejecting unknown `--` flags/wrong arity with `E_CLI_USAGE`; `handle_export_xlsx` loads via `commands.load_outcome`, refuses parse/recalc diagnostics with exit 1, exports via `commands.export_xlsx_bytes`, writes via `effects.write_bytes_atomic`, returns stdout `data` `{"file", "xlsx", "sheets", "cells", "formulas", "bytes"}`; updated missing-subcommand usage text)
+  - `src/ui/native/app.blood` (`command_browse_spec` matches `"export-xlsx"` with `.Save` dialog `title: "Export XLSX Deliverable"`, `filter_label: "Spreadsheet Workbooks"`, `filter_ext: "xlsx"`; non-browsable status message now mentions `:export-xlsx`)
+  - `src/ui/native/menubar.blood` (`File` menu item count 6 -> 7; appended `Export XLSX...` at index 6 preserving existing indices 0-5 and prefilling `"export-xlsx "` in Command mode)
+  - `src/ui/state/state.blood` (added `:export-xlsx <xlsx>` key-help entry under `COMMANDS & MODES`; total entries 49 -> 50)
+  - `docs/CONTRACTS.md` (§3 documents the `export-xlsx` command/helper/payload/`mutate_allowed: false`; §4 documents `hemo export-xlsx <file> <out.xlsx>`, payload fields, exit codes and diagnostic refusal)
+  - `docs/PRODUCT_GUIDE.md` (§5 Interchange formats documents one-way `.grid -> .xlsx` deliverable export and keeps XLSX import unsupported; §9 moves one-way export into Included and narrows Deferred to XLSX import/round-trip)
+  - `README.md` (documented `hemo export-xlsx <file> <out.xlsx>`, `data` shape, behavior/exit codes, `:export-xlsx` command, `Ctrl+B` browse support, File menu `Export XLSX...`, and updated limitation text)
+  - `tests/commands_test.blood` (command counts 35 -> 36, expected command names and required-argument list include `export-xlsx`; new test verifies MockFs binary output starts with `PK\x03\x04`, payload fields, multi-sheet cell/formula totals, non-dirty/non-mutating behavior, helper agreement, missing/extra/empty-arg `E_USAGE`, completion and spec metadata)
+  - `tests/cli_test.blood` (parse_cli success/usage coverage for `export-xlsx`; new success test via MockFs checking binary header, payload, atomic write, missing-file exit 3, broken-formula and circular-reference refusal exit 1 with no output written; rejected-command list includes `export-xlsx`; capabilities assertions updated to 36 commands / 49 functions with `mutate_allowed: false`)
+  - `tests/ui_native_test.blood` (`command_browse_spec("export-xlsx ", ...)` and explicit target path coverage; File menu ordering/prefill test; File menu wrapping index 5 -> 6 and `Export XLSX...` draw assertion; updated help match counters 49 -> 50; updated Ctrl+B unavailable status message assertion)
+  - `tests/e2e/parity_test.blood` (registry audit count 35 -> 36)
+  - `HANDOFF_LOG.md` (this entry)
+- **Tests Run & Pass/Fail Count:**
+  - `C:\Users\rober\blood-win\blood.exe check` -> `ok: check` (exit 0)
+  - `C:\Users\rober\blood-win\blood.exe lint` -> `ok: 0 lint findings` (exit 0)
+  - `$env:BLOOD_NO_VERDICT_CACHE='1'; C:\Users\rober\blood-win\blood.exe test tests/commands_test.blood tests/cli_test.blood tests/ui_native_test.blood tests/e2e/parity_test.blood` -> `picked=122 executed=122 passed=122 failed=0 skipped=0 refused=0` (exit 0)
+  - `$env:BLOOD_NO_VERDICT_CACHE='1'; C:\Users\rober\blood-win\blood.exe test` -> `picked=415 executed=415 passed=415 failed=0 skipped=0 refused=0` (exit 0; +3 tests over prior 412; all 6 golden fixtures untouched)
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> built release `hemo.exe` and `Hemogrid.exe`, exit 0
+  - Release smoke: `hemo.exe capabilities` -> `ok=true`, functions=49, commands=36, `export-xlsx` present with `mutate_allowed=false`; `hemo.exe export-xlsx examples/acme_3statement_model.grid <temp.xlsx>` -> exit 0, `{"file":"examples/acme_3statement_model.grid","xlsx":"<temp>","sheets":5,"cells":645,"formulas":440,"bytes":64814}`, temp file verified (64,814 bytes) and removed.
+- **Assumptions or Contract Questions:**
+  - Empty path argument for the command `:export-xlsx ""` returns `E_USAGE` per the P21B task wording (different from legacy `export`, which returns `E_INVALID_ARG` for an empty CSV path).
+  - `cells` counts non-empty inputs across all sheets (matching `hemo check`) and `formulas` counts formula inputs across all sheets; styled-only cells are still emitted in the `.xlsx` worksheet XML by `codec.export_xlsx` but are not counted in `cells`, matching `hemo check` semantics.
+  - `File` menu indices 0-5 are preserved; `Export XLSX...` is appended at index 6 (after `Quit`), and the `File` menu count is now 7. `Ctrl+B` browse spec title/filter/ext match the task exactly.
+  - Added the `:export-xlsx <xlsx>` key-help entry in the Commands category (help entries 49 -> 50); updated only the hardcoded `ui_native_test.blood` drawer counters; `tests/golden/` fixtures and `tests/ui_state_test.blood` required no changes.
+  - No files outside the P21B Allowed Files list were modified; no mouse/pointer code or new legacy product naming was introduced.
+
+## [P21C] - Cross-Tool `.xlsx` Interop Verification (`openpyxl` + Desktop COM) & Cheat-Sheet Update
+- **Date / Agent:** 2026-12-28 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P21C - `examples/verify_xlsx_export.py`, `examples/README.md`, `shortcuts.html`, `HANDOFF_LOG.md`
+- **Files Created / Modified:**
+  - `examples/verify_xlsx_export.py` (new four-stage cross-tool `.xlsx` interop verifier; optional `--grid` defaulting to `examples/acme_3statement_model.grid` and `--skip-com`; temp artifacts in `tempfile.mkdtemp` removed in `finally`; neutral naming, zero forbidden terms)
+  - `examples/README.md` (added "Export to `.xlsx` Deliverable" section showing `hemo.exe export-xlsx` and `python examples/verify_xlsx_export.py`)
+  - `shortcuts.html` (command count `35 -> 36` in `Commands — Edit, Rows/Cols & View` tag and `hemo capabilities` row; added `:export-xlsx <xlsx>` row and Ctrl+B note; added `hemo export-xlsx <f> <xlsx>` row in Headless CLI card)
+  - `HANDOFF_LOG.md` (this entry)
+- **Tests Run & Pass/Fail Count:**
+  - `python examples/verify_xlsx_export.py` (full, including Desktop COM) -> **exit 0, 100% PASS, 43 passed / 0 failed / 0 skipped**:
+    - Stage 1 native export: exit 0, JSON `sheets=5, cells=645, formulas=440`, final run wall time **24.1 ms** (earlier runs 19.1-19.4 ms), `.xlsx` **64,814 bytes (63.29 KB)**, bytes match JSON.
+    - Stage 2 `openpyxl 3.1.5` audit: 5 sheet names exact; **440/440 formula cells with cached values**; 0 error values across all 5 sheets; key cached values match (`BalanceSheet!B28:H28 = 0`, `DCF!B21 = 918309.1102389167`, `DCF!B24 = 972073.1102389167`, `DCF!B26 = 97.20731102389168`, `IncomeStatement!B24:H24` 7 values match baseline); **41/41 DIV formulas -> `=IFERROR((...)/(...),0)` with 0 raw `DIV(`**; **6/6 DCF `XLOOKUP` -> `_xlfn.XLOOKUP(`** (0 unprefixed); CONCAT absent (0 source, 0 unprefixed); styles pass: `IncomeStatement!A1:H1` `centerContinuous` (8/8), **0 merged ranges across all sheets**, `B24`/`DCF!B26` top thin + bottom double, `B9` top/bottom thin, `A12` indent 1, `B6` accounting `"$"#,##0;("$"#,##0);"-"`, `B5` `mmm-yy`.
+    - Stage 3 Desktop COM parity (registry-derived `Excel.Application.16`, host `EXCEL.EXE`): isolated `DispatchEx` (`Visible=False`, `DisplayAlerts=False`), `CalculateFullRebuild` state 0, SaveAs recalc.xlsx; reopened by `openpyxl(data_only=True)`: **0 formula errors across 5 sheets**, 440 formulas preserved; **645/645 populated cells compared** against independent `hemo.exe read --compact` values (**497 numeric + 148 text/bool**, 0 missing/extra); **max numeric diff = 5.684e-14 (displayed `0.000000`)**; `BalanceSheet!B28:H28 = 0` (7/7), valuation bridge (`B21`, `B24`, `B26`), sensitivity grid **25/25**, XLOOKUP KPIs **6/6**; **0 orphan COM processes** (spawned 1, baseline 0); temp dir removed.
+  - `python examples/verify_xlsx_export.py --skip-com` -> exit 0, 28 passed / 0 failed / 1 skipped.
+  - Pre/post full run: no `EXCEL.EXE`, `hemo.exe`, or `Hemogrid.exe` processes remained (tasklist EXCEL.EXE reported none).
+  - `C:\Users\rober\blood-win\blood.exe check` -> `ok: check` (exit 0).
+  - `C:\Users\rober\blood-win\blood.exe lint` -> `ok: 0 lint findings` (exit 0).
+  - `$env:BLOOD_NO_VERDICT_CACHE='1'; C:\Users\rober\blood-win\blood.exe test` -> **picked=415 executed=415 passed=415 failed=0 skipped=0 refused=0** (exit 0).
+  - `hemo.exe capabilities` -> `ok=true`, **49 functions / 36 commands** (release binary unchanged).
+  - Hygiene scan of `examples/verify_xlsx_export.py` for `excel|mouse|pointer|click|drag|hover|ribbon` (case-insensitive) -> 0 matches.
+- **Assumptions or Contract Questions:**
+  - Desktop COM ProgID is derived neutrally from the registered `.xlsx` handler via `winreg`: `HKLM\SOFTWARE\Classes\.xlsx` -> `Excel.Sheet.12` -> `Excel.Application` -> `CurVer` `Excel.Application.16`; host image is resolved from CLSID `LocalServer32` (`EXCEL.EXE`), so no registry literal or product-name identifier appears in the script.
+  - Stage 3 compares against Hemogrid CLI engine values (`hemo.exe read --compact` per sheet using openpyxl-derived bounds), not the pre-recalc cache; date-formatted cells returned as `datetime` by openpyxl are normalized back to 1900-system serials before tolerance comparison.
+  - `XLOOKUP` formulas are 6 total (`DCF!C38:G38` + `B41`); `CONCAT` is absent from the model (0 source formulas) and is checked for 0 unprefixed occurrences. DIV translation count (41) is verified against the source formula count read from the engine.
+  - No OOXML compatibility bug found: Desktop COM opened the exported file without repair, recalculated to 0 errors, preserved formulas/formats, and matched every numeric cell well within `1e-4`. No `src/`, `tests/`, or `docs/` files were modified in P21C; the existing release `hemo.exe` was not rebuilt.

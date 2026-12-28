@@ -1,0 +1,1159 @@
+namespace codec
+
+// Pure one-way OOXML .xlsx exporter (PKZIP STORE, deterministic output).
+// No host effects, no I/O, no clock: the caller receives the raw archive bytes.
+
+// ---------------------------------------------------------------------------
+// Small text / byte helpers
+// ---------------------------------------------------------------------------
+
+priv fn xlsx_own(s: str) -> str {
+    std.text.concat(s, "")
+}
+
+priv fn xlsx_push_u64(mut out: str, v: u64) {
+    std.text.push_u64(mut out, v)
+}
+
+priv fn xlsx_push_u32(mut out: str, v: u32) {
+    std.text.push_u64(mut out, v.to_u64())
+}
+
+priv fn xlsx_f64_text(n: f64) -> str {
+    let s: str = ""
+    std.text.push_f64_shortest_compact(mut s, n)
+    s
+}
+
+priv fn xlsx_push_xml_escaped(mut out: str, s: str) {
+    let i: u64 = 0
+    let run_start: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '&' || b == '<' || b == '>' || b == '"' || b == '\'' {
+            if i > run_start {
+                std.text.push(mut out, s[run_start..i])
+            }
+            if b == '&' {
+                std.text.push(mut out, "&amp;")
+            } else if b == '<' {
+                std.text.push(mut out, "&lt;")
+            } else if b == '>' {
+                std.text.push(mut out, "&gt;")
+            } else if b == '"' {
+                std.text.push(mut out, "&quot;")
+            } else {
+                std.text.push(mut out, "&apos;")
+            }
+            run_start = i + 1
+        }
+        i += 1
+    }
+    if run_start < s.len() {
+        std.text.push(mut out, s[run_start..s.len()])
+    }
+}
+
+priv fn xlsx_argb(color: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('F')
+    out.push_byte('F')
+    let start: u64 = if color.len() == 7 && color.byte(0) == '#' { 1 } else { 0 }
+    let i: u64 = start
+    while i < color.len() {
+        let b = color.byte(i)
+        if b >= 97 && b <= 102 {
+            out.push_byte(b - 32)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+// ---------------------------------------------------------------------------
+// Ordering helpers (deterministic sheet/style emission)
+// ---------------------------------------------------------------------------
+
+priv fn xlsx_addr_order(a: model.CellAddr, b: model.CellAddr) -> std.Ordering {
+    let ar: u32 = a.row
+    let br: u32 = b.row
+    if ar < br {
+        .Less
+    } else if ar > br {
+        .Greater
+    } else {
+        let ac: u32 = a.col
+        let bc: u32 = b.col
+        if ac < bc {
+            .Less
+        } else if ac > bc {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+}
+
+priv fn xlsx_sort_addrs(mut xs: Vec<model.CellAddr>) {
+    xs.sort_by { (a: model.CellAddr, b: model.CellAddr) -> std.Ordering => xlsx_addr_order(a, b) }
+}
+
+priv fn xlsx_col_order(a: model.Col, b: model.Col) -> std.Ordering {
+    let x: u32 = a
+    let y: u32 = b
+    if x < y {
+        .Less
+    } else if x > y {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+priv fn xlsx_sort_cols(mut xs: Vec<model.Col>) {
+    xs.sort_by { (a: model.Col, b: model.Col) -> std.Ordering => xlsx_col_order(a, b) }
+}
+
+priv fn xlsx_row_order(a: model.Row, b: model.Row) -> std.Ordering {
+    let x: u32 = a
+    let y: u32 = b
+    if x < y {
+        .Less
+    } else if x > y {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+priv fn xlsx_sort_rows(mut xs: Vec<model.Row>) {
+    xs.sort_by { (a: model.Row, b: model.Row) -> std.Ordering => xlsx_row_order(a, b) }
+}
+
+// ---------------------------------------------------------------------------
+// OOXML formula compatibility translation
+// ---------------------------------------------------------------------------
+
+priv fn xlsx_strip_eq(src: str) -> str {
+    if src.len() > 0 && src.byte(0) == '=' {
+        xlsx_own(src[1..src.len()])
+    } else {
+        xlsx_own(src)
+    }
+}
+
+priv fn xlsx_is_lparen(kind: formula.TokenKind) -> bool {
+    match kind {
+        .LParen => true
+        _ => false
+    }
+}
+
+priv fn xlsx_is_rparen(kind: formula.TokenKind) -> bool {
+    match kind {
+        .RParen => true
+        _ => false
+    }
+}
+
+priv fn xlsx_is_comma(kind: formula.TokenKind) -> bool {
+    match kind {
+        .Comma => true
+        _ => false
+    }
+}
+
+priv fn xlsx_find_close(tokens: Vec<formula.Token>, open_idx: u64, limit: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let k: u64 = open_idx
+    while k < limit {
+        let kind = tokens[k].kind.clone()
+        match kind {
+            .LParen => {
+                depth += 1
+            }
+            .RParen => {
+                if depth > 0 {
+                    depth -= 1
+                }
+                if depth == 0 {
+                    return .Some(k)
+                }
+            }
+            _ => {}
+        }
+        k += 1
+    }
+    .None
+}
+
+priv fn xlsx_split_args(tokens: Vec<formula.Token>, from: u64, to: u64) -> Vec<(u64, u64)> {
+    let args: Vec<(u64, u64)> = []
+    let depth: u64 = 0
+    let arg_start: u64 = from
+    let k: u64 = from
+    while k < to {
+        let kind = tokens[k].kind.clone()
+        if xlsx_is_lparen(kind) {
+            depth += 1
+        } else if match kind.clone() {
+            .RParen => true
+            _ => false
+        } {
+            if depth > 0 {
+                depth -= 1
+            }
+        } else if depth == 0 && xlsx_is_comma(kind) {
+            args.push((arg_start, k))
+            arg_start = k + 1
+        }
+        k += 1
+    }
+    args.push((arg_start, to))
+    args
+}
+
+priv fn xlsx_arg_text(src: str, tokens: Vec<formula.Token>, range: (u64, u64)) -> str {
+    let af: u64 = range.0
+    let at: u64 = range.1
+    if af >= at {
+        return ""
+    }
+    xlsx_tr_span(src, tokens, af, at, tokens[af].start, tokens[at - 1].end)
+}
+
+priv fn xlsx_tr_span(
+    src: str,
+    tokens: Vec<formula.Token>,
+    from: u64,
+    to: u64,
+    raw_start: u64,
+    raw_end: u64,
+) -> str {
+    let out: str = ""
+    if from >= to {
+        if raw_start < raw_end {
+            std.text.push(mut out, src[raw_start..raw_end])
+        }
+        return out
+    }
+    let cursor: u64 = raw_start
+    let i: u64 = from
+    while i < to {
+        let tok = tokens[i]
+        let kind = tok.kind.clone()
+        if tok.start > cursor {
+            std.text.push(mut out, src[cursor..tok.start])
+        }
+        match kind {
+            .Ident(name) => {
+                let handled = false
+                if i + 1 < to && xlsx_is_lparen(tokens[i + 1].kind.clone()) {
+                    match xlsx_find_close(tokens, i + 1, to) {
+                        .Some(close_idx) => {
+                            if name == "DIV" {
+                                let args = xlsx_split_args(tokens, i + 2, close_idx)
+                                if args.len() == 2 || args.len() == 3 {
+                                    let a0: str = xlsx_arg_text(src, tokens, args[0])
+                                    let a1: str = xlsx_arg_text(src, tokens, args[1])
+                                    let fb: str = if args.len() == 3 {
+                                        xlsx_arg_text(src, tokens, args[2])
+                                    } else {
+                                        xlsx_own("0")
+                                    }
+                                    std.text.push(mut out, "IFERROR((")
+                                    std.text.push(mut out, a0)
+                                    std.text.push(mut out, ")/(")
+                                    std.text.push(mut out, a1)
+                                    std.text.push(mut out, "),")
+                                    std.text.push(mut out, fb)
+                                    std.text.push(mut out, ")")
+                                    cursor = tokens[close_idx].end
+                                    i = close_idx + 1
+                                    handled = true
+                                }
+                            } else if name == "XLOOKUP" || name == "CONCAT" {
+                                if name == "XLOOKUP" {
+                                    std.text.push(mut out, "_xlfn.XLOOKUP")
+                                } else {
+                                    std.text.push(mut out, "_xlfn.CONCAT")
+                                }
+                                std.text.push(mut out, src[tok.end..tokens[i + 1].end])
+                                let inner: str = xlsx_tr_span(
+                                    src,
+                                    tokens,
+                                    i + 2,
+                                    close_idx,
+                                    tokens[i + 1].end,
+                                    tokens[close_idx].start,
+                                )
+                                std.text.push(mut out, inner)
+                                std.text.push(mut out, src[tokens[close_idx].start..tokens[close_idx].end])
+                                cursor = tokens[close_idx].end
+                                i = close_idx + 1
+                                handled = true
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+                if !handled {
+                    std.text.push(mut out, src[tok.start..tok.end])
+                    cursor = tok.end
+                    i += 1
+                }
+            }
+            .Error(code) => {
+                if code == model.ErrorCode.Circ {
+                    std.text.push(mut out, "#REF!")
+                } else {
+                    std.text.push(mut out, src[tok.start..tok.end])
+                }
+                cursor = tok.end
+                i += 1
+            }
+            _ => {
+                std.text.push(mut out, src[tok.start..tok.end])
+                cursor = tok.end
+                i += 1
+            }
+        }
+    }
+    if raw_end > cursor {
+        std.text.push(mut out, src[cursor..raw_end])
+    }
+    out
+}
+
+priv fn xlsx_formula_text(src: str) -> str {
+    let parsed: bool = match formula.parse_formula(src) {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+    if !parsed {
+        return xlsx_strip_eq(src)
+    }
+    match formula.tokenize(src) {
+        .Ok(tokens) => {
+            if tokens.len() == 0 {
+                return ""
+            }
+            let from: u64 = 0
+            let raw_start: u64 = 0
+            match tokens[0].kind.clone() {
+                .Eq => {
+                    from = 1
+                    raw_start = tokens[0].end
+                }
+                _ => {}
+            }
+            let to: u64 = tokens.len() - 1
+            if from >= to {
+                return ""
+            }
+            xlsx_tr_span(src, tokens, from, to, raw_start, src.len())
+        }
+        .Err(_) => xlsx_strip_eq(src)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Number formats and style table
+// ---------------------------------------------------------------------------
+
+priv fn xlsx_push_zeros(mut out: str, d: u8) {
+    let i: u8 = 0
+    while i < d {
+        std.text.push(mut out, "0")
+        i += 1
+    }
+}
+
+priv fn xlsx_numfmt_code(fmt: model.NumberFormat) -> Option<str> {
+    match fmt {
+        .General => .None
+        .Percent => .None
+        .Number(d) => {
+            let s: str = "0"
+            if d > 0 {
+                std.text.push(mut s, ".")
+                xlsx_push_zeros(mut s, d)
+            }
+            .Some(s)
+        }
+        .Currency => .Some("\"$\"#,##0.00;-\"$\"#,##0.00;\"$\"0.00")
+        .PercentDec(d) => {
+            let s: str = "0"
+            if d > 0 {
+                std.text.push(mut s, ".")
+                xlsx_push_zeros(mut s, d)
+            }
+            std.text.push(mut s, "%")
+            .Some(s)
+        }
+        .Accounting(d) => {
+            let s: str = "\"$\"#,##0"
+            if d > 0 {
+                std.text.push(mut s, ".")
+                xlsx_push_zeros(mut s, d)
+            }
+            std.text.push(mut s, ";(\"$\"#,##0")
+            if d > 0 {
+                std.text.push(mut s, ".")
+                xlsx_push_zeros(mut s, d)
+            }
+            std.text.push(mut s, ");\"-\"")
+            .Some(s)
+        }
+        .Comma(d) => {
+            let s: str = "#,##0"
+            if d > 0 {
+                std.text.push(mut s, ".")
+                xlsx_push_zeros(mut s, d)
+            }
+            std.text.push(mut s, ";(")
+            std.text.push(mut s, "#,##0")
+            if d > 0 {
+                std.text.push(mut s, ".")
+                xlsx_push_zeros(mut s, d)
+            }
+            std.text.push(mut s, ");\"-\"")
+            .Some(s)
+        }
+        .DateIso => .Some("yyyy-mm-dd")
+        .DateUs => .Some("mm/dd/yyyy")
+        .DateMy => .Some("mmm-yy")
+    }
+}
+
+priv fn xlsx_border_id(preset: model.BorderPreset) -> u32 {
+    match preset {
+        .None => 0
+        .Top => 1
+        .Bottom => 2
+        .Subtotal => 3
+        .Total => 4
+    }
+}
+
+priv fn xlsx_style_at(wb: model.Workbook, idx: u64) -> model.Style {
+    match wb.style_table.get_cloned(idx) {
+        .Some(s) => s
+        .None => model.Style.default()
+    }
+}
+
+priv fn xlsx_styles_xml(wb: model.Workbook) -> str {
+    let raw_count: u64 = wb.style_table.len()
+    let n: u64 = if raw_count == 0 { 1 } else { raw_count }
+
+    let num_fmt_ids: Vec<u32> = []
+    let font_ids: Vec<u32> = []
+    let fill_ids: Vec<u32> = []
+    let border_ids: Vec<u32> = []
+
+    let custom_fmt_ids: Vec<u32> = []
+    let custom_fmt_codes: Vec<str> = []
+    let fmt_lookup: Map<str, u32> = Map.new()
+
+    let font_xmls: Vec<str> = []
+    font_xmls.push(std.text.concat("<font><name val=\"Calibri\"/><sz val=\"11\"/></font>", ""))
+    let font_lookup: Map<str, u32> = Map.new()
+
+    let fill_xmls: Vec<str> = []
+    fill_xmls.push(std.text.concat("<fill><patternFill patternType=\"none\"/></fill>", ""))
+    fill_xmls.push(std.text.concat("<fill><patternFill patternType=\"gray125\"/></fill>", ""))
+    let fill_lookup: Map<str, u32> = Map.new()
+
+    let si: u64 = 0
+    while si < n {
+        let st: model.Style = xlsx_style_at(wb, si)
+
+        // Number format id.
+        let nfid: u32 = 0
+        match xlsx_numfmt_code(st.num_fmt) {
+            .Some(code) => {
+                match fmt_lookup.lookup(code) {
+                    .Some(existing) => {
+                        nfid = existing
+                    }
+                    .None => {
+                        let new_id: u32 = 164u32 + custom_fmt_ids.len().to_u32()
+                        custom_fmt_ids.push(new_id)
+                        custom_fmt_codes.push(code.clone())
+                        fmt_lookup.insert(code.clone(), new_id)
+                        nfid = new_id
+                    }
+                }
+            }
+            .None => {
+                match st.num_fmt {
+                    .Percent => {
+                        nfid = 10u32
+                    }
+                    _ => {
+                        nfid = 0u32
+                    }
+                }
+            }
+        }
+        num_fmt_ids.push(nfid)
+
+        // Font id.
+        let fid: u32 = 0
+        let fg_opt: Option<str> = st.fg.clone()
+        let fg_none = match fg_opt {
+            .Some(_) => false
+            .None => true
+        }
+        if st.bold || st.italic || !fg_none {
+            let fx: str = "<font><name val=\"Calibri\"/><sz val=\"11\"/>"
+            if st.bold {
+                std.text.push(mut fx, "<b/>")
+            }
+            if st.italic {
+                std.text.push(mut fx, "<i/>")
+            }
+            match st.fg.clone() {
+                .Some(color) => {
+                    std.text.push(mut fx, "<color rgb=\"")
+                    let argb: str = xlsx_argb(color)
+                    std.text.push(mut fx, argb)
+                    std.text.push(mut fx, "\"/>")
+                }
+                .None => {}
+            }
+            std.text.push(mut fx, "</font>")
+            match font_lookup.lookup(fx) {
+                .Some(existing) => {
+                    fid = existing
+                }
+                .None => {
+                    let new_id: u32 = font_xmls.len().to_u32()
+                    font_xmls.push(fx.clone())
+                    font_lookup.insert(fx.clone(), new_id)
+                    fid = new_id
+                }
+            }
+        }
+        font_ids.push(fid)
+
+        // Fill id.
+        let flid: u32 = 0
+        match st.fill.clone() {
+            .Some(color) => {
+                let argb: str = xlsx_argb(color)
+                match fill_lookup.lookup(argb) {
+                    .Some(existing) => {
+                        flid = existing
+                    }
+                    .None => {
+                        let new_id: u32 = fill_xmls.len().to_u32()
+                        let fx: str = "<fill><patternFill patternType=\"solid\"><fgColor rgb=\""
+                        std.text.push(mut fx, argb)
+                        std.text.push(mut fx, "\"/></patternFill></fill>")
+                        fill_xmls.push(fx.clone())
+                        fill_lookup.insert(argb.clone(), new_id)
+                        flid = new_id
+                    }
+                }
+            }
+            .None => {}
+        }
+        fill_ids.push(flid)
+
+        border_ids.push(xlsx_border_id(st.border))
+        si += 1
+    }
+
+    let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+    std.text.push(mut out, "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
+
+    if custom_fmt_ids.len() > 0 {
+        std.text.push(mut out, "<numFmts count=\"")
+        xlsx_push_u64(mut out, custom_fmt_ids.len())
+        std.text.push(mut out, "\">")
+        let fi: u64 = 0
+        while fi < custom_fmt_ids.len() {
+            std.text.push(mut out, "<numFmt numFmtId=\"")
+            xlsx_push_u32(mut out, custom_fmt_ids[fi])
+            std.text.push(mut out, "\" formatCode=\"")
+            xlsx_push_xml_escaped(mut out, custom_fmt_codes[fi].clone())
+            std.text.push(mut out, "\"/>")
+            fi += 1
+        }
+        std.text.push(mut out, "</numFmts>")
+    }
+
+    std.text.push(mut out, "<fonts count=\"")
+    xlsx_push_u64(mut out, font_xmls.len())
+    std.text.push(mut out, "\">")
+    let fi2: u64 = 0
+    while fi2 < font_xmls.len() {
+        std.text.push(mut out, font_xmls[fi2].clone())
+        fi2 += 1
+    }
+    std.text.push(mut out, "</fonts>")
+
+    std.text.push(mut out, "<fills count=\"")
+    xlsx_push_u64(mut out, fill_xmls.len())
+    std.text.push(mut out, "\">")
+    let fi3: u64 = 0
+    while fi3 < fill_xmls.len() {
+        std.text.push(mut out, fill_xmls[fi3].clone())
+        fi3 += 1
+    }
+    std.text.push(mut out, "</fills>")
+
+    std.text.push(mut out, "<borders count=\"5\">")
+    std.text.push(mut out, "<border><left/><right/><top/><bottom/><diagonal/></border>")
+    std.text.push(mut out, "<border><left/><right/><top style=\"thin\"><color auto=\"1\"/></top><bottom/><diagonal/></border>")
+    std.text.push(mut out, "<border><left/><right/><top/><bottom style=\"thin\"><color auto=\"1\"/></bottom><diagonal/></border>")
+    std.text.push(mut out, "<border><left/><right/><top style=\"thin\"><color auto=\"1\"/></top><bottom style=\"thin\"><color auto=\"1\"/></bottom><diagonal/></border>")
+    std.text.push(mut out, "<border><left/><right/><top style=\"thin\"><color auto=\"1\"/></top><bottom style=\"double\"><color auto=\"1\"/></bottom><diagonal/></border>")
+    std.text.push(mut out, "</borders>")
+
+    std.text.push(mut out, "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>")
+
+    std.text.push(mut out, "<cellXfs count=\"")
+    xlsx_push_u64(mut out, n)
+    std.text.push(mut out, "\">")
+    si = 0
+    while si < n {
+        let st: model.Style = xlsx_style_at(wb, si)
+        std.text.push(mut out, "<xf numFmtId=\"")
+        xlsx_push_u32(mut out, num_fmt_ids[si])
+        std.text.push(mut out, "\" fontId=\"")
+        xlsx_push_u32(mut out, font_ids[si])
+        std.text.push(mut out, "\" fillId=\"")
+        xlsx_push_u32(mut out, fill_ids[si])
+        std.text.push(mut out, "\" borderId=\"")
+        xlsx_push_u32(mut out, border_ids[si])
+        std.text.push(mut out, "\" xfId=\"0\"")
+
+        let horiz: str = ""
+        let has_horiz = false
+        match st.align {
+            .Auto => {}
+            .Left => {
+                horiz = xlsx_own("left")
+                has_horiz = true
+            }
+            .Center => {
+                horiz = xlsx_own("center")
+                has_horiz = true
+            }
+            .Right => {
+                horiz = xlsx_own("right")
+                has_horiz = true
+            }
+            .CenterAcross => {
+                horiz = xlsx_own("centerContinuous")
+                has_horiz = true
+            }
+        }
+        let indent_val: u32 = st.indent.to_u32()
+        if has_horiz || indent_val > 0 {
+            std.text.push(mut out, " applyAlignment=\"1\"><alignment")
+            if has_horiz {
+                std.text.push(mut out, " horizontal=\"")
+                std.text.push(mut out, horiz)
+                std.text.push(mut out, "\"")
+            }
+            if indent_val > 0 {
+                std.text.push(mut out, " indent=\"")
+                xlsx_push_u32(mut out, indent_val)
+                std.text.push(mut out, "\"")
+            }
+            std.text.push(mut out, "/></xf>")
+        } else {
+            std.text.push(mut out, "/>")
+        }
+        si += 1
+    }
+    std.text.push(mut out, "</cellXfs>")
+    std.text.push(mut out, "<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>")
+    std.text.push(mut out, "</styleSheet>")
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Worksheet XML
+// ---------------------------------------------------------------------------
+
+priv fn xlsx_sheet_id(index: u64) -> model.SheetId {
+    match model.SheetId.check(index.to_u32()) {
+        .Some(v) => v
+        .None => {
+            let z: model.SheetId = 0
+            z
+        }
+    }
+}
+
+priv fn xlsx_error_code(e: model.ErrorCode) -> str {
+    match e {
+        .Div0 => xlsx_own("#DIV/0!")
+        .Value => xlsx_own("#VALUE!")
+        .Ref => xlsx_own("#REF!")
+        .Name => xlsx_own("#NAME?")
+        .Num => xlsx_own("#NUM!")
+        .Na => xlsx_own("#N/A")
+        .Circ => xlsx_own("#REF!")
+    }
+}
+
+priv fn xlsx_write_cell(
+    mut out: str,
+    wb: model.Workbook,
+    sheet: model.Sheet,
+    sheet_id: model.SheetId,
+    values: Map<model.CellKey, model.Value>,
+    addr: model.CellAddr,
+) {
+    let input: model.CellInput = match sheet.inputs.get_cloned(addr) {
+        .Some(v) => v
+        .None => model.CellInput.Empty
+    }
+    let sid_val: u32 = match sheet.styles.lookup(addr) {
+        .Some(s) => {
+            let x: u32 = s
+            x
+        }
+        .None => 0u32
+    }
+    let addr_text: str = model.format_cell_addr(addr)
+
+    match input {
+        .Empty => {
+            std.text.push(mut out, "<c r=\"")
+            std.text.push(mut out, addr_text)
+            std.text.push(mut out, "\" s=\"")
+            xlsx_push_u32(mut out, sid_val)
+            std.text.push(mut out, "\"/>")
+        }
+        .Text(t) => {
+            std.text.push(mut out, "<c r=\"")
+            std.text.push(mut out, addr_text)
+            std.text.push(mut out, "\" t=\"inlineStr\" s=\"")
+            xlsx_push_u32(mut out, sid_val)
+            std.text.push(mut out, "\"><is><t xml:space=\"preserve\">")
+            xlsx_push_xml_escaped(mut out, t)
+            std.text.push(mut out, "</t></is></c>")
+        }
+        .Number(n) => {
+            std.text.push(mut out, "<c r=\"")
+            std.text.push(mut out, addr_text)
+            std.text.push(mut out, "\" s=\"")
+            xlsx_push_u32(mut out, sid_val)
+            std.text.push(mut out, "\"><v>")
+            std.text.push_f64_shortest_compact(mut out, n)
+            std.text.push(mut out, "</v></c>")
+        }
+        .Bool(b) => {
+            std.text.push(mut out, "<c r=\"")
+            std.text.push(mut out, addr_text)
+            std.text.push(mut out, "\" t=\"b\" s=\"")
+            xlsx_push_u32(mut out, sid_val)
+            std.text.push(mut out, "\"><v>")
+            if b {
+                std.text.push(mut out, "1")
+            } else {
+                std.text.push(mut out, "0")
+            }
+            std.text.push(mut out, "</v></c>")
+        }
+        .Formula(src) => {
+            let translated: str = xlsx_formula_text(src)
+            let key = model.CellKey { sheet: sheet_id, addr: addr }
+            let cached: model.Value = match values.get_cloned(key) {
+                .Some(v) => v
+                .None => model.Value.Empty
+            }
+            let t_attr: str = ""
+            let val_text: str = ""
+            let has_val = false
+            match cached {
+                .Empty => {}
+                .Number(n) => {
+                    has_val = true
+                    val_text = xlsx_f64_text(n)
+                }
+                .Text(s) => {
+                    t_attr = xlsx_own("str")
+                    has_val = true
+                    val_text = s
+                }
+                .Bool(b) => {
+                    t_attr = xlsx_own("b")
+                    has_val = true
+                    val_text = if b { xlsx_own("1") } else { xlsx_own("0") }
+                }
+                .Error(e) => {
+                    t_attr = xlsx_own("e")
+                    has_val = true
+                    val_text = xlsx_error_code(e)
+                }
+            }
+
+            std.text.push(mut out, "<c r=\"")
+            std.text.push(mut out, addr_text)
+            std.text.push(mut out, "\"")
+            if t_attr.len() > 0 {
+                std.text.push(mut out, " t=\"")
+                std.text.push(mut out, t_attr)
+                std.text.push(mut out, "\"")
+            }
+            std.text.push(mut out, " s=\"")
+            xlsx_push_u32(mut out, sid_val)
+            std.text.push(mut out, "\"><f>")
+            xlsx_push_xml_escaped(mut out, translated)
+            std.text.push(mut out, "</f>")
+            if has_val {
+                std.text.push(mut out, "<v>")
+                if t_attr == "str" {
+                    xlsx_push_xml_escaped(mut out, val_text)
+                } else {
+                    std.text.push(mut out, val_text)
+                }
+                std.text.push(mut out, "</v>")
+            }
+            std.text.push(mut out, "</c>")
+        }
+    }
+}
+
+priv fn xlsx_sheet_xml(
+    wb: model.Workbook,
+    sheet: model.Sheet,
+    sheet_idx: u64,
+    values: Map<model.CellKey, model.Value>,
+) -> str {
+    let cells: Vec<model.CellAddr> = []
+    for key in sheet.inputs.keys_view() {
+        let non_empty = match sheet.inputs.get_view(key) {
+            .Some(inp) => !(inp is .Empty)
+            .None => false
+        }
+        if non_empty {
+            cells.push(key)
+        }
+    }
+    for key in sheet.styles.keys_view() {
+        let styled = match sheet.styles.lookup(key) {
+            .Some(s) => {
+                let sid32: u32 = s
+                let st: model.Style = xlsx_style_at(wb, sid32.to_u64())
+                st != model.Style.default()
+            }
+            .None => false
+        }
+        if styled {
+            cells.push(key)
+        }
+    }
+    xlsx_sort_addrs(mut cells)
+    let uniq_cells: Vec<model.CellAddr> = []
+    let ci: u64 = 0
+    while ci < cells.len() {
+        if ci == 0 || cells[ci] != cells[ci - 1] {
+            uniq_cells.push(cells[ci])
+        }
+        ci += 1
+    }
+
+    let rows: Vec<model.Row> = []
+    let rci: u64 = 0
+    while rci < uniq_cells.len() {
+        rows.push(uniq_cells[rci].row)
+        rci += 1
+    }
+    for key in sheet.row_heights.keys_view() {
+        rows.push(key)
+    }
+    xlsx_sort_rows(mut rows)
+    let uniq_rows: Vec<model.Row> = []
+    let ri0: u64 = 0
+    while ri0 < rows.len() {
+        if ri0 == 0 || rows[ri0] != rows[ri0 - 1] {
+            uniq_rows.push(rows[ri0])
+        }
+        ri0 += 1
+    }
+
+    let cols: Vec<model.Col> = []
+    for key in sheet.col_widths.keys_view() {
+        cols.push(key)
+    }
+    xlsx_sort_cols(mut cols)
+
+    let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+    std.text.push(mut out, "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
+
+    if cols.len() > 0 {
+        std.text.push(mut out, "<cols>")
+        let wi: u64 = 0
+        while wi < cols.len() {
+            let col_v = cols[wi]
+            match sheet.col_widths.lookup(col_v) {
+                .Some(w) => {
+                    std.text.push(mut out, "<col min=\"")
+                    xlsx_push_u64(mut out, col_v.to_u64() + 1)
+                    std.text.push(mut out, "\" max=\"")
+                    xlsx_push_u64(mut out, col_v.to_u64() + 1)
+                    std.text.push(mut out, "\" width=\"")
+                    xlsx_push_u64(mut out, w.to_u64())
+                    std.text.push(mut out, "\" customWidth=\"1\"/>")
+                }
+                .None => {}
+            }
+            wi += 1
+        }
+        std.text.push(mut out, "</cols>")
+    }
+
+    std.text.push(mut out, "<sheetData>")
+    let sheet_id: model.SheetId = xlsx_sheet_id(sheet_idx)
+    let cell_i: u64 = 0
+    let ri: u64 = 0
+    while ri < uniq_rows.len() {
+        let row_v = uniq_rows[ri]
+        std.text.push(mut out, "<row r=\"")
+        xlsx_push_u64(mut out, row_v.to_u64() + 1)
+        std.text.push(mut out, "\"")
+        match sheet.row_heights.lookup(row_v) {
+            .Some(h) => {
+                std.text.push(mut out, " ht=\"")
+                xlsx_push_u64(mut out, h.to_u64())
+                std.text.push(mut out, "\" customHeight=\"1\"")
+            }
+            .None => {}
+        }
+        std.text.push(mut out, ">")
+        while cell_i < uniq_cells.len() && uniq_cells[cell_i].row == row_v {
+            let addr = uniq_cells[cell_i]
+            xlsx_write_cell(mut out, wb, sheet, sheet_id, values, addr)
+            cell_i += 1
+        }
+        std.text.push(mut out, "</row>")
+        ri += 1
+    }
+    std.text.push(mut out, "</sheetData></worksheet>")
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Package parts
+// ---------------------------------------------------------------------------
+
+priv fn xlsx_content_types_xml(wb: model.Workbook) -> str {
+    let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+    std.text.push(mut out, "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">")
+    std.text.push(mut out, "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>")
+    std.text.push(mut out, "<Default Extension=\"xml\" ContentType=\"application/xml\"/>")
+    std.text.push(mut out, "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>")
+    std.text.push(mut out, "<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>")
+    let si: u64 = 0
+    while si < wb.sheets.len() {
+        std.text.push(mut out, "<Override PartName=\"/xl/worksheets/sheet")
+        xlsx_push_u64(mut out, si + 1)
+        std.text.push(mut out, ".xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>")
+        si += 1
+    }
+    std.text.push(mut out, "</Types>")
+    out
+}
+
+priv fn xlsx_root_rels_xml() -> str {
+    let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+    std.text.push(mut out, "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">")
+    std.text.push(mut out, "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>")
+    std.text.push(mut out, "</Relationships>")
+    out
+}
+
+priv fn xlsx_workbook_xml(wb: model.Workbook) -> str {
+    let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+    std.text.push(mut out, "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">")
+    std.text.push(mut out, "<sheets>")
+    let si: u64 = 0
+    while si < wb.sheets.len() {
+        std.text.push(mut out, "<sheet name=\"")
+        xlsx_push_xml_escaped(mut out, wb.sheets[si].name)
+        std.text.push(mut out, "\" sheetId=\"")
+        xlsx_push_u64(mut out, si + 1)
+        std.text.push(mut out, "\" r:id=\"rId")
+        xlsx_push_u64(mut out, si + 1)
+        std.text.push(mut out, "\"/>")
+        si += 1
+    }
+    std.text.push(mut out, "</sheets></workbook>")
+    out
+}
+
+priv fn xlsx_workbook_rels_xml(wb: model.Workbook) -> str {
+    let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+    std.text.push(mut out, "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">")
+    let si: u64 = 0
+    while si < wb.sheets.len() {
+        std.text.push(mut out, "<Relationship Id=\"rId")
+        xlsx_push_u64(mut out, si + 1)
+        std.text.push(mut out, "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet")
+        xlsx_push_u64(mut out, si + 1)
+        std.text.push(mut out, ".xml\"/>")
+        si += 1
+    }
+    std.text.push(mut out, "<Relationship Id=\"rId")
+    xlsx_push_u64(mut out, wb.sheets.len() + 1)
+    std.text.push(mut out, "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>")
+    std.text.push(mut out, "</Relationships>")
+    out
+}
+
+// ---------------------------------------------------------------------------
+// PKZIP STORE packaging with deterministic CRC-32 and timestamps
+// ---------------------------------------------------------------------------
+
+priv struct XlsxZipEntry {
+    name: str
+    data: Vec<u8>
+}
+
+priv fn xlsx_crc32(data: [u8]) -> u32 {
+    let crc: u32 = 0xFFFFFFFFu32
+    let i: u64 = 0
+    let n: u64 = data.len
+    while i < n {
+        let b: u32 = data[i].to_u32()
+        crc = crc ^ b
+        let bit: u8 = 0
+        while bit < 8 {
+            if (crc & 1u32) != 0u32 {
+                crc = (crc >> 1u32) ^ 0xEDB88320u32
+            } else {
+                crc = crc >> 1u32
+            }
+            bit += 1
+        }
+        i += 1
+    }
+    crc ^ 0xFFFFFFFFu32
+}
+
+priv fn xlsx_zip_store(entries: Vec<XlsxZipEntry>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let offsets: Vec<u32> = []
+    let crcs: Vec<u32> = []
+    let sizes: Vec<u32> = []
+    let n: u64 = entries.len()
+    let i: u64 = 0
+    while i < n {
+        let name_bytes: Vec<u8> = std.bytes.of_str(entries[i].name)
+        let data: Vec<u8> = entries[i].data.clone()
+        let crc: u32 = xlsx_crc32(data.clone())
+        let size: u32 = data.len().to_u32()
+        let name_len: u16 = name_bytes.len().to_u16()
+        let offset: u32 = out.len().to_u32()
+        offsets.push(offset)
+        crcs.push(crc)
+        sizes.push(size)
+
+        out.push_u32_le(0x04034b50u32)
+        out.push_u16_le(20u16)
+        out.push_u16_le(0u16)
+        out.push_u16_le(0u16)
+        out.push_u16_le(0u16)
+        out.push_u16_le(0x5421u16)
+        out.push_u32_le(crc)
+        out.push_u32_le(size)
+        out.push_u32_le(size)
+        out.push_u16_le(name_len)
+        out.push_u16_le(0u16)
+        out.push_bytes(name_bytes)
+        out.push_bytes(data)
+        i += 1
+    }
+
+    let cd_offset: u32 = out.len().to_u32()
+    i = 0
+    while i < n {
+        let name_bytes: Vec<u8> = std.bytes.of_str(entries[i].name)
+        let name_len: u16 = name_bytes.len().to_u16()
+        out.push_u32_le(0x02014b50u32)
+        out.push_u16_le(20u16)
+        out.push_u16_le(20u16)
+        out.push_u16_le(0u16)
+        out.push_u16_le(0u16)
+        out.push_u16_le(0u16)
+        out.push_u16_le(0x5421u16)
+        out.push_u32_le(crcs[i])
+        out.push_u32_le(sizes[i])
+        out.push_u32_le(sizes[i])
+        out.push_u16_le(name_len)
+        out.push_u16_le(0u16)
+        out.push_u16_le(0u16)
+        out.push_u16_le(0u16)
+        out.push_u16_le(0u16)
+        out.push_u32_le(0u32)
+        out.push_u32_le(offsets[i])
+        out.push_bytes(name_bytes)
+        i += 1
+    }
+
+    let cd_size: u32 = out.len().to_u32() - cd_offset
+    let count: u16 = n.to_u16()
+    out.push_u32_le(0x06054b50u32)
+    out.push_u16_le(0u16)
+    out.push_u16_le(0u16)
+    out.push_u16_le(count)
+    out.push_u16_le(count)
+    out.push_u32_le(cd_size)
+    out.push_u32_le(cd_offset)
+    out.push_u16_le(0u16)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// ---------------------------------------------------------------------------
+// Public exporter
+// ---------------------------------------------------------------------------
+
+/// Export a workbook as a deterministic OOXML `.xlsx` archive using STORE entries.
+/// `values` supplies cached calculated values keyed by sheet and address.
+pub fn export_xlsx(wb: model.Workbook, values: Map<model.CellKey, model.Value>) -> Vec<u8> {
+    let entries: Vec<XlsxZipEntry> = []
+    entries.push(XlsxZipEntry {
+        name: xlsx_own("[Content_Types].xml")
+        data: std.bytes.of_str(xlsx_content_types_xml(wb))
+    })
+    entries.push(XlsxZipEntry {
+        name: xlsx_own("_rels/.rels")
+        data: std.bytes.of_str(xlsx_root_rels_xml())
+    })
+    entries.push(XlsxZipEntry {
+        name: xlsx_own("xl/workbook.xml")
+        data: std.bytes.of_str(xlsx_workbook_xml(wb))
+    })
+    entries.push(XlsxZipEntry {
+        name: xlsx_own("xl/_rels/workbook.xml.rels")
+        data: std.bytes.of_str(xlsx_workbook_rels_xml(wb))
+    })
+    entries.push(XlsxZipEntry {
+        name: xlsx_own("xl/styles.xml")
+        data: std.bytes.of_str(xlsx_styles_xml(wb))
+    })
+    let si: u64 = 0
+    while si < wb.sheets.len() {
+        let part_name: str = "xl/worksheets/sheet"
+        std.text.push_u64(mut part_name, si + 1)
+        std.text.push(mut part_name, ".xml")
+        let sheet_xml: str = xlsx_sheet_xml(wb, wb.sheets[si], si, values)
+        entries.push(XlsxZipEntry {
+            name: part_name
+            data: std.bytes.of_str(sheet_xml)
+        })
+        si += 1
+    }
+    xlsx_zip_store(entries)
+}

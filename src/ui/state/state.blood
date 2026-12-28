@@ -1851,6 +1851,7 @@ pub fn key_help_entries() -> Vec<HelpEntry> {
     xs.push(HelpEntry { category: .Commands, keys: "Help: typing / Backspace", description: "Filter key reference entries" })
     xs.push(HelpEntry { category: .Commands, keys: "Help: Esc", description: "Close key reference overlay" })
     xs.push(HelpEntry { category: .Commands, keys: ":docs [shortcuts|functions]", description: "Open HTML guide in browser" })
+    xs.push(HelpEntry { category: .Commands, keys: ":export-xlsx <xlsx>", description: "Export workbook as an OOXML .xlsx deliverable" })
     xs.push(HelpEntry { category: .Commands, keys: "Help: Ctrl+o", description: "Open shortcuts.html in browser" })
     xs.push(HelpEntry { category: .Commands, keys: "Help: Ctrl+f", description: "Open functions.html in browser" })
     xs

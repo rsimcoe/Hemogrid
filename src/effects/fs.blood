@@ -10,6 +10,8 @@ pub service FileSystem default RealFileSystem {
     fn load_text(path: str) -> Result<LoadedText, model.Diagnostic>
     /// Atomically replace `path` with UTF-8 `content` and return its new revision.
     fn write_atomic(path: str, content: str) -> Result<FileRevision, model.Diagnostic>
+    /// Atomically write raw bytes to `path` and return the number of bytes written.
+    fn write_bytes_atomic(path: str, data: Vec<u8>) -> Result<u64, model.Diagnostic>
     /// Current revision token (hash + size + mtime) for `path`.
     fn stat_revision(path: str) -> Result<FileRevision, model.Diagnostic>
     /// Whether anything exists at `path`.
@@ -146,6 +148,38 @@ priv fn real_write_atomic(file_path: str, content: str) -> Result<FileRevision, 
     }
 }
 
+priv fn real_write_bytes_atomic(file_path: str, data: Vec<u8>) -> Result<u64, model.Diagnostic> needs { std.sys.Fs } {
+    let tmp_path: str = temp_sibling_path(file_path)
+    let total: u64 = data.len()
+    let wrote: Result<(), model.Diagnostic> = try {
+        write_temp_file(tmp_path, data)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, path } => .Err(io_diag("writing a temporary file", kind, path, file_path))
+    }
+    match wrote {
+        .Err(d) => {
+            let _removed = remove_quiet(tmp_path)
+            .Err(d)
+        }
+        .Ok(_) => {
+            let renamed: Result<(), model.Diagnostic> = try {
+                std.sys.Fs.rename(tmp_path, file_path)?
+                .Ok(())
+            } catch {
+                std.sys.IoError { kind, path } => .Err(io_diag("replacing a file", kind, path, file_path))
+            }
+            match renamed {
+                .Err(d) => {
+                    let _removed = remove_quiet(tmp_path)
+                    .Err(d)
+                }
+                .Ok(_) => .Ok(total)
+            }
+        }
+    }
+}
+
 /// Real host-backed FileSystem provider.
 /// Atomic writes create an exclusive temp file in the same directory, flush it,
 /// close it before rename, and atomically rename/replace the target.
@@ -160,6 +194,10 @@ pub layer RealFileSystem: FileSystem needs { std.sys.Fs } {
 
     fn write_atomic(path: str, content: str) -> Result<FileRevision, model.Diagnostic> {
         real_write_atomic(path, content)
+    }
+
+    fn write_bytes_atomic(path: str, data: Vec<u8>) -> Result<u64, model.Diagnostic> {
+        real_write_bytes_atomic(path, data)
     }
 
     fn stat_revision(path: str) -> Result<FileRevision, model.Diagnostic> {
@@ -198,6 +236,11 @@ pub fn load_text(path: str) -> Result<LoadedText, model.Diagnostic> needs { File
 /// Atomically replace `path` with `content` and return the new revision.
 pub fn write_atomic(path: str, content: str) -> Result<FileRevision, model.Diagnostic> needs { FileSystem } {
     FileSystem.write_atomic(path, content)
+}
+
+/// Atomically write raw bytes to `path` and return the number of bytes written.
+pub fn write_bytes_atomic(path: str, data: Vec<u8>) -> Result<u64, model.Diagnostic> needs { FileSystem } {
+    FileSystem.write_bytes_atomic(path, data)
 }
 
 /// Unconditionally (but atomically) write `content` to `path`.

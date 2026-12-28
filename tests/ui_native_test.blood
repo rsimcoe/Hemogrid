@@ -1303,6 +1303,7 @@ test "native app: top menu bar opens with Alt/F10, navigates, toggles gridlines,
         assert file_text.contains("Import CSV")
         assert file_text.contains("Export CSV")
         assert file_text.contains("Quit")
+        assert file_text.contains("Export XLSX...")
 
         // Down/Up and j/k move items with wrapping.
         let seq_down1 = [key_input(.Down)]
@@ -1346,7 +1347,7 @@ test "native app: top menu bar opens with Alt/F10, navigates, toggles gridlines,
             w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
         }
         app_step(mut w, state, mut sh)
-        assert state.menu.index == 5
+        assert state.menu.index == 6
         let seq_down_wrap = [key_input(.Down)]
         for ev in seq_down_wrap {
             w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
@@ -1474,6 +1475,27 @@ test "native app: top menu bar opens with Alt/F10, navigates, toggles gridlines,
         app_step(mut w, state, mut sh)
         assert !state.menu.open
         assert state.ui.mode == .Normal
+    }
+}
+
+test "native app: File menu appends Export XLSX... preserving existing indices and prefills command" {
+    provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
+        assert menu_item_count(.File) == 7
+        assert menu_item_label(.File, 0, true) == "Open"
+        assert menu_item_label(.File, 1, true) == "Save"
+        assert menu_item_label(.File, 2, true) == "Save As"
+        assert menu_item_label(.File, 3, true) == "Import CSV"
+        assert menu_item_label(.File, 4, true) == "Export CSV"
+        assert menu_item_label(.File, 5, true) == "Quit"
+        assert menu_item_label(.File, 6, true) == "Export XLSX..."
+
+        let state = AppState.from_ui(seed_basic())
+        activate_menu_item(mut state.ui, .File, 6)
+        assert state.ui.mode == .Command
+        assert state.ui.command_buffer == "export-xlsx "
+        assert state.ui.command_cursor == 12u64
+        assert state.ui.completion_candidates.len() == 0
+        assert state.ui.session.dirty == false
     }
 }
 
@@ -2395,6 +2417,24 @@ test "native: command_browse_spec maps file commands to dialog requests" {
         }
         .None => assert false
     }
+    match command_browse_spec("export-xlsx ", cur.clone()) {
+        .Some(spec) => {
+            assert spec.0 == "export-xlsx "
+            assert spec.1.kind == .Save
+            assert spec.1.title == "Export XLSX Deliverable"
+            assert spec.1.default_path == .Some("cur.grid")
+            assert spec.1.filter_label == "Spreadsheet Workbooks"
+            assert spec.1.filter_ext == "xlsx"
+        }
+        .None => assert false
+    }
+    match command_browse_spec("export-xlsx deliverable.xlsx", .None) {
+        .Some(spec) => {
+            assert spec.0 == "export-xlsx "
+            assert spec.1.default_path == .Some("deliverable.xlsx")
+        }
+        .None => assert false
+    }
     assert command_browse_spec("gridlines", cur.clone()).is_none()
     assert command_browse_spec("sheet-new", cur.clone()).is_none()
     assert command_browse_spec("", cur.clone()).is_none()
@@ -2559,7 +2599,7 @@ test "native app: ctrl+b browses path into command bar, saves through MockFs and
         }
         app_step(mut w, state, mut sh)
         assert state.ui.command_buffer == "gridlines"
-        assert state.ui.status_message == "Ctrl+B browse is available for :w, :e, :import, and :export"
+        assert state.ui.status_message == "Ctrl+B browse is available for :w, :e, :import, :export, and :export-xlsx"
         assert state.ui.status_level == .Info
         assert effects.MockFileDialog.request_count() == 3
     }
@@ -2616,7 +2656,7 @@ test "native app: Help drawer renders opaque Concept B columns, header count and
         assert text.contains("SHEETS & VIEW")
         assert text.contains("COMMANDS & MODES")
         assert text.contains("Ctrl+O")
-        assert text.contains("49 / 49")
+        assert text.contains("50 / 50")
         assert text.contains("more (filter)")
 
         let drawer_id = ui.key("root").child("help-drawer")
@@ -2637,7 +2677,7 @@ test "native app: Help drawer renders opaque Concept B columns, header count and
         app_step(mut w, state, mut sh)
         let filtered = decl_text(w)
         assert filtered.contains("NAVIGATION")
-        assert filtered.contains("3 / 49")
+        assert filtered.contains("3 / 50")
         assert filtered.contains("EDITING & VISUAL")
         assert filtered.contains("SHEETS & VIEW")
         assert !filtered.contains("COMMANDS & MODES")
@@ -2651,7 +2691,7 @@ test "native app: Help drawer renders opaque Concept B columns, header count and
         app_step(mut w, state, mut sh)
         let empty = decl_text(w)
         assert empty.contains("No matching shortcuts — press Backspace to clear or Ctrl+O to open shortcuts.html")
-        assert empty.contains("0 / 49")
+        assert empty.contains("0 / 50")
     }
 }
 

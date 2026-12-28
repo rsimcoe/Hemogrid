@@ -188,9 +188,9 @@ test "commands: parser handles colon, quotes, escapes and rejects malformed synt
 
 test "commands: registry metadata is complete, unique and has every MVP command" {
     let all = registry()
-    assert all.len() == 35
+    assert all.len() == 36
     let names = command_names()
-    assert names.len() == 35
+    assert names.len() == 36
 
     // No duplicate names.
     for i in 0..names.len() {
@@ -212,7 +212,7 @@ test "commands: registry metadata is complete, unique and has every MVP command"
     }
 
     let expected: Vec<str> = [
-        "w", "w!", "e", "e!", "q", "q!", "import", "export", "goto", "set", "clear", "copy", "paste",
+        "w", "w!", "e", "e!", "q", "q!", "import", "export", "export-xlsx", "goto", "set", "clear", "copy", "paste",
         "undo", "redo", "format", "width", "height", "inspect", "explain", "help", "gridlines",
         "freeze", "unfreeze", "docs",
         "sheet", "sheet-new", "sheet-rename", "sheet-delete", "sheet-next", "sheet-prev",
@@ -226,7 +226,7 @@ test "commands: registry metadata is complete, unique and has every MVP command"
 
 test "commands: help and help_text return structured command documentation" {
     let all = help(.None)?
-    assert all.len() == 35
+    assert all.len() == 36
 
     let one = help(.Some("format"))?
     assert one.len() == 1
@@ -251,7 +251,7 @@ test "commands: help and help_text return structured command documentation" {
 
 test "commands: complete offers command names and argument tokens" {
     let all = complete("")
-    assert all.len() == 35
+    assert all.len() == 36
     assert cs_has(all, "format")
     assert cs_has(all, "w!")
     assert cs_has(all, "sheet")
@@ -280,7 +280,7 @@ test "commands: complete offers command names and argument tokens" {
     assert !cs_has(help_go, "format")
 
     let help_all = complete("help ")
-    assert help_all.len() == 35
+    assert help_all.len() == 36
 
     let bold_or_border = complete("format A1 b")
     assert bold_or_border.len() == 6
@@ -354,7 +354,7 @@ test "commands: help command payload lists commands and single command details" 
         let res = execute(mut s, "help")
         assert res.diagnostics.len() == 0
         assert res.mutations_applied == 0
-        assert std.json.Value.len(jget(res.payload, "commands")) == 35
+        assert std.json.Value.len(jget(res.payload, "commands")) == 36
         assert jget_str(res.payload, "text").contains("format <A1|Range> <token>")
 
         let res2 = execute(mut s, "help set")
@@ -588,7 +588,7 @@ test "commands: every registered command rejects extra arguments with E_USAGE" {
             assert res.mutations_applied == 0
         }
         // Required-argument commands reject an empty argument list with E_USAGE.
-        let required: Vec<str> = ["import", "export", "goto", "set", "width", "height", "inspect", "explain"]
+        let required: Vec<str> = ["import", "export", "export-xlsx", "goto", "set", "width", "height", "inspect", "explain"]
         for name in required {
             let res = execute(mut s, name)
             assert res.diagnostics.len() == 1
@@ -1438,6 +1438,78 @@ test "commands: import replaces the buffer and export writes evaluated CSV throu
         let err = execute(mut exp_session, "export generated.csv")
         assert err.diagnostics.len() == 0
         assert effects.read_text("generated.csv")? == "$12.50,25\r\nhi,TRUE\r\n"
+    }
+}
+
+test "commands: export-xlsx writes an OOXML archive through effects without dirtying" {
+    provide { effects.MockFs } {
+        effects.MockFs.seed(
+            "book.grid",
+            "hemo 1\nsheet \"Budget\"\n\nA1: number 12.5\nB1: formula \"=A1*2\"\nA2: text \"hi\"\n\nsheet \"Summary\"\n\nA1: formula \"=SUM(Budget!A1)\"\n",
+        )
+        let s = match open_session("book.grid") {
+            .Ok(x) => x
+            .Err(_) => {
+                assert false
+                CommandSession.empty()
+            }
+        }
+        assert !s.dirty
+        let wb_before = s.engine.workbook.clone()
+
+        let res = execute(mut s, "export-xlsx out.xlsx")
+        assert res.diagnostics.len() == 0
+        assert res.mutations_applied == 0
+        assert !s.dirty
+        assert !res.hints.dirty
+        assert s.engine.workbook == wb_before
+        assert jget_str(res.payload, "xlsx") == "out.xlsx"
+        assert jget_u64(res.payload, "sheets") == 2
+        assert jget_u64(res.payload, "cells") == 4
+        assert jget_u64(res.payload, "formulas") == 2
+        let bytes = jget_u64(res.payload, "bytes")
+        assert bytes > 0
+        assert effects.MockFs.has_file("out.xlsx")
+        match effects.MockFs.get_binary("out.xlsx") {
+            .Some(data) => {
+                assert data.len() == bytes
+                assert data.len() >= 4
+                assert data[0] == 'P' && data[1] == 'K' && data[2] == 3u8 && data[3] == 4u8
+            }
+            .None => assert false
+        }
+
+        let exported = export_xlsx_bytes(s.engine)
+        assert exported.0.len() == bytes
+        assert exported.1 == 4
+        assert exported.2 == 2
+
+        // Missing, extra and empty path arguments fail with E_USAGE and write nothing.
+        let missing = execute(mut s, "export-xlsx")
+        cs_check_diag_code(missing, E_USAGE)
+        let extra = execute(mut s, "export-xlsx a.xlsx b.xlsx")
+        cs_check_diag_code(extra, E_USAGE)
+        let empty = execute(mut s, "export-xlsx \"\"")
+        cs_check_diag_code(empty, E_USAGE)
+        assert !effects.MockFs.has_file("a.xlsx")
+        assert !effects.MockFs.has_file("")
+
+        // Registry metadata, completion and mutate_allowed match other export commands.
+        assert !command_mutate_allowed("export-xlsx")
+        assert cs_has(complete("ex"), "export-xlsx")
+        let dash = complete("export-")
+        assert dash.len() == 1 && dash[0] == "export-xlsx"
+        let spec = match find("export-xlsx") {
+            .Some(sp) => sp
+            .None => {
+                assert false
+                CommandSpec { name: "", usage: "", help: "", arg_spec: "", kind: .ExportXlsx }
+            }
+        }
+        assert spec.usage == "export-xlsx <xlsx>"
+        assert spec.kind == .ExportXlsx
+        assert spec.help.contains("OOXML")
+        assert help_text(.Some("export-xlsx"))?.contains("export-xlsx <xlsx>")
     }
 }
 

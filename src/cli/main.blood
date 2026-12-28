@@ -27,6 +27,7 @@ pub enum CliAction {
     Format { file: str }
     ImportCsv { csv: str, file: str }
     ExportCsv { file: str, csv: str, sheet: Option<str> }
+    ExportXlsx { file: str, xlsx: str }
     Capabilities
 }
 
@@ -249,7 +250,7 @@ priv fn sheet_option_value(args: Vec<str>, i: u64, has_sheet: bool, cmd: str) ->
 
 pub fn parse_cli(args: Vec<str>) -> Result<Invocation, model.Diagnostic> {
     if args.len() == 0 {
-        return .Err(usage_diag("Missing subcommand; expected check, read, inspect, explain, mutate, format, import, export or capabilities"))
+        return .Err(usage_diag("Missing subcommand; expected check, read, inspect, explain, mutate, format, import, export, export-xlsx or capabilities"))
     }
     let cmd: str = args[0].clone()
 
@@ -527,6 +528,26 @@ pub fn parse_cli(args: Vec<str>) -> Result<Invocation, model.Diagnostic> {
             .None => return .Err(usage_diag("Usage: hemo export <file> <csv> [--sheet <name|index>]"))
         }
         return .Ok(Invocation { command: cmd, action: .ExportCsv { file: f, csv: c, sheet: sheet } })
+    }
+
+    if cmd == "export-xlsx" {
+        if args.len() != 3 {
+            return .Err(usage_diag("Usage: hemo export-xlsx <file> <xlsx>"))
+        }
+        let file: str = args[1].clone()
+        let xlsx: str = args[2].clone()
+        if file.len() == 0 || xlsx.len() == 0 {
+            return .Err(usage_diag("Usage: hemo export-xlsx <file> <xlsx> (paths must not be empty)"))
+        }
+        if file.starts_with("--") {
+            let msg: str = "Unknown option for export-xlsx: $file"
+            return .Err(usage_diag(msg))
+        }
+        if xlsx.starts_with("--") {
+            let msg: str = "Unknown option for export-xlsx: $xlsx"
+            return .Err(usage_diag(msg))
+        }
+        return .Ok(Invocation { command: cmd, action: .ExportXlsx { file: file, xlsx: xlsx } })
     }
 
     let msg: str = "Unknown subcommand: $cmd"
@@ -1123,6 +1144,35 @@ priv fn handle_export(command: str, file: str, csv_path: str, sheet_opt: Option<
     }
 }
 
+priv fn handle_export_xlsx(command: str, file: str, xlsx_path: str) -> CliResult needs { effects.FileSystem } {
+    let out = match commands.load_outcome(file) {
+        .Ok(o) => o
+        .Err(ds) => return failure_result(command, attach_all(ds, file))
+    }
+    let diags: Vec<model.Diagnostic> = attach_all(out.diagnostics, file)
+    if diags.len() > 0 {
+        return failure_result(command, diags)
+    }
+    let sheets: u64 = out.engine.workbook.sheets.len()
+    let exported = commands.export_xlsx_bytes(out.engine)
+    let bytes_vec: Vec<u8> = exported.0
+    let cells: u64 = exported.1
+    let formulas: u64 = exported.2
+    match effects.write_bytes_atomic(xlsx_path, bytes_vec) {
+        .Err(d) => failure_result(command, attach_all(one_diag(d), xlsx_path)),
+        .Ok(written) => {
+            let o = std.json.object()
+            o.push("file", jstr(file))
+            o.push("xlsx", jstr(xlsx_path))
+            o.push("sheets", ju64(sheets))
+            o.push("cells", ju64(cells))
+            o.push("formulas", ju64(formulas))
+            o.push("bytes", ju64(written))
+            success_result(command, o.finish())
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Capability discovery (`hemo capabilities`, Task P14C)
 // ---------------------------------------------------------------------------
@@ -1218,6 +1268,7 @@ pub fn execute_invocation(move inv: Invocation) -> CliResult needs { effects.Fil
         .Format { file } => handle_format(command, file),
         .ImportCsv { csv, file } => handle_import(command, csv, file),
         .ExportCsv { file, csv, sheet } => handle_export(command, file, csv, sheet),
+        .ExportXlsx { file, xlsx } => handle_export_xlsx(command, file, xlsx),
         .Capabilities => handle_capabilities(command),
     }
 }

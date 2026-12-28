@@ -13,6 +13,7 @@ pub struct MockFsEntry {
 
 pub struct MockFsState {
     pub files: Map<str, MockFsEntry>
+    pub binary_files: Map<str, Vec<u8>>
     pub temp_files: Map<str, str>
     pub fail_reads: bool
     pub fail_writes: bool
@@ -36,6 +37,7 @@ pub shareable service MockFsControl {
     fn has_file(path: str) -> bool
     fn temp_count() -> u64
     fn atomic_write_count() -> u64
+    fn get_binary(path: str) -> Option<Vec<u8>>
 }
 
 priv fn mfs_read(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, path: str) -> Result<str, model.Diagnostic> {
@@ -82,7 +84,7 @@ priv fn mfs_stat(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, path:
 
 priv fn mfs_exists(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, path: str) -> Result<bool, model.Diagnostic> {
     std.sync.Shared.with_mutex<MockFsState, Result<bool, model.Diagnostic>>(state, |mut st: MockFsState| {
-        .Ok(st.files.contains(path))
+        .Ok(st.files.contains(path) || st.binary_files.contains(path))
     })
 }
 
@@ -106,6 +108,7 @@ priv fn mfs_write_atomic(state: view std.sync.Shared<std.sync.Mutex<MockFsState>
                 }
                 st.clock_ns += 1000000
                 let rev: FileRevision = content_revision(content, st.clock_ns)
+                let _removed_binary = st.binary_files.remove(path.clone())
                 st.files.insert(path.clone(), MockFsEntry { content: staged, mtime_ns: st.clock_ns })
                 st.atomic_writes += 1
                 .Ok(rev)
@@ -114,9 +117,35 @@ priv fn mfs_write_atomic(state: view std.sync.Shared<std.sync.Mutex<MockFsState>
     })
 }
 
+priv fn mfs_write_bytes_atomic(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, path: str, data: Vec<u8>) -> Result<u64, model.Diagnostic> {
+    std.sync.Shared.with_mutex<MockFsState, Result<u64, model.Diagnostic>>(state, |mut st: MockFsState| {
+        if st.fail_writes {
+            .Err(effect_diagnostic(E_IO, "MockFs: injected write failure", path))
+        } else if st.fail_after_temp {
+            .Err(effect_diagnostic(E_IO, "MockFs: injected failure after temp write", path))
+        } else if st.fail_rename {
+            .Err(effect_diagnostic(E_IO, "MockFs: injected rename failure", path))
+        } else {
+            let total: u64 = data.len()
+            st.clock_ns += 1000000
+            let _removed_text = st.files.remove(path.clone())
+            st.binary_files.insert(path.clone(), data.clone())
+            st.atomic_writes += 1
+            .Ok(total)
+        }
+    })
+}
+
+priv fn mfs_get_binary(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, path: str) -> Option<Vec<u8>> {
+    std.sync.Shared.with_mutex<MockFsState, Option<Vec<u8>>>(state, |mut st: MockFsState| {
+        st.binary_files.get_cloned(path)
+    })
+}
+
 priv fn mfs_seed(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, path: str, content: str) {
     let _done: bool = std.sync.Shared.with_mutex<MockFsState, bool>(state, |mut st: MockFsState| {
         st.clock_ns += 1000000
+        let _removed_binary = st.binary_files.remove(path.clone())
         st.files.insert(path.clone(), MockFsEntry { content: content.clone(), mtime_ns: st.clock_ns })
         true
     })
@@ -126,6 +155,7 @@ priv fn mfs_external_remove(state: view std.sync.Shared<std.sync.Mutex<MockFsSta
     let _done: bool = std.sync.Shared.with_mutex<MockFsState, bool>(state, |mut st: MockFsState| {
         st.clock_ns += 1000000
         let _removed = st.files.remove(path.clone())
+        let _removed_binary = st.binary_files.remove(path.clone())
         true
     })
 }
@@ -161,6 +191,7 @@ priv fn mfs_set_fail_rename(state: view std.sync.Shared<std.sync.Mutex<MockFsSta
 priv fn mfs_reset(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>) {
     let _done: bool = std.sync.Shared.with_mutex<MockFsState, bool>(state, |mut st: MockFsState| {
         st.files = Map.new()
+        st.binary_files = Map.new()
         st.temp_files = Map.new()
         st.fail_reads = false
         st.fail_writes = false
@@ -173,11 +204,11 @@ priv fn mfs_reset(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>) {
 }
 
 priv fn mfs_file_count(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>) -> u64 {
-    std.sync.Shared.with_mutex<MockFsState, u64>(state, |mut st: MockFsState| st.files.len())
+    std.sync.Shared.with_mutex<MockFsState, u64>(state, |mut st: MockFsState| st.files.len() + st.binary_files.len())
 }
 
 priv fn mfs_has_file(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>, path: str) -> bool {
-    std.sync.Shared.with_mutex<MockFsState, bool>(state, |mut st: MockFsState| st.files.contains(path))
+    std.sync.Shared.with_mutex<MockFsState, bool>(state, |mut st: MockFsState| st.files.contains(path) || st.binary_files.contains(path))
 }
 
 priv fn mfs_temp_count(state: view std.sync.Shared<std.sync.Mutex<MockFsState>>) -> u64 {
@@ -193,6 +224,7 @@ pub layer MockFs: FileSystem, MockFsControl {
     let state: std.sync.Shared<std.sync.Mutex<MockFsState>> =
         std.sync.Shared.new_mutex<MockFsState>(MockFsState {
             files: Map.new()
+            binary_files: Map.new()
             temp_files: Map.new()
             fail_reads: false
             fail_writes: false
@@ -212,6 +244,10 @@ pub layer MockFs: FileSystem, MockFsControl {
 
     fn write_atomic(path: str, content: str) -> Result<FileRevision, model.Diagnostic> {
         mfs_write_atomic(state, path, content)
+    }
+
+    fn write_bytes_atomic(path: str, data: Vec<u8>) -> Result<u64, model.Diagnostic> {
+        mfs_write_bytes_atomic(state, path, data)
     }
 
     fn stat_revision(path: str) -> Result<FileRevision, model.Diagnostic> {
@@ -269,6 +305,10 @@ pub layer MockFs: FileSystem, MockFsControl {
     fn atomic_write_count() -> u64 {
         mfs_atomic_write_count(state)
     }
+
+    fn get_binary(path: str) -> Option<Vec<u8>> {
+        mfs_get_binary(state, path)
+    }
 }
 
 pub fn MockFs.seed(path: str, content: str) needs { MockFsControl } {
@@ -317,6 +357,10 @@ pub fn MockFs.temp_count() -> u64 needs { MockFsControl } {
 
 pub fn MockFs.atomic_write_count() -> u64 needs { MockFsControl } {
     MockFsControl.atomic_write_count()
+}
+
+pub fn MockFs.get_binary(path: str) -> Option<Vec<u8>> needs { MockFsControl } {
+    MockFsControl.get_binary(path)
 }
 
 // ===========================================================================

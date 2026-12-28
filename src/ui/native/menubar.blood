@@ -125,7 +125,7 @@ pub fn menu_section_offset(section: MenuSection) -> f32 {
 
 pub fn menu_item_count(section: MenuSection) -> u64 {
     match section {
-        .File => 6u64
+        .File => 7u64
         .Edit => 10u64
         .View => 12u64
         .Settings => 10u64
@@ -141,7 +141,8 @@ pub fn menu_item_label(section: MenuSection, index: u64, show_gridlines: bool) -
             2 => "Save As"
             3 => "Import CSV"
             4 => "Export CSV"
-            _ => "Quit"
+            5 => "Quit"
+            _ => "Export XLSX..."
         }
         .Edit => match index {
             0 => "Undo"
@@ -296,7 +297,8 @@ pub fn activate_menu_item(mut ui: hemo_ui.state.UiState, section: MenuSection, i
             2 => menu_open_command(mut ui, "w ")
             3 => menu_open_command(mut ui, "import ")
             4 => menu_open_command(mut ui, "export ")
-            _ => menu_run(mut ui, "q")
+            5 => menu_run(mut ui, "q")
+            _ => menu_open_command(mut ui, "export-xlsx ")
         }
         .Edit => match index {
             0 => menu_run(mut ui, "undo")

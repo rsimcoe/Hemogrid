@@ -276,6 +276,15 @@ pub fn command_browse_spec(buffer: str, current_file: Option<str>) -> Option<(st
             filter_ext: "csv"
         }))
     }
+    if cmd == "export-xlsx" {
+        return .Some(("export-xlsx ", effects.FileDialogRequest {
+            kind: .Save
+            title: "Export XLSX Deliverable"
+            default_path: default_path.clone()
+            filter_label: "Spreadsheet Workbooks"
+            filter_ext: "xlsx"
+        }))
+    }
     .None
 }
 
@@ -1743,7 +1752,7 @@ fn browse_command_path(mut state: AppState) needs { effects.FileDialog } {
             }
         }
         .None => {
-            state.ui.status_message = "Ctrl+B browse is available for :w, :e, :import, and :export"
+            state.ui.status_message = "Ctrl+B browse is available for :w, :e, :import, :export, and :export-xlsx"
             state.ui.status_level = .Info
         }
     }

@@ -1129,7 +1129,7 @@ test "e2e parity: external disk change causes UI :w and CLI mutate conflicts; fo
 test "e2e audit: every registered command has help, completion, lookup and test coverage" {
     provide { effects.MockFs, effects.MockClock, effects.MockStdio, std.sys.Host } {
         let specs = commands.registry()
-        assert specs.len() == 35
+        assert specs.len() == 36
 
         let all_names = commands.complete("")
         let all_names_colon = commands.complete(":")
@@ -1248,12 +1248,12 @@ test "e2e audit: no legacy product naming, pointer handlers or host effects in p
         assert command_files.len() >= 1
         assert cli_files.len() >= 1
         let all_src_files = collect_blood("src")?
-        assert all_src_files.len() == 25
+        assert all_src_files.len() == 26
         for f in all_src_files {
             legacy_files.push(f.clone())
         }
         legacy_files.push("package.blood")
-        assert legacy_files.len() == 26
+        assert legacy_files.len() == 27
         for f in legacy_files {
             let src = read_source_file(f)?
             assert src.len() > 0

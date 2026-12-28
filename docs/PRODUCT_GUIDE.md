@@ -158,7 +158,7 @@ The spelling of every declaration is defined by the format specification and par
 
 - CSV import and export are data interchange for values. Formulas and formatting do not survive CSV.
 - Text clipboard interchange uses tab-separated values. Internal copy/paste preserves formulas and translates relative references in the calculation engine.
-- XLSX is not the native format and is not part of the MVP. Any future XLSX support must define its supported subset and be validated against real spreadsheet implementations. It is a separate milestone, not a serialization detail.
+- One-way deliverable export from `.grid` to `.xlsx` is supported through `:export-xlsx <path>` and `hemo export-xlsx <file> <out.xlsx>`. The native format remains `.grid`; the exported `.xlsx` contains all sheets with live formulas and cached values, supported styles and layout, and is never imported back. XLSX import is not supported; any future import must define its supported subset and be validated against real spreadsheet implementations. It is a separate milestone, not a serialization detail.
 
 ## 6. Agent interface
 
@@ -310,6 +310,7 @@ Property-based tests, seeded generation and bounded model checking are preferred
 - Row and column insertion and deletion with reference rewriting (`:row-insert`, `:row-delete`, `:col-insert`, `:col-delete`).
 - Native `.grid` open/save with canonical formatting, atomic writes and external-change detection.
 - CSV import/export and TSV clipboard interchange.
+- One-way `.grid -> .xlsx` deliverable export (`:export-xlsx`, `hemo export-xlsx`) preserving all sheets, formulas with cached values, styles and layout.
 - Headless validation, reading, inspection, explanation, mutation and formatting.
 - Keyboard and assistive-technology access to the active cell and document state.
 - Scripted, windowless interface tests and deterministic viewport snapshots.
@@ -323,7 +324,7 @@ Property-based tests, seeded generation and bounded model checking are preferred
 - Fonts, borders and rich text beyond the MVP formatting set.
 - Iterative calculation, macros, scripting, VBA and external function execution.
 - Array formulas and complete Excel coercion and locale parity.
-- XLSX as an interchange format.
+- XLSX import or round-trip interchange (only one-way deliverable export is supported).
 - Cloud sync, collaboration, mobile, browser and localization.
 
 The initial platform target is Windows. Other platforms are enabled only after the editor, grid, clipboard and file workflows are proven there.

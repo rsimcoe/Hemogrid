@@ -97,6 +97,17 @@ All commands run from the repository root and emit versioned JSON on stdout with
 .\hemo.exe read examples\acme_3statement_model.grid --sheet DCF --range A37:G41 --compact
 ```
 
+## Export to `.xlsx` Deliverable
+
+Hemogrid exports one-way, standards-compliant OOXML `.xlsx` deliverables preserving all sheets, live formulas with cached values, SEC/Wall Street styles and layout (XLSX import is not supported):
+
+```powershell
+.\hemo.exe export-xlsx examples\acme_3statement_model.grid acme_model.xlsx
+python examples\verify_xlsx_export.py
+```
+
+`examples/verify_xlsx_export.py` runs a four-stage cross-tool interop audit of the default model (override with `--grid <path>`, skip Desktop COM with `--skip-com`): native export timing and size, an `openpyxl 3.1.5` structural/formula/cache/style audit, live Windows Desktop COM `CalculateFullRebuild()` recalculation parity on every populated cell, and a PASS/FAIL summary table (exit `0` only on 100% PASS, zero orphan COM processes, temp files cleaned up in `finally`).
+
 ## Verification & Screenshots
 
 ### Automated Integrity & Sensitivity Verification

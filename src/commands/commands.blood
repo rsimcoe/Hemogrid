@@ -40,6 +40,7 @@ pub enum CommandKind {
     QuitForce
     ImportCsv
     ExportCsv
+    ExportXlsx
     Goto
     SetValue
     Clear
@@ -944,6 +945,13 @@ pub fn registry() -> Vec<CommandSpec> {
         kind: .ExportCsv
     })
     specs.push(CommandSpec {
+        name: "export-xlsx"
+        usage: "export-xlsx <xlsx>"
+        help: "Evaluate all sheets and atomically write a one-way OOXML .xlsx deliverable (formulas with cached values, styles and layout) to the given path."
+        arg_spec: "<xlsx path>"
+        kind: .ExportXlsx
+    })
+    specs.push(CommandSpec {
         name: "goto"
         usage: "goto <A1>"
         help: "Set the active cell to the given A1 address and emit a navigation hint."
@@ -1809,6 +1817,61 @@ priv fn cmd_export(session: CommandSession, args: Vec<str>, spec: CommandSpec) -
     }
 }
 
+/// Export all sheets as a deterministic OOXML `.xlsx` archive using the engine's
+/// cached values. Returns `(xlsx_bytes, total_cells, total_formulas)` across all
+/// sheets, where cells count non-empty inputs.
+pub fn export_xlsx_bytes(e: engine.Engine) -> (Vec<u8>, u64, u64) {
+    let total_cells: u64 = 0
+    let total_formulas: u64 = 0
+    let si: u64 = 0
+    while si < e.workbook.sheets.len() {
+        let sheet = e.workbook.sheets[si]
+        for key in sheet.inputs.keys_view() {
+            match sheet.inputs.get_view(key) {
+                .Some(v) => {
+                    if !(v is .Empty) {
+                        total_cells += 1
+                        if v is .Formula(_) {
+                            total_formulas += 1
+                        }
+                    }
+                }
+                .None => ()
+            }
+        }
+        si += 1
+    }
+    let bytes: Vec<u8> = codec.export_xlsx(e.workbook, e.values)
+    (bytes, total_cells, total_formulas)
+}
+
+priv fn cmd_export_xlsx(session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult needs { effects.FileSystem } {
+    match check_argc(spec.name, spec.usage, args, 1, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let xlsx_path: str = args[0].clone()
+    if xlsx_path.len() == 0 {
+        return fail_one(session, diag(E_USAGE, "XLSX path must not be empty. Usage: export-xlsx <xlsx>"))
+    }
+    let exported = export_xlsx_bytes(session.engine)
+    let bytes_vec: Vec<u8> = exported.0
+    let total_cells: u64 = exported.1
+    let total_formulas: u64 = exported.2
+    match effects.write_bytes_atomic(xlsx_path, bytes_vec) {
+        .Err(d) => fail_one(session, d)
+        .Ok(written) => {
+            let o = std.json.object()
+            o.push("xlsx", jstr(xlsx_path))
+            o.push("sheets", ju64(session.engine.workbook.sheets.len()))
+            o.push("cells", ju64(total_cells))
+            o.push("formulas", ju64(total_formulas))
+            o.push("bytes", ju64(written))
+            make_result(session, 0, [], o.finish())
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Handlers: navigation & editing
 // ---------------------------------------------------------------------------
@@ -2567,6 +2630,7 @@ priv fn dispatch(mut session: CommandSession, parsed: ParsedCommand) -> CommandR
         .QuitForce => cmd_quit(mut session, true, args, spec)
         .ImportCsv => cmd_import(mut session, args, spec)
         .ExportCsv => cmd_export(session, args, spec)
+        .ExportXlsx => cmd_export_xlsx(session, args, spec)
         .Goto => cmd_goto(mut session, args, spec)
         .SetValue => cmd_set(mut session, args, spec)
         .Clear => cmd_clear(mut session, args, spec)

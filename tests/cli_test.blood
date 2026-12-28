@@ -410,6 +410,17 @@ test "cli: parse_cli handles every subcommand, flags and ordering" {
         },
         .Err(_) => assert false
     }
+
+    match parse_cli(["export-xlsx", "book.grid", "out.xlsx"]) {
+        .Ok(inv) => match inv.action {
+            .ExportXlsx { file, xlsx } => {
+                assert file == "book.grid"
+                assert xlsx == "out.xlsx"
+            }
+            _ => assert false
+        },
+        .Err(_) => assert false
+    }
 }
 
 test "cli: parse_cli rejects missing arguments, unknown flags and malformed values as usage errors" {
@@ -453,6 +464,13 @@ test "cli: parse_cli rejects missing arguments, unknown flags and malformed valu
     expect_usage_err(["export", "a.grid"])
     expect_usage_err(["export", "a.grid", "b.csv", "c"])
     expect_usage_err(["export", "a.grid", ""])
+    expect_usage_err(["export-xlsx"])
+    expect_usage_err(["export-xlsx", "a.grid"])
+    expect_usage_err(["export-xlsx", "a.grid", "b.xlsx", "c"])
+    expect_usage_err(["export-xlsx", "a.grid", ""])
+    expect_usage_err(["export-xlsx", "", "b.xlsx"])
+    expect_usage_err(["export-xlsx", "--bogus", "out.xlsx"])
+    expect_usage_err(["export-xlsx", "a.grid", "--bogus"])
 
     // Malformed --sheet usage errors on every subcommand that accepts it.
     expect_usage_err(["read", "book.grid", "--sheet"])
@@ -1154,7 +1172,7 @@ test "cli: mutate command failures are atomic, leave the file untouched and exit
         assert effects.read_text("book.grid")? == initial
 
         // File/session commands and non-editing commands are rejected inside mutate.
-        let rejected: Vec<str> = ["w", "w! other.grid", "e other.grid", "e! other.grid", "q", "q!", "import data.csv", "export out.csv", "inspect A1", "explain A1", "help"]
+        let rejected: Vec<str> = ["w", "w! other.grid", "e other.grid", "e! other.grid", "q", "q!", "import data.csv", "export out.csv", "export-xlsx out.xlsx", "inspect A1", "explain A1", "help"]
         for line in rejected {
             effects.MockStdio.reset()
             let res_code = run_cli(["mutate", "book.grid", "--cmd", line.clone()])
@@ -1391,6 +1409,71 @@ test "cli: export writes style-formatted display values as RFC-4180 CSV" {
     }
 }
 
+test "cli: export-xlsx writes a binary OOXML deliverable and refuses broken workbooks" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        let doc = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\nB1: formula \"=A1*2\"\nformat A1 currency\n\nsheet \"Summary\"\n\nA1: formula \"=SUM(Budget!A1)\"\n"
+        effects.MockFs.seed("book.grid", doc)
+
+        let code = run_cli(["export-xlsx", "book.grid", "out.xlsx"])
+        assert code == 0
+        assert ct_exit() == 0
+        assert ct_stderr_text() == ""
+        let env = parse_json(ct_stdout_text())
+        assert_envelope(env, "export-xlsx", true)
+        let data = jget(env, "data")
+        assert jget_str(data, "file") == "book.grid"
+        assert jget_str(data, "xlsx") == "out.xlsx"
+        assert jget_u64(data, "sheets") == 2
+        assert jget_u64(data, "cells") == 3
+        assert jget_u64(data, "formulas") == 2
+        let bytes = jget_u64(data, "bytes")
+        assert bytes > 0
+        assert effects.MockFs.atomic_write_count() == 1
+        match effects.MockFs.get_binary("out.xlsx") {
+            .Some(bin) => {
+                assert bin.len() == bytes
+                assert bin.len() >= 4
+                assert bin[0] == 'P' && bin[1] == 'K' && bin[2] == 3u8 && bin[3] == 4u8
+            }
+            .None => assert false
+        }
+
+        // Missing source workbook -> exit 3, XLSX not written.
+        effects.MockStdio.reset()
+        let missing = run_cli(["export-xlsx", "missing.grid", "never.xlsx"])
+        assert missing == 3
+        assert ct_exit() == 3
+        assert_envelope(parse_json(ct_stdout_text()), "export-xlsx", false)
+        let miss_err = parse_json(ct_stderr_text())
+        assert_diag_envelope(miss_err)
+        assert diag_has_code(miss_err, effects.E_FILE_NOT_FOUND)
+        assert !effects.MockFs.has_file("never.xlsx")
+
+        // Broken workbook diagnostics refuse export (exit 1) and write nothing.
+        effects.MockFs.seed("bad.grid", "hemo 1\nsheet \"S\"\n\nA1: formula \"=1+\"\n")
+        effects.MockStdio.reset()
+        let bad = run_cli(["export-xlsx", "bad.grid", "bad.xlsx"])
+        assert bad == 1
+        assert ct_exit() == 1
+        assert_envelope(parse_json(ct_stdout_text()), "export-xlsx", false)
+        let bad_err = parse_json(ct_stderr_text())
+        assert_diag_envelope(bad_err)
+        assert diag_has_code(bad_err, "E_FORMULA_SYNTAX")
+        assert !effects.MockFs.has_file("bad.xlsx")
+
+        // Circular references are recalculation diagnostics and also refuse export.
+        effects.MockFs.seed("circ.grid", "hemo 1\nsheet \"S\"\n\nA1: formula \"=A2+1\"\nA2: formula \"=A1+1\"\n")
+        effects.MockStdio.reset()
+        let circ = run_cli(["export-xlsx", "circ.grid", "circ.xlsx"])
+        assert circ == 1
+        assert ct_exit() == 1
+        assert_envelope(parse_json(ct_stdout_text()), "export-xlsx", false)
+        assert diag_has_code(parse_json(ct_stderr_text()), "E_CIRCULAR_REF")
+        assert !effects.MockFs.has_file("circ.xlsx")
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Exit codes / envelope separation / I/O failures
 // ---------------------------------------------------------------------------
@@ -1451,6 +1534,7 @@ test "cli: unknown subcommand and usage errors keep stdout/stderr separated and 
         ct_expect_usage(["format"], "format")
         ct_expect_usage(["import", "a.csv"], "import")
         ct_expect_usage(["export", "a.grid"], "export")
+        ct_expect_usage(["export-xlsx", "a.grid"], "export-xlsx")
         assert effects.MockFs.file_count() == 0
     }
 }
@@ -1933,6 +2017,7 @@ test "cli: capabilities exposes functions, commands, limits and format tokens" {
         assert jlen(cmds) == cspecs.len()
         let saw_set = false
         let saw_gridlines = false
+        let saw_export_xlsx = false
         let j: u64 = 0
         while j < cspecs.len() {
             let item = jat(cmds, j)
@@ -1949,9 +2034,14 @@ test "cli: capabilities exposes functions, commands, limits and format tokens" {
                 saw_gridlines = true
                 assert !jget_bool(item, "mutate_allowed")
             }
+            if cspecs[j].name == "export-xlsx" {
+                saw_export_xlsx = true
+                assert !jget_bool(item, "mutate_allowed")
+            }
             j += 1
         }
-        assert saw_set && saw_gridlines
+        assert saw_set && saw_gridlines && saw_export_xlsx
+        assert jlen(cmds) == 36
 
         let toks = jget(data, "format_tokens")
         assert list_has_str(toks, "general")
@@ -2537,14 +2627,14 @@ test "cli: mutate supports structural row/column commands with cross-sheet rewri
         assert diag_has_code(parse_json(bad_err), "E_INVALID_ROW")
         assert effects.read_text("bad_struct.grid")? == initial
 
-        // capabilities reports 35 commands (including view-preference freeze/unfreeze and docs) with all four structural commands mutate-allowed.
+        // capabilities reports 36 commands (including export-xlsx) with all four structural commands mutate-allowed.
         let (cap_code, cap_out, cap_err) = cli_capture_read(["capabilities"])
         assert cap_code == 0 && cap_err == ""
         let cap_env = parse_json(cap_out)
         assert_envelope(cap_env, "capabilities", true)
         let cap_data = jget(cap_env, "data")
         let cap_cmds = jget(cap_data, "commands")
-        assert jlen(cap_cmds) == 35
+        assert jlen(cap_cmds) == 36
         assert jlen(jget(cap_data, "functions")) == 49
         let saw_row_insert = false
         let saw_row_delete = false
