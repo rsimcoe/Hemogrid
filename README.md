@@ -202,3 +202,7 @@ Current MVP limitations:
 - No XLSX import or round-trip interchange (one-way `:export-xlsx` / `hemo export-xlsx` deliverable export is supported), macros, scripting, iterative calculation or volatile functions (`RAND`, `NOW`, `INDIRECT`, `OFFSET`). CSV interchange carries values only.
 - Live Windows native desktop execution is verified end-to-end by the 10-script WinApp CLI suite (`tests/winapp/01..10*.ps1`). Screen-reader accessibility is currently limited by Blood 0.0.19's single-value View API, and Blood 0.0.19 `ui` does not yet expose an italic font face (`style.italic` is preserved in `.grid`, JSON, and `.xlsx` export).
 - `blood-lint.json` allows `unwired_export` (some public test/API helpers have no production callers in Blood 0.0.19) and the advice rule names emitted only by fetched `ui.*`/`abi` dependency packages (`bool_param_flag`, `indexed_for_mut`, `large_copy_struct`, `manual_for_else`, `needless_clone`, `silent_try_discard`, `swappable_str_params`, `ui_hoisted_style`, `unmarked_copy`). The project sources are clean for those rules; remove dependency allowances when upstream packages are fixed or scoped lint exclusion is available.
+
+## License
+
+Hemogrid is licensed under the [MIT License](LICENSE). Built with Blood (`anomalyco/blood`, MIT License — see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)).
