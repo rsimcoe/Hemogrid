@@ -9,7 +9,7 @@ Modes:
 
   python run_agent_eval.py --grade-only <dir> [--recalc-com]
       Scores externally produced workbooks (<dir> files named with task ids
-      such as t1.hemo / t2.xlsx) and writes scoreboard.json + scoreboard.md.
+      such as t1.grid / t2.xlsx) and writes scoreboard.json + scoreboard.md.
 
   python run_agent_eval.py --task T1 --harness hemogrid --model <name>
       (or --all and/or --harness both) Runs an OpenAI-compatible chat model
@@ -50,7 +50,7 @@ def load_tasks():
     return {t["id"]: t for t in data["tasks"]}
 
 
-def golden_path(task, ext=".hemo"):
+def golden_path(task, ext=".grid"):
     return os.path.join(gs.GOLDEN_DIR, f"{task.lower()}_ref{ext}")
 
 
@@ -112,7 +112,7 @@ def make_broken_decoy(task, golden_hemo_path, decoy_path):
     """Create a broken decoy: wrong numeric model (formulas intact) or T4 seed."""
     os.makedirs(os.path.dirname(decoy_path), exist_ok=True)
     if task == "T4":
-        shutil.copyfile(os.path.join(gs.SEEDS_DIR, "t4_broken.hemo"), decoy_path)
+        shutil.copyfile(os.path.join(gs.SEEDS_DIR, "t4_broken.grid"), decoy_path)
         return decoy_path
     replacements = {
         "T1": ("C2: number 11800", "C2: number 12300"),
@@ -164,7 +164,7 @@ def run_self_test():
     gs.generate_all()
 
     # Seed diagnostic check on T4 broken seed
-    t4_seed = os.path.join(gs.SEEDS_DIR, "t4_broken.hemo")
+    t4_seed = os.path.join(gs.SEEDS_DIR, "t4_broken.grid")
     seed_check = {"file": t4_seed, "exit": None, "diagnostic_codes": [], "expected_ok": False}
     try:
         proc = grade.run_hemo(["check", t4_seed])
@@ -182,7 +182,7 @@ def run_self_test():
     # Golden Hemogrid references must pass
     golden_results = []
     for task in TASKS:
-        path = golden_path(task, ".hemo")
+        path = golden_path(task, ".grid")
         res = grade.grade_task(task, "hemogrid", path)
         golden_results.append(compact_result(task, "hemogrid", path, res))
         if not res.get("ok"):
@@ -194,9 +194,9 @@ def run_self_test():
     broken_results = []
     hardcoded_results = []
     for task in TASKS:
-        gp = golden_path(task, ".hemo")
-        bpath = os.path.join(decoy_dir, f"{task.lower()}_broken.hemo")
-        hpath = os.path.join(decoy_dir, f"{task.lower()}_hardcoded.hemo")
+        gp = golden_path(task, ".grid")
+        bpath = os.path.join(decoy_dir, f"{task.lower()}_broken.grid")
+        hpath = os.path.join(decoy_dir, f"{task.lower()}_hardcoded.grid")
         make_broken_decoy(task, gp, bpath)
         make_hardcoded_decoy(task, gp, hpath)
         bres = grade.grade_task(task, "hemogrid", bpath)
@@ -287,8 +287,8 @@ def run_grade_only(directory, recalc_com=False):
             low = name.lower()
             if low.startswith("scoreboard"):
                 continue
-            if low.endswith(".hemo"):
-                ext, harness = ".hemo", "hemogrid"
+            if low.endswith(".grid"):
+                ext, harness = ".grid", "hemogrid"
             elif low.endswith(".xlsx"):
                 ext, harness = ".xlsx", "xlsx"
             else:
@@ -481,7 +481,7 @@ def system_prompt_for(harness):
         if os.path.isfile(gp):
             guide = open(gp, "r", encoding="utf-8").read()
         return (
-            "You are an AI agent completing a financial modeling task with Hemogrid (.hemo plain-text workbooks and the hemo CLI). "
+            "You are an AI agent completing a financial modeling task with Hemogrid (.grid plain-text workbooks and the hemo CLI). "
             "Work only inside the current working directory using the provided tools. Create the requested answer file with real formulas "
             "(never hardcoded derived values), verify it with hemo check/read, and finish with a short summary.\n\n"
             "--- Hemogrid Agent Guide ---\n" + guide

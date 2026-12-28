@@ -228,7 +228,7 @@ pub fn command_browse_spec(buffer: str, current_file: Option<str>) -> Option<(st
             title: "Save Workbook As"
             default_path: default_path.clone()
             filter_label: "Hemogrid Workbooks"
-            filter_ext: "hemo"
+            filter_ext: "grid"
         }))
     }
     if cmd == "w!" {
@@ -237,7 +237,7 @@ pub fn command_browse_spec(buffer: str, current_file: Option<str>) -> Option<(st
             title: "Save Workbook As (Force)"
             default_path: default_path.clone()
             filter_label: "Hemogrid Workbooks"
-            filter_ext: "hemo"
+            filter_ext: "grid"
         }))
     }
     if cmd == "e" {
@@ -246,7 +246,7 @@ pub fn command_browse_spec(buffer: str, current_file: Option<str>) -> Option<(st
             title: "Open Workbook"
             default_path: default_path.clone()
             filter_label: "Hemogrid Workbooks"
-            filter_ext: "hemo"
+            filter_ext: "grid"
         }))
     }
     if cmd == "e!" {
@@ -255,7 +255,7 @@ pub fn command_browse_spec(buffer: str, current_file: Option<str>) -> Option<(st
             title: "Open Workbook (Force)"
             default_path: default_path.clone()
             filter_label: "Hemogrid Workbooks"
-            filter_ext: "hemo"
+            filter_ext: "grid"
         }))
     }
     if cmd == "import" {

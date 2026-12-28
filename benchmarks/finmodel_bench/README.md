@@ -2,7 +2,7 @@
 
 FinModel-Bench is a reproducible, two-layer evaluation suite that measures how well
 an AI agent or LLM builds and revises multi-sheet financial models with **Hemogrid**
-(`.hemo` + `hemo` CLI) versus **.xlsx + Python** (`openpyxl` + optional local desktop
+(`.grid` + `hemo` CLI) versus **.xlsx + Python** (`openpyxl` + optional local desktop
 COM recalculation).
 
 ## Layer 1: Deterministic core (no API key required)
@@ -29,8 +29,8 @@ python benchmarks\finmodel_bench\run_agent_eval.py --self-test
 
 `--self-test` exits `0` only when all of these hold:
 
-1. `seeds/t4_broken.hemo` fails `hemo check` with exit `1` and `E_CIRCULAR_REF`.
-2. All 5 golden Hemogrid references (`t1_ref.hemo..t5_ref.hemo`) grade `ok: true`
+1. `seeds/t4_broken.grid` fails `hemo check` with exit `1` and `E_CIRCULAR_REF`.
+2. All 5 golden Hemogrid references (`t1_ref.grid..t5_ref.grid`) grade `ok: true`
    with clean `hemo check`, formula integrity, numeric match, and live sensitivity.
 3. All 5 broken decoys grade `ok: false` (formulas intact, wrong numbers; T4 uses the
    broken seed and reports `corruption_or_error: true`).
@@ -54,7 +54,7 @@ Expected self-test pattern: 5/5 golden `ok=true` (`T1 199/199`, `T2 324/324`,
 ### Grader (`grade.py`)
 
 ```powershell
-python benchmarks\finmodel_bench\grade.py --task T1 --harness hemogrid --file benchmarks\finmodel_bench\golden\t1_ref.hemo
+python benchmarks\finmodel_bench\grade.py --task T1 --harness hemogrid --file benchmarks\finmodel_bench\golden\t1_ref.grid
 python benchmarks\finmodel_bench\grade.py --task T1 --harness xlsx --file path\to\answer.xlsx [--recalc-com]
 ```
 
@@ -101,7 +101,7 @@ copies the task seed (T4/T5) as `seed.<ext>`, exposes three OpenAI-format tools 
 `run_shell`, `read_file`, `write_file` — with paths jailed to the working directory,
 a 60 s shell timeout, truncated tool output, and a `max_turns` cap (default 20).
 For Hemogrid tasks the system prompt embeds `agent_guide_hemo.md`; `hemo.exe` is on
-`PATH` for `run_shell`. The agent's deliverable is `answer.hemo` or `answer.xlsx`.
+`PATH` for `run_shell`. The agent's deliverable is `answer.grid` or `answer.xlsx`.
 
 Each run writes `result.json` with: `pass_at_1`, `turns`, `prompt_tokens`,
 `completion_tokens`, `total_tokens`, `wall_seconds`, `silent_failure`,
@@ -115,8 +115,8 @@ a clean verified workbook and 1+ for corrupt/errored or missing outputs.
 python benchmarks\finmodel_bench\run_agent_eval.py --grade-only <dir> [--recalc-com]
 ```
 
-Scans `<dir>` (recursively) for `.hemo`/`.xlsx` files whose name contains a task id
-(`t1`..`t5`, e.g. `t1.hemo`, `T2_agent.xlsx`), grades the first match per
+Scans `<dir>` (recursively) for `.grid`/`.xlsx` files whose name contains a task id
+(`t1`..`t5`, e.g. `t1.grid`, `T2_agent.xlsx`), grades the first match per
 task/harness, writes `scoreboard.json` + `scoreboard.md` into `<dir>`, and prints the
 summary JSON. Use `--recalc-com` to recalculate `.xlsx` candidates during scoring.
 

@@ -475,7 +475,7 @@ test "native: accessibility descriptor exposes active cell, mode, input, value a
 
 test "native: external change on focus surfaces reload/overwrite prompt and e! clears it" {
     provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
-        let path = "book.hemo"
+        let path = "book.grid"
         let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
         let changed = "hemo 1\nsheet \"Budget\"\n\nA1: number 20\n"
         let st = seed_file_state(path, initial)
@@ -525,7 +525,7 @@ test "native: external change on focus surfaces reload/overwrite prompt and e! c
 
 test "native: external change on save yields revision conflict prompt and w! overwrites disk" {
     provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
-        let path = "book.hemo"
+        let path = "book.grid"
         let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
         let external = "hemo 1\nsheet \"Budget\"\n\nA1: number 30\n"
         let st = seed_file_state(path, initial)
@@ -566,7 +566,7 @@ test "native: external change on save yields revision conflict prompt and w! ove
 
 test "native: disk returning to the loaded revision clears a stale external-change prompt" {
     provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
-        let path = "book.hemo"
+        let path = "book.grid"
         let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
         let st = seed_file_state(path, initial)
         st.set_external_change(.Some(path.clone()), "stale prompt")
@@ -899,7 +899,7 @@ test "native app: visual selection highlights draw from snapshot selection" {
 
 test "native app: external-change polling surfaces keyboard prompt and e! clears it" {
     provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
-        let path = "book.hemo"
+        let path = "book.grid"
         let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n"
         let changed = "hemo 1\nsheet \"Budget\"\n\nA1: number 20\n"
         let st = seed_file_state(path, initial)
@@ -1006,7 +1006,7 @@ test "native app: quit message and quit key outcome emit Cmds.quit" {
 
 test "native app: open_initial loads workbook paths and reports missing files" {
     provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
-        let path = "my budget.hemo"
+        let path = "my budget.grid"
         let doc = "hemo 1\nsheet \"Budget\"\n\nA1: text \"Rent\"\nB1: number 1200\n"
         effects.MockFs.seed(path, doc)
 
@@ -1015,7 +1015,7 @@ test "native app: open_initial loads workbook paths and reports missing files" {
         assert engine.cell_display(loaded.ui.session.engine, ta("A1")) == "Rent"
         assert engine.cell_display(loaded.ui.session.engine, ta("B1")) == "1200"
 
-        let missing = AppState.open_initial(.Some("does-not-exist.hemo"))
+        let missing = AppState.open_initial(.Some("does-not-exist.grid"))
         assert missing.ui.status_level == .Error
         assert missing.ui.status_message.contains("E_FILE_NOT_FOUND")
     }
@@ -2326,13 +2326,13 @@ test "native app: search mode inline bar focuses nested field, types and Enter/E
 // ---------------------------------------------------------------------------
 
 test "native: command_browse_spec maps file commands to dialog requests" {
-    let cur: Option<str> = .Some("cur.hemo")
+    let cur: Option<str> = .Some("cur.grid")
     let expected_w: effects.FileDialogRequest = effects.FileDialogRequest {
         kind: .Save
         title: "Save Workbook As"
-        default_path: .Some("cur.hemo")
+        default_path: .Some("cur.grid")
         filter_label: "Hemogrid Workbooks"
-        filter_ext: "hemo"
+        filter_ext: "grid"
     }
     match command_browse_spec("w ", cur.clone()) {
         .Some(spec) => {
@@ -2341,14 +2341,14 @@ test "native: command_browse_spec maps file commands to dialog requests" {
         }
         .None => assert false
     }
-    match command_browse_spec("w! foo.hemo", cur.clone()) {
+    match command_browse_spec("w! foo.grid", cur.clone()) {
         .Some(spec) => {
             assert spec.0 == "w! "
             assert spec.1.kind == .Save
             assert spec.1.title == "Save Workbook As (Force)"
-            assert spec.1.default_path == .Some("foo.hemo")
+            assert spec.1.default_path == .Some("foo.grid")
             assert spec.1.filter_label == "Hemogrid Workbooks"
-            assert spec.1.filter_ext == "hemo"
+            assert spec.1.filter_ext == "grid"
         }
         .None => assert false
     }
@@ -2359,17 +2359,17 @@ test "native: command_browse_spec maps file commands to dialog requests" {
             assert spec.1.title == "Open Workbook"
             assert spec.1.default_path.is_none()
             assert spec.1.filter_label == "Hemogrid Workbooks"
-            assert spec.1.filter_ext == "hemo"
+            assert spec.1.filter_ext == "grid"
         }
         .None => assert false
     }
-    match command_browse_spec("  e! \"my book.hemo\"  ", cur.clone()) {
+    match command_browse_spec("  e! \"my book.grid\"  ", cur.clone()) {
         .Some(spec) => {
             assert spec.0 == "e! "
             assert spec.1.kind == .Open
             assert spec.1.title == "Open Workbook (Force)"
-            assert spec.1.default_path == .Some("my book.hemo")
-            assert spec.1.filter_ext == "hemo"
+            assert spec.1.default_path == .Some("my book.grid")
+            assert spec.1.filter_ext == "grid"
         }
         .None => assert false
     }
@@ -2378,7 +2378,7 @@ test "native: command_browse_spec maps file commands to dialog requests" {
             assert spec.0 == "import "
             assert spec.1.kind == .Open
             assert spec.1.title == "Import CSV"
-            assert spec.1.default_path == .Some("cur.hemo")
+            assert spec.1.default_path == .Some("cur.grid")
             assert spec.1.filter_label == "CSV Files"
             assert spec.1.filter_ext == "csv"
         }
@@ -2389,7 +2389,7 @@ test "native: command_browse_spec maps file commands to dialog requests" {
             assert spec.0 == "export "
             assert spec.1.kind == .Save
             assert spec.1.title == "Export CSV"
-            assert spec.1.default_path == .Some("cur.hemo")
+            assert spec.1.default_path == .Some("cur.grid")
             assert spec.1.filter_label == "CSV Files"
             assert spec.1.filter_ext == "csv"
         }
@@ -2404,7 +2404,7 @@ test "native: command_browse_spec maps file commands to dialog requests" {
 test "native app: ctrl+b browses path into command bar, saves through MockFs and cancels safely" {
     provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
         effects.MockFileDialog.reset()
-        let initial_path = "p12d-initial.hemo"
+        let initial_path = "p12d-initial.grid"
         let doc = "hemo 1\nsheet \"Sheet1\"\n\nA1: number 1\n"
         let st = seed_file_state(initial_path, doc)
         let state = AppState.from_ui(st)
@@ -2442,14 +2442,14 @@ test "native app: ctrl+b browses path into command bar, saves through MockFs and
 
         // Ctrl+B picks a Windows path with spaces and backslashes; the path is
         // quoted so parse_command_line unescapes it on Enter.
-        effects.MockFileDialog.script_path("C:\\Work\\My Budget.hemo")
+        effects.MockFileDialog.script_path("C:\\Work\\My Budget.grid")
         let seq_browse = [primary_input('b')]
         for ev in seq_browse {
             w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
         }
         app_step(mut w, state, mut sh)
         assert state.ui.mode == .Command
-        let expected_buffer = "w \"C:\\\\Work\\\\My Budget.hemo\""
+        let expected_buffer = "w \"C:\\\\Work\\\\My Budget.grid\""
         assert state.ui.command_buffer == expected_buffer
         assert state.ui.command_cursor == state.ui.command_buffer.len()
         assert state.ui.status_message == "Path selected; press Enter to run"
@@ -2459,9 +2459,9 @@ test "native app: ctrl+b browses path into command bar, saves through MockFs and
             .Some(req) => {
                 assert req.kind == .Save
                 assert req.title == "Save Workbook As"
-                assert req.default_path == .Some("p12d-initial.hemo")
+                assert req.default_path == .Some("p12d-initial.grid")
                 assert req.filter_label == "Hemogrid Workbooks"
-                assert req.filter_ext == "hemo"
+                assert req.filter_ext == "grid"
             }
             .None => assert false
         }
@@ -2474,9 +2474,9 @@ test "native app: ctrl+b browses path into command bar, saves through MockFs and
         app_step(mut w, state, mut sh)
         assert state.ui.mode == .Normal
         assert !state.ui.session.dirty
-        assert state.ui.session.path == .Some("C:\\Work\\My Budget.hemo")
-        assert effects.MockFs.has_file("C:\\Work\\My Budget.hemo")
-        match effects.read_text("C:\\Work\\My Budget.hemo") {
+        assert state.ui.session.path == .Some("C:\\Work\\My Budget.grid")
+        assert effects.MockFs.has_file("C:\\Work\\My Budget.grid")
+        match effects.read_text("C:\\Work\\My Budget.grid") {
             .Ok(text) => assert text.contains("A1: number 42")
             .Err(_) => assert false
         }
@@ -2494,12 +2494,12 @@ test "native app: ctrl+b browses path into command bar, saves through MockFs and
         app_step(mut w, state, mut sh)
         assert state.ui.mode == .Command
         assert state.ui.command_buffer == "e "
-        let seq_keep = text_inputs("keep.hemo")
+        let seq_keep = text_inputs("keep.grid")
         for ev in seq_keep {
             w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
         }
         app_step(mut w, state, mut sh)
-        assert state.ui.command_buffer == "e keep.hemo"
+        assert state.ui.command_buffer == "e keep.grid"
         assert decl_text(w).contains("Ctrl+B: Browse")
 
         effects.MockFileDialog.script_cancel()
@@ -2508,7 +2508,7 @@ test "native app: ctrl+b browses path into command bar, saves through MockFs and
             w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
         }
         app_step(mut w, state, mut sh)
-        assert state.ui.command_buffer == "e keep.hemo"
+        assert state.ui.command_buffer == "e keep.grid"
         assert state.ui.status_message == "Browse cancelled"
         assert state.ui.status_level == .Info
         assert effects.MockFileDialog.request_count() == 2
@@ -2516,8 +2516,8 @@ test "native app: ctrl+b browses path into command bar, saves through MockFs and
             .Some(req) => {
                 assert req.kind == .Open
                 assert req.title == "Open Workbook"
-                assert req.default_path == .Some("keep.hemo")
-                assert req.filter_ext == "hemo"
+                assert req.default_path == .Some("keep.grid")
+                assert req.filter_ext == "grid"
             }
             .None => assert false
         }
@@ -2529,7 +2529,7 @@ test "native app: ctrl+b browses path into command bar, saves through MockFs and
             w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
         }
         app_step(mut w, state, mut sh)
-        assert state.ui.command_buffer == "e keep.hemo"
+        assert state.ui.command_buffer == "e keep.grid"
         assert state.ui.status_message == "File dialog failed"
         assert state.ui.status_level == .Error
         assert effects.MockFileDialog.request_count() == 3
@@ -2569,21 +2569,21 @@ test "window_title formats open workbook filename and updates on open/save" {
     assert window_title_for(.None) == "Hemogrid"
     assert window_title_for(.Some("")) == "Hemogrid"
     assert window_title_for(.Some("C:\\Users\\rober\\work\\")) == "Hemogrid"
-    assert window_title_for(.Some("budget.hemo")) == "Hemogrid - budget.hemo"
-    assert window_title_for(.Some("C:\\Users\\rober\\Documents\\budget.hemo")) == "Hemogrid - budget.hemo"
-    assert window_title_for(.Some("/tmp/workbooks/q1.hemo")) == "Hemogrid - q1.hemo"
+    assert window_title_for(.Some("budget.grid")) == "Hemogrid - budget.grid"
+    assert window_title_for(.Some("C:\\Users\\rober\\Documents\\budget.grid")) == "Hemogrid - budget.grid"
+    assert window_title_for(.Some("/tmp/workbooks/q1.grid")) == "Hemogrid - q1.grid"
 
     provide { effects.MockFs, effects.MockFileDialog, effects.MockExternalOpen } {
-        effects.MockFs.seed("C:\\work\\budget.hemo", "hemo 1\nsheet \"Budget\"\n\nA1: number 42\n")
+        effects.MockFs.seed("C:\\work\\budget.grid", "hemo 1\nsheet \"Budget\"\n\nA1: number 42\n")
         let empty_state = AppState.new()
         assert window_title(empty_state) == "Hemogrid"
 
-        let opened = AppState.open_initial(.Some("C:\\work\\budget.hemo"))
-        assert window_title(opened) == "Hemogrid - budget.hemo"
+        let opened = AppState.open_initial(.Some("C:\\work\\budget.grid"))
+        assert window_title(opened) == "Hemogrid - budget.grid"
 
         // Save As updates the open path and window title.
-        let _ = run_line(mut opened.ui, "w \"C:\\\\work\\\\q2_plan.hemo\"")
-        assert window_title(opened) == "Hemogrid - q2_plan.hemo"
+        let _ = run_line(mut opened.ui, "w \"C:\\\\work\\\\q2_plan.grid\"")
+        assert window_title(opened) == "Hemogrid - q2_plan.grid"
     }
 }
 

@@ -1191,28 +1191,28 @@ test "commands: inspect and explain payloads expose dependencies, styles and err
 test "commands: open_session and e/e! load, reload and refuse to discard dirty work" {
     provide { effects.MockFs } {
         let text = "hemo 1\nsheet \"S\"\n\nA1: number 1\nA2: formula \"=A1+1\"\n"
-        effects.MockFs.seed("book.hemo", text)
+        effects.MockFs.seed("book.grid", text)
 
-        let s = match open_session("book.hemo") {
+        let s = match open_session("book.grid") {
             .Ok(sess) => sess
             .Err(_) => {
                 assert false
                 CommandSession.empty()
             }
         }
-        assert s.path == .Some("book.hemo")
+        assert s.path == .Some("book.grid")
         assert s.revision.is_some()
         assert !s.dirty
         cs_expect_number(s, "A1", 1.0)
         cs_expect_number(s, "A2", 2.0)
 
         // Reload when clean succeeds through the command layer.
-        let reload = execute(mut s, "e book.hemo")
+        let reload = execute(mut s, "e book.grid")
         assert reload.diagnostics.len() == 0
         assert !s.dirty
-        assert reload.hints.file_path == .Some("book.hemo")
+        assert reload.hints.file_path == .Some("book.grid")
         assert reload.hints.sheet_changed
-        assert jget_str(reload.payload, "path") == "book.hemo"
+        assert jget_str(reload.payload, "path") == "book.grid"
         assert jget_bool(reload.payload, "dirty") == false
         assert jget_u64(reload.payload, "cells") == 2
 
@@ -1221,42 +1221,42 @@ test "commands: open_session and e/e! load, reload and refuse to discard dirty w
         cs_expect_number(s, "A2", 6.0)
         assert s.dirty
 
-        let refused = execute(mut s, "e book.hemo")
+        let refused = execute(mut s, "e book.grid")
         cs_check_diag_code(refused, E_UNSAVED_CHANGES)
         assert refused.hints.dirty
         cs_expect_number(s, "A1", 5.0)
         assert s.dirty
 
-        let refused_other = execute(mut s, "e other.hemo")
+        let refused_other = execute(mut s, "e other.grid")
         cs_check_diag_code(refused_other, E_UNSAVED_CHANGES)
 
         // e! discards changes and reloads from disk.
-        let forced = execute(mut s, "e! book.hemo")
+        let forced = execute(mut s, "e! book.grid")
         assert forced.diagnostics.len() == 0
         assert !s.dirty
         cs_expect_number(s, "A1", 1.0)
         cs_expect_number(s, "A2", 2.0)
 
         // External change is picked up by an explicit reload.
-        effects.MockFs.external_write("book.hemo", "hemo 1\nsheet \"S\"\n\nA1: number 9\n")
+        effects.MockFs.external_write("book.grid", "hemo 1\nsheet \"S\"\n\nA1: number 9\n")
         let reload2 = execute(mut s, "e")
         assert reload2.diagnostics.len() == 0
         cs_expect_number(s, "A1", 9.0)
         cs_expect_empty(s, "A2")
 
         // Missing file keeps the current session untouched.
-        let missing = execute(mut s, "e! missing.hemo")
+        let missing = execute(mut s, "e! missing.grid")
         assert missing.diagnostics.len() == 1
         assert missing.diagnostics[0].code == "E_FILE_NOT_FOUND"
-        assert s.path == .Some("book.hemo")
+        assert s.path == .Some("book.grid")
         cs_expect_number(s, "A1", 9.0)
 
         // Malformed workbook keeps the current session untouched and reports parse diagnostics.
-        effects.MockFs.seed("bad.hemo", "not hemo\n")
-        let bad = execute(mut s, "e! bad.hemo")
+        effects.MockFs.seed("bad.grid", "not hemo\n")
+        let bad = execute(mut s, "e! bad.grid")
         assert bad.diagnostics.len() > 0
         assert bad.diagnostics[0].code == "E_UNSUPPORTED_VERSION"
-        assert s.path == .Some("book.hemo")
+        assert s.path == .Some("book.grid")
         cs_expect_number(s, "A1", 9.0)
 
         // No path at all.
@@ -1268,8 +1268,8 @@ test "commands: open_session and e/e! load, reload and refuse to discard dirty w
 
 test "commands: w revision-checked save rejects conflicts; w! overwrites; new paths save atomically" {
     provide { effects.MockFs } {
-        effects.MockFs.seed("book.hemo", "hemo 1\nsheet \"S\"\n\nA1: number 1\n")
-        let s = match open_session("book.hemo") {
+        effects.MockFs.seed("book.grid", "hemo 1\nsheet \"S\"\n\nA1: number 1\n")
+        let s = match open_session("book.grid") {
             .Ok(sess) => sess
             .Err(_) => {
                 assert false
@@ -1284,18 +1284,18 @@ test "commands: w revision-checked save rejects conflicts; w! overwrites; new pa
         assert saved.diagnostics.len() == 0
         assert saved.mutations_applied == 0
         assert !s.dirty
-        assert jget_str(saved.payload, "path") == "book.hemo"
+        assert jget_str(saved.payload, "path") == "book.grid"
         assert jget_bool(saved.payload, "dirty") == false
         assert jget_bool(saved.payload, "forced") == false
-        assert saved.hints.file_path == .Some("book.hemo")
+        assert saved.hints.file_path == .Some("book.grid")
         assert saved.hints.file_revision.is_some()
         assert !saved.hints.dirty
-        let on_disk = effects.read_text("book.hemo")?
+        let on_disk = effects.read_text("book.grid")?
         assert on_disk.contains("A1: number 42")
         assert on_disk.starts_with("hemo 1\n")
 
         // External change: w must refuse with E_REVISION_CONFLICT and preserve the file and dirty state.
-        effects.MockFs.external_write("book.hemo", "hemo 1\nsheet \"External\"\n")
+        effects.MockFs.external_write("book.grid", "hemo 1\nsheet \"External\"\n")
         assert execute(mut s, "set A2 7").diagnostics.len() == 0
         assert s.dirty
         let conflict = execute(mut s, "w")
@@ -1304,14 +1304,14 @@ test "commands: w revision-checked save rejects conflicts; w! overwrites; new pa
         assert conflict.mutations_applied == 0
         assert s.dirty
         assert conflict.hints.dirty
-        assert effects.read_text("book.hemo")? == "hemo 1\nsheet \"External\"\n"
+        assert effects.read_text("book.grid")? == "hemo 1\nsheet \"External\"\n"
 
         // w! overwrites the external change.
         let forced = execute(mut s, "w!")
         assert forced.diagnostics.len() == 0
         assert !s.dirty
         assert jget_bool(forced.payload, "forced") == true
-        let overwritten = effects.read_text("book.hemo")?
+        let overwritten = effects.read_text("book.grid")?
         assert overwritten.contains("sheet \"S\"")
         assert overwritten.contains("A1: number 42")
         assert overwritten.contains("A2: number 7")
@@ -1321,7 +1321,7 @@ test "commands: w revision-checked save rejects conflicts; w! overwrites; new pa
         let saved2 = execute(mut s, "w")
         assert saved2.diagnostics.len() == 0
         assert !s.dirty
-        assert effects.read_text("book.hemo")?.contains("A1: number 43")
+        assert effects.read_text("book.grid")?.contains("A1: number 43")
 
         // Fresh buffer with no path: w needs a path; w <path> writes atomically and records the path.
         let fresh = CommandSession.new(engine.Engine.empty())
@@ -1329,23 +1329,23 @@ test "commands: w revision-checked save rejects conflicts; w! overwrites; new pa
         cs_check_diag_code(nopath, E_NO_FILE)
 
         assert execute(mut fresh, "set B2 5").diagnostics.len() == 0
-        let first_save = execute(mut fresh, "w fresh.hemo")
+        let first_save = execute(mut fresh, "w fresh.grid")
         assert first_save.diagnostics.len() == 0
         assert !fresh.dirty
-        assert fresh.path == .Some("fresh.hemo")
+        assert fresh.path == .Some("fresh.grid")
         assert fresh.revision.is_some()
-        assert effects.MockFs.has_file("fresh.hemo")
-        let fresh_text = effects.read_text("fresh.hemo")?
+        assert effects.MockFs.has_file("fresh.grid")
+        let fresh_text = effects.read_text("fresh.grid")?
         assert fresh_text.contains("B2: number 5")
 
         // After tracking a revision, w checks it.
-        effects.MockFs.external_write("fresh.hemo", "hemo 1\nsheet \"Other\"\n")
+        effects.MockFs.external_write("fresh.grid", "hemo 1\nsheet \"Other\"\n")
         assert execute(mut fresh, "set B2 6").diagnostics.len() == 0
         let fresh_conflict = execute(mut fresh, "w")
         assert fresh_conflict.diagnostics[0].code == "E_REVISION_CONFLICT"
         let fresh_forced = execute(mut fresh, "w!")
         assert fresh_forced.diagnostics.len() == 0
-        assert effects.read_text("fresh.hemo")?.contains("B2: number 6")
+        assert effects.read_text("fresh.grid")?.contains("B2: number 6")
 
         // Injected write failure surfaces the effect diagnostic and keeps the session dirty.
         assert execute(mut fresh, "set B2 8").diagnostics.len() == 0
@@ -1546,16 +1546,16 @@ test "commands: sheet commands create, switch, list, rename, delete and undo" {
         assert engine.active_sheet_name(s.engine) == "Totals"
 
         // Save and reload preserves sheets, values and the cross-sheet formula.
-        let saved = execute(mut s, "w multi.hemo")
+        let saved = execute(mut s, "w multi.grid")
         assert saved.diagnostics.len() == 0
         assert !s.dirty
-        let on_disk = effects.read_text("multi.hemo")?
+        let on_disk = effects.read_text("multi.grid")?
         assert on_disk.contains("sheet \"Sheet1\"")
         assert on_disk.contains("sheet \"Budget\"")
         assert on_disk.contains("sheet \"Totals\"")
         assert on_disk.contains("formula \"=SUM(Budget!A1:A3)\"")
 
-        let reloaded = match open_session("multi.hemo") {
+        let reloaded = match open_session("multi.grid") {
             .Ok(sess) => sess
             .Err(_) => {
                 assert false
@@ -1619,7 +1619,7 @@ test "commands: sheet commands create, switch, list, rename, delete and undo" {
         // Quoted completion for sheet names containing spaces, and no-op rename keeps dirty false.
         let spaced = CommandSession.empty()
         assert execute(mut spaced, "sheet-new \"Q1 Budget\"").diagnostics.len() == 0
-        assert execute(mut spaced, "w spaced.hemo").diagnostics.len() == 0
+        assert execute(mut spaced, "w spaced.grid").diagnostics.len() == 0
         assert !spaced.dirty
         let noop_ren = execute(mut spaced, "sheet-rename \"Q1 Budget\"")
         assert noop_ren.diagnostics.len() == 0

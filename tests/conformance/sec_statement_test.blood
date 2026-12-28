@@ -1,7 +1,7 @@
 namespace tests.conformance.sec_statement
 
 // Task P18D: Golden SEC Regulation S-X Consolidated Statement of Operations.
-// Inline `.hemo 1` fixture exercises:
+// Inline `hemo 1` fixture exercises:
 // - 3-line centered header via `align:center-across` (no merged cells),
 // - `date:my` period headers (FY2024-FY2026),
 // - `accounting:0`, `comma:0`, `percent:1` margin rows,

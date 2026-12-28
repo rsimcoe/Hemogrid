@@ -121,7 +121,7 @@ pub struct CommandResult {
     pub hints: UiHints
 }
 
-/// Outcome of loading a `.hemo` file: a successfully constructed engine plus
+/// Outcome of loading a `.grid` file: a successfully constructed engine plus
 /// revision token and any recalculation diagnostics (for example circular refs).
 pub struct LoadOutcome {
     pub engine: engine.Engine
@@ -904,14 +904,14 @@ pub fn registry() -> Vec<CommandSpec> {
     specs.push(CommandSpec {
         name: "e"
         usage: "e [path]"
-        help: "Open or reload a .hemo workbook from path (or the current path). Refuses to discard unsaved changes; use e! to discard."
+        help: "Open or reload a .grid workbook from path (or the current path). Refuses to discard unsaved changes; use e! to discard."
         arg_spec: "[path]"
         kind: .Edit
     })
     specs.push(CommandSpec {
         name: "e!"
         usage: "e! [path]"
-        help: "Open or reload a .hemo workbook, discarding any unsaved changes in the current buffer."
+        help: "Open or reload a .grid workbook, discarding any unsaved changes in the current buffer."
         arg_spec: "[path]"
         kind: .EditForce
     })
@@ -1502,7 +1502,7 @@ pub fn CommandSession.empty() -> CommandSession {
     CommandSession.new(engine.Engine.empty())
 }
 
-/// Load and parse a `.hemo` file through the effects boundary and codec.
+/// Load and parse a `.grid` file through the effects boundary and codec.
 /// Err contains only fatal I/O or parse diagnostics; Ok may still carry
 /// recalculation diagnostics (for example circular references).
 pub fn load_outcome(path: str) -> Result<LoadOutcome, Vec<model.Diagnostic>> needs { effects.FileSystem } {

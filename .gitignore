@@ -11,6 +11,7 @@
 /Hemogrid.exe
 /cli
 /cli.exe
+/dist/
 tests/winapp/artifacts/
 
 # Benchmark generated artifacts

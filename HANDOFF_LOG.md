@@ -2030,3 +2030,42 @@ Each agent MUST append an entry here before ending its session.
   - `powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1 -Filter 11_help_drawer_and_docs -CaptureScreenshots` (visible host) -> 1 passed, 0 failed; latest artifacts `tests/winapp/artifacts/20261228-092804/` visually confirmed opaque 4-column drawer with zero bleed-through.
   - Full WinApp regression (visible host) -> 11 passed, 0 failed, 0 orphan `hemo.exe`/`Hemogrid.exe` processes.
 - **Assumptions / Contract Questions:** The depth-8 test-infrastructure change was required because P20D's Allowed Files excluded `HemogridWinApp.psm1`; no application source, model/engine, or contract files were changed in this integration step.
+
+## [Extension Rename] - Workbook File Extension `.hemo` -> `.grid` (Extension-Only)
+- **Task ID & Module:** Extension rename (`.hemo` -> `.grid`, preserving `hemo 1` in-file header and `hemo` CLI) across `src/ui/native/`, `src/commands/`, `scripts/`, `examples/`, `docs/`, `benchmarks/`, and `tests/`.
+- **Files Created / Modified:**
+  - `src/ui/native/app.blood` (updated `filter_ext` from `"hemo"` to `"grid"` for `:w`, `:w!`, `:e`, `:e!` file dialogs)
+  - `src/commands/commands.blood` (updated `:e`/`:e!` help text and doc comments from `.hemo` to `.grid`)
+  - `scripts/install-desktop.ps1` (registered `HKCU:\Software\Classes\.grid`; `-Uninstall` also cleans up legacy `.hemo` key if still bound to `Hemogrid.Workbook`)
+  - Renamed `examples/acme_3statement_model.hemo` -> `examples/acme_3statement_model.grid`; updated `examples/README.md`, `examples/verify_demo.ps1`, `examples/capture_demo_screenshots.ps1`
+  - Updated docs (`README.md`, `docs/PRODUCT_GUIDE.md`, `docs/CONTRACTS.md`, `docs/FINANCIAL_FEATURE_GUIDE.md`, `docs/EVALUATION_FRAMEWORK.md`, `shortcuts.html`)
+  - Updated active benchmark scripts (`benchmarks/README.md`, `benchmarks/generate_workbooks.ps1`, `benchmarks/run_perf.ps1`, `benchmarks/compare_spreadsheets.ps1`, `benchmarks/generate_xlsx_workbooks.py`, `benchmarks/finmodel_bench/*`)
+  - Updated test suite (`tests/cli_test.blood`, `tests/codec_test.blood`, `tests/commands_test.blood`, `tests/conformance/*.blood`, `tests/e2e/parity_test.blood`, `tests/effects_test.blood`, `tests/golden/sparse_external_prompt.txt`, `tests/model_test.blood`, `tests/property/codec_fuzz_test.blood`, `tests/ui_native_test.blood`, `tests/ui_state_test.blood`, `tests/winapp/06_launcher.ps1`, `tests/winapp/HemogridWinApp.psm1`)
+- **Tests Run & Pass/Fail Count:**
+  - `blood check`: `ok: check`
+  - `blood lint`: `ok: 0 lint findings`
+  - `blood test`: `405 passed, 0 failed, 0 skipped`
+  - `scripts/build-windows.ps1`: built `hemo.exe` and `Hemogrid.exe`
+  - `examples/verify_demo.ps1`: `22/22 checks passed` on `examples/acme_3statement_model.grid`
+- **Assumptions or Contract Questions:**
+  - Extension-only rename per user request: in-file format header remains `hemo 1` (`src/codec/codec.blood`), CLI binary remains `hemo` / `hemo.exe`, internal temp suffix `.hemo_tmp` unchanged, and archived `benchmarks/results/*` and `tasks/*` left untouched as historical records. If the user previously ran `scripts/install-desktop.ps1`, re-running it will register `.grid` in `HKCU`.
+
+## [Plan-P21] - One-Way .grid -> .xlsx Deliverable Export Task Specs (P21A-P21C)
+- **Date / Agent:** 2026-12-28 / Antigravity
+- **Task ID & Module:** Planning - 	asks/P21A_xlsx_codec_and_binary_fs.md, 	asks/P21B_xlsx_export_cmd_cli_ui.md, 	asks/P21C_xlsx_interop_verify.md
+- **Files Created / Modified:**
+  - 	asks/P21A_xlsx_codec_and_binary_fs.md (binary write_bytes_atomic on effects.FileSystem + MockFs, and pure-Blood zero-dependency OOXML + ZIP-STORE .xlsx exporter src/codec/xlsx.blood with _xlfn.XLOOKUP/_xlfn.CONCAT prefixing, DIV -> IFERROR translation, pre-populated cached <v> values, and full Phase 18 SEC/Wall Street style mapping incl. centerContinuous and double bottom underline)
+  - 	asks/P21B_xlsx_export_cmd_cli_ui.md (:export-xlsx command 35 -> 36, hemo export-xlsx <file.grid> <out.xlsx>, Ctrl+B Explorer browse .xlsx filter, File -> Export XLSX... menu, contract & README updates)
+  - 	asks/P21C_xlsx_interop_verify.md (examples/verify_xlsx_export.py cross-tool interop verifier testing examples/acme_3statement_model.grid export in both openpyxl 3.1.5 and local Desktop COM full recalculation for 0 errors & exact numeric parity + shortcuts.html / examples/README.md updates)
+  - HANDOFF_LOG.md
+- **Tests Run & Pass/Fail Count:** Planning/documentation only (post-P20 .grid extension confirmed: 49 functions, 35 commands, 27 format tokens).
+- **Assumptions or Contract Questions:** Pure Blood ZIP-STORE packager avoids external DLL/Python dependencies and remains 100% deterministic & testable with MockFs.
+
+## [Packaging] - Windows Release Packaging Script (`scripts/package-windows.ps1`)
+- **Task ID & Module:** Packaging (`scripts/package-windows.ps1`, `.gitignore`)
+- **Files Created / Modified:**
+  - `scripts/package-windows.ps1` (builds release `hemo.exe` + `Hemogrid.exe` via `scripts/build-windows.ps1 -Release` and packages `dist/Hemogrid-win64.zip` with `Hemogrid.exe`, `hemo.exe`, `shortcuts.html`, `functions.html`, `examples/acme_3statement_model.grid`, `scripts/install-desktop.ps1`, and a generated `README.txt`; supports `-SkipBuild` and `-OutPath`)
+  - `.gitignore` (added `/dist/`)
+- **Tests Run & Pass/Fail Count:**
+  - `powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1`: passed, produced `dist/Hemogrid-win64.zip` (1.4 MB) with release `opt=3, lto=thin` `hemo.exe`.
+- **Assumptions or Contract Questions:** None.

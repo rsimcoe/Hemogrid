@@ -1,6 +1,6 @@
 # ACME Corporation: Linked 3-Statement Model & DCF Demo
 
-`examples/acme_3statement_model.hemo` is a complete, investment-grade 5-sheet financial model for a fictional enterprise software company (**ACME CORPORATION**). Every derived figure is a live formula; the Balance Sheet ties out to `0.0` (`-`) in all seven years, and changing an input on `Assumptions` flows through all five sheets while the Balance Sheet stays balanced.
+`examples/acme_3statement_model.grid` is a complete, investment-grade 5-sheet financial model for a fictional enterprise software company (**ACME CORPORATION**). Every derived figure is a live formula; the Balance Sheet ties out to `0.0` (`-`) in all seven years, and changing an input on `Assumptions` flows through all five sheets while the Balance Sheet stays balanced.
 
 - **Sheets:** `Assumptions`, `IncomeStatement`, `BalanceSheet`, `CashFlow`, `DCF`
 - **Horizon:** 7 years: `FY24A`, `FY25A` (Actuals) and `FY26E`–`FY30E` (Forecast)
@@ -48,9 +48,9 @@
 ### Open the Model
 
 ```powershell
-.\Hemogrid.exe examples\acme_3statement_model.hemo
+.\Hemogrid.exe examples\acme_3statement_model.grid
 # or
-.\hemo.exe ui examples\acme_3statement_model.hemo
+.\hemo.exe ui examples\acme_3statement_model.grid
 ```
 
 The workbook opens on `Assumptions` with the active cell at `A1`.
@@ -76,25 +76,25 @@ All commands run from the repository root and emit versioned JSON on stdout with
 
 ```powershell
 # 1. Validate the workbook: valid=true, sheets=5, diagnostics=0 (exit 0)
-.\hemo.exe check examples\acme_3statement_model.hemo
+.\hemo.exe check examples\acme_3statement_model.grid
 
 # 2. Confirm the Balance Sheet ties out: every year display "-" and value 0
-.\hemo.exe read examples\acme_3statement_model.hemo --sheet BalanceSheet --range B28:H28 --compact
+.\hemo.exe read examples\acme_3statement_model.grid --sheet BalanceSheet --range B28:H28 --compact
 
 # 3. Read the valuation bridge: EV $918,309, Equity $972,073, Implied Share Price $97.21
-.\hemo.exe read examples\acme_3statement_model.hemo --sheet DCF --range B18:B26 --compact
+.\hemo.exe read examples\acme_3statement_model.grid --sheet DCF --range B18:B26 --compact
 
 # 4. Trace Implied Share Price precedents across all five sheets (180 steps, not truncated)
-.\hemo.exe explain examples\acme_3statement_model.hemo B26 --sheet DCF
+.\hemo.exe explain examples\acme_3statement_model.grid B26 --sheet DCF
 
 # 5. Read the full Income Statement (Revenue, EBITDA, Net Income, Diluted EPS)
-.\hemo.exe read examples\acme_3statement_model.hemo --sheet IncomeStatement --range B6:H26 --compact
+.\hemo.exe read examples\acme_3statement_model.grid --sheet IncomeStatement --range B6:H26 --compact
 
 # 6. Inspect the 5x5 sensitivity table
-.\hemo.exe read examples\acme_3statement_model.hemo --sheet DCF --range C30:G34 --compact
+.\hemo.exe read examples\acme_3statement_model.grid --sheet DCF --range C30:G34 --compact
 
 # 7. Inspect the Executive KPI lookup block
-.\hemo.exe read examples\acme_3statement_model.hemo --sheet DCF --range A37:G41 --compact
+.\hemo.exe read examples\acme_3statement_model.grid --sheet DCF --range A37:G41 --compact
 ```
 
 ## Verification & Screenshots
@@ -122,7 +122,7 @@ The script prints a PASS/FAIL table for all 22 checks, cleans up its temp copies
 powershell -NoProfile -ExecutionPolicy Bypass -File examples\capture_demo_screenshots.ps1
 ```
 
-`examples/capture_demo_screenshots.ps1` is a keyboard-only script that reuses `tests/winapp/HemogridWinApp.psm1` and requires the `winapp` CLI (same setup as the WinApp tests). It opens `examples\acme_3statement_model.hemo` in the native UI on `Assumptions` (sheet 0), cycles the five sheets with `gt`, and writes:
+`examples/capture_demo_screenshots.ps1` is a keyboard-only script that reuses `tests/winapp/HemogridWinApp.psm1` and requires the `winapp` CLI (same setup as the WinApp tests). It opens `examples\acme_3statement_model.grid` in the native UI on `Assumptions` (sheet 0), cycles the five sheets with `gt`, and writes:
 
 - `tests/winapp/artifacts/demo-<timestamp>/01-assumptions.png`
 - `tests/winapp/artifacts/demo-<timestamp>/02-income-statement.png`

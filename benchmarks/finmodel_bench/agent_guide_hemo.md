@@ -1,8 +1,8 @@
 # Hemogrid Agent Guide
 
-Hemogrid is a plain-text, local-first spreadsheet: a `.hemo` UTF-8 LF file plus a headless `hemo` CLI with versioned JSON on stdout.
+Hemogrid is a plain-text, local-first spreadsheet: a `.grid` UTF-8 LF file plus a headless `hemo` CLI with versioned JSON on stdout.
 
-## `.hemo 1` file format
+## `hemo 1` file format
 
 ```text
 hemo 1
@@ -59,7 +59,7 @@ hemo capabilities
 
 ## Quick self-verify loop
 
-1. Build/edit the `.hemo` file (direct text or `hemo mutate ... --stdin`/`--script`).
+1. Build/edit the `.grid` file (direct text or `hemo mutate ... --stdin`/`--script`).
 2. `hemo check <file>` -> must exit `0` with `diagnostics: 0`; fix parse/formula/circular errors.
 3. `hemo read <file> --range <range> --sheet <name> --compact` -> verify values, formulas, styles.
 4. On any error value, `hemo explain <file> <A1> --sheet <name>` -> find the origin cell (e.g. `#DIV/0!`, `#CIRC!`) and fix the root cause, not dependents.

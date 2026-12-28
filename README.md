@@ -1,10 +1,10 @@
 # Hemogrid
 
-Hemogrid is a local-first, keyboard-only spreadsheet written in Blood. It combines a modal, Vim-inspired editor, a practical spreadsheet formula engine, a plain-text `.hemo 1` workbook format, and a headless `hemo` CLI with the same semantic core.
+Hemogrid is a local-first, keyboard-only spreadsheet written in Blood. It combines a modal, Vim-inspired editor, a practical spreadsheet formula engine, a plain-text `.grid` (`hemo 1`) workbook format, and a headless `hemo` CLI with the same semantic core.
 
 - **Hemogrid** — the product.
 - `hemo` — the executable (headless subcommands plus the native window shell).
-- `.hemo` — the native UTF-8, line-oriented workbook file.
+- `.grid` — the native UTF-8, line-oriented workbook file (`hemo 1` format).
 - **Workbook**, **sheet**, **cell**, **command**, **keybinding** — the core vocabulary. There is no pointer interface.
 
 The UI, command layer, engine and CLI all dispatch through one command registry and one calculation engine (`src/engine/`, `src/commands/`). No calculation, formatting or reference-translation logic is duplicated in `src/cli/` or `src/ui/`.
@@ -30,7 +30,7 @@ Notes:
 
 - The bind mount does not survive a WSL restart; include the `mount --bind` and `blood pkg fetch` step in each new WSL invocation. `.blood/` is git-ignored and is never committed.
 - Plain `blood build` also exits 0 and produces the default artifact `cli` (the manifest entry is `cli.main`). Use `-o hemo` to name the executable `hemo`.
-- Native UI build: the same `blood build cli.main -o hemo` compiles the desktop window shell. Launch it with `./hemo ui` or `./hemo ui budget.hemo` (requires a display/WSLg). All other invocations are headless CLI commands.
+- Native UI build: the same `blood build cli.main -o hemo` compiles the desktop window shell. Launch it with `./hemo ui` or `./hemo ui budget.grid` (requires a display/WSLg). All other invocations are headless CLI commands.
 - **Windows-native note:** a Windows-native Blood 0.0.19 installation is not present on this machine, so Windows-native execution was not verified here. With a native Blood toolchain, the equivalent commands are `blood check`, `blood test`, `blood build cli.main -o hemo.exe`, `.\hemo.exe check ...`, and `.\hemo.exe ui [file]` from the repository root.
 
 ## Windows Desktop Launch & File Association
@@ -41,15 +41,15 @@ Build both `hemo.exe` and `Hemogrid.exe` (the native GUI launcher with the embed
 powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1
 ```
 
-Double-click `Hemogrid.exe` to open Hemogrid. It is a GUI-subsystem executable, so no PowerShell window appears; it starts `hemo.exe ui` hidden and forwards an optional `.hemo` file path, so double-clicking `budget.hemo` (once associated) opens that workbook.
+Double-click `Hemogrid.exe` to open Hemogrid. It is a GUI-subsystem executable, so no PowerShell window appears; it starts `hemo.exe ui` hidden and forwards an optional `.grid` file path, so double-clicking `budget.grid` (once associated) opens that workbook.
 
-To create per-user Start Menu and Desktop shortcuts and register `.hemo` as a double-click file association (no Administrator or UAC elevation; writes only `%APPDATA%`, `%USERPROFILE%\Desktop` and `HKCU:\Software\Classes`):
+To create per-user Start Menu and Desktop shortcuts and register `.grid` as a double-click file association (no Administrator or UAC elevation; writes only `%APPDATA%`, `%USERPROFILE%\Desktop` and `HKCU:\Software\Classes`):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/install-desktop.ps1
 ```
 
-Options: `-NoDesktop` skips the Desktop shortcut, `-NoFileAssoc` skips the `.hemo` association, and `-Uninstall` removes the Shortcuts and the `HKCU` `.hemo` / `Hemogrid.Workbook` registry keys. Windows File Explorer is refreshed immediately via `SHChangeNotify`.
+Options: `-NoDesktop` skips the Desktop shortcut, `-NoFileAssoc` skips the `.grid` association, and `-Uninstall` removes the Shortcuts and the `HKCU` `.grid` / `Hemogrid.Workbook` registry keys. Windows File Explorer is refreshed immediately via `SHChangeNotify`.
 
 ## Automated native UI tests (WinApp CLI)
 
@@ -60,9 +60,9 @@ winget install Microsoft.winappcli --source winget
 powershell -ExecutionPolicy Bypass -File tests/winapp/run_winapp_tests.ps1
 ```
 
-Options: `-Build` builds `hemo.exe` first via Blood (`blood build cli.main -o hemo.exe`), `-Filter <text>` runs only matching `NN_*.ps1` files (for example `-Filter 04_commands_menus_overlays`), and `-CaptureScreenshots` saves step screenshots under `tests/winapp/artifacts/<timestamp>/`. Each test uses an isolated temporary `.hemo` workbook, drives keyboard input only, verifies results through `hemo.exe check`/`read` and canonical file contents, and stops its session in `finally`; the runner reports and cleans up any orphan `hemo.exe` processes.
+Options: `-Build` builds `hemo.exe` first via Blood (`blood build cli.main -o hemo.exe`), `-Filter <text>` runs only matching `NN_*.ps1` files (for example `-Filter 04_commands_menus_overlays`), and `-CaptureScreenshots` saves step screenshots under `tests/winapp/artifacts/<timestamp>/`. Each test uses an isolated temporary `.grid` workbook, drives keyboard input only, verifies results through `hemo.exe check`/`read` and canonical file contents, and stops its session in `finally`; the runner reports and cleans up any orphan `hemo.exe` processes.
 
-## `.hemo 1` workbook format
+## `.grid` (`hemo 1`) workbook format
 
 A minimal valid budget workbook (canonical ordering is one declaration per line; load accepts any order):
 

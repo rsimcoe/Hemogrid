@@ -606,7 +606,7 @@ foreach ($entry in $catalog) {
     }
     $hit = $false
     foreach ($t in $filterTokens) {
-        if ($t -eq $entry.key -or $t -eq $entry.name.ToLowerInvariant() -or $t -eq ($entry.name + '.hemo') -or $t -eq ($entry.name + '.xlsx')) {
+        if ($t -eq $entry.key -or $t -eq $entry.name.ToLowerInvariant() -or $t -eq ($entry.name + '.grid') -or $t -eq ($entry.name + '.xlsx')) {
             $hit = $true
             break
         }
@@ -646,7 +646,7 @@ foreach ($m in @($metaDoc.workbooks)) {
     $metaByKey[[string]$m.key] = ConvertTo-OrderedHashtable $m
 }
 foreach ($entry in $selected) {
-    $hemoPath = Join-Path $workbooksDir ($entry.name + '.hemo')
+    $hemoPath = Join-Path $workbooksDir ($entry.name + '.grid')
     $xlsxPath = Join-Path $workbooksDir ($entry.name + '.xlsx')
     if (-not (Test-Path -LiteralPath $hemoPath -PathType Leaf)) {
         throw "Workbook not found: $hemoPath. Run benchmarks\generate_workbooks.ps1 first."
@@ -1130,8 +1130,8 @@ function Invoke-ReliabilityChecks {
         [string]$WorkbooksDir,
         [string]$TempDir
     )
-    $w1 = Join-Path $WorkbooksDir 'w1_small_model.hemo'
-    $w4 = Join-Path $WorkbooksDir 'w4_deep_chain.hemo'
+    $w1 = Join-Path $WorkbooksDir 'w1_small_model.grid'
+    $w4 = Join-Path $WorkbooksDir 'w4_deep_chain.grid'
     $checks = @()
 
     # 1. Revision conflict protection --------------------------------------
@@ -1141,7 +1141,7 @@ function Invoke-ReliabilityChecks {
         $w4OrigText = [System.IO.File]::ReadAllText($w4)
         $externalText = $w4OrigText.Replace("A1: number 1`n", "A1: number 2`n")
         if ($externalText -eq $w4OrigText) { throw 'could not prepare external edit text' }
-        $conflictFile = Join-Path $TempDir 'p17b_revision_conflict.hemo'
+        $conflictFile = Join-Path $TempDir 'p17b_revision_conflict.grid'
         $scriptPath = Join-Path $TempDir 'p17b_revision_script.txt'
         $scriptLines = @()
         for ($i = 0; $i -lt 20; $i++) { $scriptLines += ('set A1 ' + $i) }
@@ -1215,7 +1215,7 @@ function Invoke-ReliabilityChecks {
     $malOk = $false
     $malDetails = [ordered]@{}
     try {
-        $malFile = Join-Path $TempDir 'p17b_malformed_formula.hemo'
+        $malFile = Join-Path $TempDir 'p17b_malformed_formula.grid'
         Copy-Item -LiteralPath $w1 -Destination $malFile -Force
         $hashBefore = Get-FileSha256 $malFile
         $res = Invoke-HemoSimple -Arguments @('mutate', $malFile, '--cmd', 'set A1 =SUM(') -TimeoutSec 30
@@ -1251,7 +1251,7 @@ function Invoke-ReliabilityChecks {
     $cycOk = $false
     $cycDetails = [ordered]@{}
     try {
-        $cycFile = Join-Path $TempDir 'p17b_deep_cycle.hemo'
+        $cycFile = Join-Path $TempDir 'p17b_deep_cycle.grid'
         $w4Text = [System.IO.File]::ReadAllText($w4)
         $cycText = $w4Text.Replace("A1: number 1`n", "A1: formula `"=A5001`"`n")
         if ($cycText -eq $w4Text) { throw 'could not inject cycle into w4 copy' }
@@ -1293,7 +1293,7 @@ function Invoke-ReliabilityChecks {
     $staleOk = $false
     $staleDetails = [ordered]@{}
     try {
-        $staleFile = Join-Path $TempDir 'p17b_zero_stale_cache.hemo'
+        $staleFile = Join-Path $TempDir 'p17b_zero_stale_cache.grid'
         Copy-Item -LiteralPath $w1 -Destination $staleFile -Force
         $read1 = Invoke-HemoSimple -Arguments @('read', $staleFile, '--range', 'B123') -TimeoutSec 30
         $env1 = Parse-LastJsonObject ([string]$read1['stdout'])
@@ -1384,7 +1384,7 @@ try {
     foreach ($entry in $selected) {
         $key = $entry.key
         $name = $entry.name
-        $hemoPath = Join-Path $workbooksDir ($name + '.hemo')
+        $hemoPath = Join-Path $workbooksDir ($name + '.grid')
         $xlsxPath = Join-Path $workbooksDir ($name + '.xlsx')
         Write-Host ('Measuring ' + $name + ' ...')
 
@@ -1395,7 +1395,7 @@ try {
         $ops['hemogrid_cold_check']['recalculates_formulas'] = $true
 
         # 2. Hemogrid cold load + single-cell edit + recalc + atomic save
-        $mutateCopy = Join-Path $tempRoot ($name + '.mutate.hemo')
+        $mutateCopy = Join-Path $tempRoot ($name + '.mutate.grid')
         $prepareHemoCopy = {
             Copy-Item -LiteralPath $hemoPath -Destination $mutateCopy -Force
         }.GetNewClosure()
@@ -1659,7 +1659,7 @@ try {
 
     Add-Md '## Table 3: File Size, XML Bloat & LLM Token Footprint'
     Add-Md ''
-    Add-Md '| Workbook | .hemo raw KB | .hemo gzip KB | .xlsx zip KB | .xlsx unzipped XML KB | XML / .hemo raw | Tokens .hemo raw | Tokens .xlsx XML | Tokens `read --compact` 50-row slice | 1-cell diff (.hemo vs .xlsx) |'
+    Add-Md '| Workbook | .grid raw KB | .grid gzip KB | .xlsx zip KB | .xlsx unzipped XML KB | XML / .grid raw | Tokens .grid raw | Tokens .xlsx XML | Tokens `read --compact` 50-row slice | 1-cell diff (.grid vs .xlsx) |'
     Add-Md '|---|---:|---:|---:|---:|---:|---:|---:|---:|---|'
     foreach ($wb in $workbookResults) {
         $fm = $wb['file_metrics']
@@ -1678,10 +1678,10 @@ try {
         else {
             $diffXlsx = $xmlDiffCounts
         }
-        Add-Md ('| ' + $wb['name'] + ' | ' + (Format-Inv $hemoKb '0.0') + ' | ' + (Format-Inv $hemoGzKb '0.0') + ' | ' + (Format-Inv $xlsxKb '0.0') + ' | ' + (Format-Inv $xmlKb '0.0') + ' | ' + (Format-Inv $ratio '0.00') + 'x | ' + $tk['hemo_raw']['estimated_tokens'] + ' (' + $tk['hemo_raw']['bytes'] + ' B) | ' + $tk['xlsx_unzipped_xml']['estimated_tokens'] + ' (' + $tk['xlsx_unzipped_xml']['bytes'] + ' B) | ' + $tk['hemo_read_compact_slice']['estimated_tokens'] + ' (' + $tk['hemo_read_compact_slice']['bytes'] + ' B) | .hemo ' + $diffHemo + '; .xlsx ' + $diffXlsx + ' |')
+        Add-Md ('| ' + $wb['name'] + ' | ' + (Format-Inv $hemoKb '0.0') + ' | ' + (Format-Inv $hemoGzKb '0.0') + ' | ' + (Format-Inv $xlsxKb '0.0') + ' | ' + (Format-Inv $xmlKb '0.0') + ' | ' + (Format-Inv $ratio '0.00') + 'x | ' + $tk['hemo_raw']['estimated_tokens'] + ' (' + $tk['hemo_raw']['bytes'] + ' B) | ' + $tk['xlsx_unzipped_xml']['estimated_tokens'] + ' (' + $tk['xlsx_unzipped_xml']['bytes'] + ' B) | ' + $tk['hemo_read_compact_slice']['estimated_tokens'] + ' (' + $tk['hemo_read_compact_slice']['bytes'] + ' B) | .grid ' + $diffHemo + '; .xlsx ' + $diffXlsx + ' |')
     }
     Add-Md ''
-    Add-Md 'Token estimates use `round(chars / 4)` with exact byte counts in parentheses. `.hemo` sizes/tokens are measured after canonical `hemo format` coalescing on a temp copy. The 50-row `hemo read --compact` slice uses the workbook''s first sheet and its used column range (`A1:C50` for W1, `A1:D50` for W2/W3, `A1:B50` for W4).'
+    Add-Md 'Token estimates use `round(chars / 4)` with exact byte counts in parentheses. `.grid` sizes/tokens are measured after canonical `hemo format` coalescing on a temp copy. The 50-row `hemo read --compact` slice uses the workbook''s first sheet and its used column range (`A1:C50` for W1, `A1:D50` for W2/W3, `A1:B50` for W4).'
     Add-Md ''
 
     Add-Md '## Table 4: Pillar 2 Reliability Matrix'
@@ -1723,7 +1723,7 @@ try {
     if ($comStatus -ne 'available') {
         Add-Md ('- Desktop COM baseline skipped: `' + $comStatus + '`' + $(if ($comSkipReason) { ' — ' + $comSkipReason } else { '' }) + '.')
     }
-    Add-Md '- 1-cell `.hemo` diff changes one formula line (e.g., `Assumptions!B123`, `Drivers!B2`, `Data!D2` or `Sheet1!A2`) in the canonical text. The matching `.xlsx` edit is performed via openpyxl load/save, which regenerates the archive; git treats the compressed file as binary, while the decompressed XML diff reflects the touched worksheet plus document metadata.'
+    Add-Md '- 1-cell `.grid` diff changes one formula line (e.g., `Assumptions!B123`, `Drivers!B2`, `Data!D2` or `Sheet1!A2`) in the canonical text. The matching `.xlsx` edit is performed via openpyxl load/save, which regenerates the archive; git treats the compressed file as binary, while the decompressed XML diff reflects the touched worksheet plus document metadata.'
     Add-Md ''
     Add-Md '## Raw JSON'
     Add-Md ''

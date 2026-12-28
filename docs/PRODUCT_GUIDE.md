@@ -26,8 +26,8 @@ The product is not a claim of complete Microsoft Excel compatibility. It is a pr
 |---|---|
 | **Hemogrid** | The product. One word, capital H. |
 | `hemo` | The command name and headless CLI. Lowercase. |
-| `.hemo` | The native workbook file extension. |
-| **Workbook** | One `.hemo` document. |
+| `.grid` | The native workbook file extension. |
+| **Workbook** | One `.grid` document. |
 | **Sheet** | A grid of cells inside a workbook. |
 | **Cell** | An address such as `B3` or `$B$3`, with an input, a displayed result and optional formatting. |
 | **Command** | A named semantic operation, written with `:` in the interface and available through the CLI. |
@@ -64,7 +64,7 @@ These are invariants. A feature that violates one of them does not fit Hemogrid 
 
 ### 3.3 Plain text and derived state
 
-- `.hemo` files are UTF-8, line-oriented and human-readable.
+- `.grid` files are UTF-8, line-oriented and human-readable.
 - Persisted state records inputs and layout. Calculated values are derived on load and are never authoritative on disk.
 - Load accepts declarations in any order. Save writes a canonical order and formatting.
 - Unknown format versions and declarations fail loudly. They are never silently ignored.
@@ -120,7 +120,7 @@ The initial interaction set should remain compact. Exotic editor features such a
 
 ## 5. Workbook format
 
-A `.hemo` workbook is the durable, inspectable source of truth. A minimal example:
+A `.grid` workbook is the durable, inspectable source of truth. A minimal example:
 
 ```text
 hemo 1
@@ -166,7 +166,7 @@ An agent can work with Hemogrid in two complementary ways.
 
 ### 6.1 Direct file work
 
-An agent may read or edit a `.hemo` file with ordinary file tools. This is suitable for creating a workbook, reviewing a diff or making a small precise change. The agent validates the result with `hemo check` or another headless command before relying on it.
+An agent may read or edit a `.grid` file with ordinary file tools. This is suitable for creating a workbook, reviewing a diff or making a small precise change. The agent validates the result with `hemo check` or another headless command before relying on it.
 
 ### 6.2 Headless commands
 
@@ -308,7 +308,7 @@ Property-based tests, seeded generation and bounded model checking are preferred
 - Basic formatting: number formats, bold, fill and alignment.
 - Column width and row height through commands.
 - Row and column insertion and deletion with reference rewriting (`:row-insert`, `:row-delete`, `:col-insert`, `:col-delete`).
-- Native `.hemo` open/save with canonical formatting, atomic writes and external-change detection.
+- Native `.grid` open/save with canonical formatting, atomic writes and external-change detection.
 - CSV import/export and TSV clipboard interchange.
 - Headless validation, reading, inspection, explanation, mutation and formatting.
 - Keyboard and assistive-technology access to the active cell and document state.

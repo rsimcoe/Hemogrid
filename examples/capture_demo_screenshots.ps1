@@ -1,4 +1,4 @@
-# Keyboard-only visual screenshot capture for examples/acme_3statement_model.hemo.
+# Keyboard-only visual screenshot capture for examples/acme_3statement_model.grid.
 # Windows PowerShell 5.1 compatible. Reuses tests/winapp/HemogridWinApp.psm1.
 # Launches the native UI on Assumptions (sheet 0), cycles all 5 sheets with gt,
 # saves one PNG per sheet under tests/winapp/artifacts/demo-<timestamp>/.
@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 
 $script:RepoRoot = Split-Path -Parent $PSScriptRoot
 $modulePath = Join-Path $script:RepoRoot 'tests\winapp\HemogridWinApp.psm1'
-$workbook = Join-Path $script:RepoRoot 'examples\acme_3statement_model.hemo'
+$workbook = Join-Path $script:RepoRoot 'examples\acme_3statement_model.grid'
 $artifactBase = Join-Path $script:RepoRoot 'tests\winapp\artifacts'
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $artifactDir = Join-Path $artifactBase ('demo-' + $stamp)

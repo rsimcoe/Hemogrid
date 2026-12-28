@@ -14,7 +14,7 @@ search_input: "" preview=0
 help: open=false filter="" entries=0
 quit: false force_quit: false
 overlay: none
-external_prompt: kind=external_change path=book.hemo message="Detected external change on disk"
+external_prompt: kind=external_change path=book.grid message="Detected external change on disk"
 status_line: [NORMAL] Sheet1!Z50000 external-prompt | ok
 status_level: info
 visible_cells: 1

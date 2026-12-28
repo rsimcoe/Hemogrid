@@ -20,7 +20,7 @@ Today (`src/model/core.blood`, `src/engine/engine.blood`, `src/codec/codec.blood
 
 ## 2. SEC & Institutional Formatting Spec (What to Build Next)
 
-Real SEC 10-K/10-Q Income Statements, Balance Sheets, and IB/FP&A models rely on a **small, disciplined set of formatting primitives**—all of which fit naturally into Hemogrid's interned `Style` table and coalesced `.hemo 1` `format <Range> <token>` declarations with zero binary bloat:
+Real SEC 10-K/10-Q Income Statements, Balance Sheets, and IB/FP&A models rely on a **small, disciplined set of formatting primitives**—all of which fit naturally into Hemogrid's interned `Style` table and coalesced `hemo 1` `format <Range> <token>` declarations with zero binary bloat:
 
 ### A. Number & Date Formats (`NumberFormat`)
 1. **Thousands separators everywhere in formatted numbers:**
@@ -81,8 +81,8 @@ To keep Hemogrid sharper, faster, and more reliable than legacy desktop spreadsh
 | **Navigation & Layout** | **Freeze Panes** (`:freeze B2`, `:freeze-rows 1`, `:freeze-cols 1`), Auto-fit column width (`:width-auto`), Negative-zero normalization (`-0.0 → 0.0` in `ROUND`/display) | Essential for day-to-day human review of 100+ row models; tiny, clean state. |
 | **Core Analyst Functions** | Already have 48! Next high-ROI additions: `XIRR`, `XNPV`, `RATE`, `NPER`, `MAXIFS`, `MINIFS`, `TEXT`, `SUBSTITUTE`, `FIND`, `IFNA`, `ISBLANK`, `ISERROR`, `ISNUMBER`, `SQRT`, `LN`, `EXP`, `STDEV`, `MEDIAN`, `RANK` | Covers 99% of corporate finance, PE/IB, and FP&A formulas without bloat. |
 | **Model Hygiene & Auditing** | Built-in **Trace Precedents / Dependents** UI overlay (powered by existing cross-sheet `inspect`/`explain`), **Model Check / Audit** panel (`hemo check` summary of all errors/checks), **Named Ranges / Constants** (e.g., `name WACC Assumptions!B12`) | Huge win for both analysts and agents—makes formulas self-documenting (`=FCF/(1+WACC)^5`). |
-| **Data & Analytics (Stage 4)** | **Embedded DuckDB + Data Connectors** (CSV, Parquet, SQL, APIs) behind `src/effects/` with declarative query bindings in `.hemo` | Solves the 100k–10M raw row problem cleanly: `.hemo` stays small and diffable while DuckDB crushes raw aggregation. |
-| **External Handoff (Stage 4+)** | **One-Way `.hemo → .xlsx` Export** (`hemo export-xlsx`) preserving formulas, computed values, and SEC formatting | Lets analysts build/audit in Hemogrid (with AI agents) and email a clean `.xlsx` deliverable to external CFOs/auditors. |
+| **Data & Analytics (Stage 4)** | **Embedded DuckDB + Data Connectors** (CSV, Parquet, SQL, APIs) behind `src/effects/` with declarative query bindings in `.grid` | Solves the 100k–10M raw row problem cleanly: `.grid` stays small and diffable while DuckDB crushes raw aggregation. |
+| **External Handoff (Stage 4+)** | **One-Way `.grid → .xlsx` Export** (`hemo export-xlsx`) preserving formulas, computed values, and SEC formatting | Lets analysts build/audit in Hemogrid (with AI agents) and email a clean `.xlsx` deliverable to external CFOs/auditors. |
 | **Sorting & Filtering** | Deterministic range `:sort <range> <col> [asc|desc]` (engine-level, undoable) | Core analyst workflow with clean command + CLI parity. |
 
 ### EXCLUDE — Legacy Anti-Patterns That Hurt Analysts & Agents
@@ -91,11 +91,11 @@ To keep Hemogrid sharper, faster, and more reliable than legacy desktop spreadsh
 |---|---|---|
 | **Merged Cells** | Breaks column selection, formula translation, sorting, structural inserts, and LLM range reasoning. Banned by institutional modeling standards. | **`align:center-across`** (identical visual result, zero grid corruption). |
 | **Mouse / Ribbon / Drag-to-Resize** | Violates keyboard-only & command-parity invariants; hides features behind undocumented UI states. | Modal Vim navigation, `:` commands with completion, Formula Point Mode, keyboard menu bar. |
-| **VBA / Macros / Embedded Scripting** | Security nightmare, opaque binary blobs, non-deterministic side effects, untestable by agents. | Headless `hemo` CLI + `--stdin` scripts + Git-versioned `.hemo` files + external Python/agent orchestration. |
+| **VBA / Macros / Embedded Scripting** | Security nightmare, opaque binary blobs, non-deterministic side effects, untestable by agents. | Headless `hemo` CLI + `--stdin` scripts + Git-versioned `.grid` files + external Python/agent orchestration. |
 | **Volatile Dynamic-Ref Functions (`INDIRECT`, `OFFSET`, `RAND`, `NOW`)** | Breaks static dependency graphs, destroys incremental recalculation, makes `inspect`/`explain` incomplete and non-deterministic. | `INDEX`/`MATCH`/`XLOOKUP` (non-volatile, statically traceable!) and explicit date inputs. |
 | **Floating Shapes, ClipArt, WordArt, Embedded Images** | Non-tabular presentation clutter that bloats files and breaks plain-text diffs. | Clean native grid + external presentation tools if needed. |
 | **Multi-Font Rich Text Inside One Cell** | Massive XML/style complexity with near-zero modeling value. | Cell-level `bold`, `italic`, `fg:#RRGGBB`, `indent`. |
-| **Implicit Silent Coercion / Persisted Stale Caches** | #1 source of silent financial modeling bugs and `.xlsx` agent failures. | Explicit types in `.hemo 1`, loud diagnostics, and always-derived calculation. |
+| **Implicit Silent Coercion / Persisted Stale Caches** | #1 source of silent financial modeling bugs and `.xlsx` agent failures. | Explicit types in `hemo 1`, loud diagnostics, and always-derived calculation. |
 | **Complex 3D Charts / Pivot-Table XML Blobs** | Bloats workbooks and creates opaque state agents cannot reliably edit or verify. | Declarative DuckDB summary queries (Stage 4) + lightweight terminal/native sparklines or clean data export. |
 
 ---
@@ -103,10 +103,10 @@ To keep Hemogrid sharper, faster, and more reliable than legacy desktop spreadsh
 ## 4. Recommended Next Phases (Post-Phase 17)
 
 1. **Phase 18 — SEC & Wall Street Financial Formatting (`P18A`–`P18C`):**
-   - `P18A`: Extend `Style` / `NumberFormat` / `Alignment` (`accounting`, commas, `(neg)`, `date:*`, `border:top|bottom|subtotal|total`, `align:center-across`, `indent:<0-4>`, `italic`, `fg:#RRGGBB`) in `src/model/`, `src/engine/`, `src/codec/` with coalesced `.hemo 1` support.
+   - `P18A`: Extend `Style` / `NumberFormat` / `Alignment` (`accounting`, commas, `(neg)`, `date:*`, `border:top|bottom|subtotal|total`, `align:center-across`, `indent:<0-4>`, `italic`, `fg:#RRGGBB`) in `src/model/`, `src/engine/`, `src/codec/` with coalesced `hemo 1` support.
    - `P18B`: Native UI rendering for double accounting underlines, Center Across Selection, indentation, italic, and semantic text color + `:freeze` panes.
    - `P18C`: SEC 10-K Income Statement golden fixture + WinApp visual screenshot E2E verification.
 2. **Phase 19 — Embedded DuckDB & Data Connectors (Stage 4):**
-   - Declarative query bindings in `.hemo` + DuckDB provider behind `src/effects/` to query 100k–10M row Parquet/CSV/SQL tables into bounded sheet ranges.
-3. **Phase 20 — One-Way `.hemo → .xlsx` Deliverable Export:**
-   - Export formatted `.hemo` financial models (with formulas, values, accounting formats, borders, and Center Across Selection) to `.xlsx` for external stakeholders.
+   - Declarative query bindings in `.grid` + DuckDB provider behind `src/effects/` to query 100k–10M row Parquet/CSV/SQL tables into bounded sheet ranges.
+3. **Phase 20 — One-Way `.grid → .xlsx` Deliverable Export:**
+   - Export formatted `.grid` financial models (with formulas, values, accounting formats, borders, and Center Across Selection) to `.xlsx` for external stakeholders.

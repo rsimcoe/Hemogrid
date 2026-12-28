@@ -1,6 +1,6 @@
 namespace codec
 
-// Unit tests for src/codec/ (Task P1D): .hemo 1 parser/writer, CSV and TSV.
+// Unit tests for src/codec/ (Task P1D): hemo 1 parser/writer, CSV and TSV.
 
 priv fn ct_addr(a1: str) -> model.CellAddr {
     match model.parse_cell_addr(a1) {
@@ -79,7 +79,7 @@ priv fn ct_expect_line(ds: Vec<model.Diagnostic>, code: str, line: u64) {
 }
 
 // ---------------------------------------------------------------------------
-// .hemo 1 positive round trips and canonical output
+// hemo 1 positive round trips and canonical output
 // ---------------------------------------------------------------------------
 
 test "codec: product guide example canonical output and round trip" {
@@ -441,7 +441,7 @@ test "codec: comments, blank lines and CRLF are accepted" {
 }
 
 // ---------------------------------------------------------------------------
-// .hemo 1 negative diagnostics with line numbers
+// hemo 1 negative diagnostics with line numbers
 // ---------------------------------------------------------------------------
 
 test "codec: unsupported version fails with accurate line" {

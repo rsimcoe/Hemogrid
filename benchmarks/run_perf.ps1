@@ -381,10 +381,10 @@ $hardware = [ordered]@{
 }
 
 $catalog = @(
-    @{ key = 'w1'; name = 'w1_small_model'; file = 'w1_small_model.hemo'; description = 'Small 12-month multi-sheet model (~1,000 cells, ~350 formulas, 3 sheets)' },
-    @{ key = 'w2'; name = 'w2_medium_model'; file = 'w2_medium_model.hemo'; description = 'Medium 4-sheet model (~10,000 cells, ~2,500 formulas, 500+ range formulas)' },
-    @{ key = 'w3'; name = 'w3_large_dataset'; file = 'w3_large_dataset.hemo'; description = 'Large 25k-row dataset (~100,000 cells + 250 rollup formulas, 2 sheets)' },
-    @{ key = 'w4'; name = 'w4_deep_chain'; file = 'w4_deep_chain.hemo'; description = 'Deep 5,000-formula dependency chain + 200 range subscriptions' }
+    @{ key = 'w1'; name = 'w1_small_model'; file = 'w1_small_model.grid'; description = 'Small 12-month multi-sheet model (~1,000 cells, ~350 formulas, 3 sheets)' },
+    @{ key = 'w2'; name = 'w2_medium_model'; file = 'w2_medium_model.grid'; description = 'Medium 4-sheet model (~10,000 cells, ~2,500 formulas, 500+ range formulas)' },
+    @{ key = 'w3'; name = 'w3_large_dataset'; file = 'w3_large_dataset.grid'; description = 'Large 25k-row dataset (~100,000 cells + 250 rollup formulas, 2 sheets)' },
+    @{ key = 'w4'; name = 'w4_deep_chain'; file = 'w4_deep_chain.grid'; description = 'Deep 5,000-formula dependency chain + 200 range subscriptions' }
 )
 
 # Optional workbook filter (accepts keys w1..w4, names, file names, or comma-separated lists).
@@ -440,7 +440,7 @@ try {
         $wbPath = Join-Path $workbooksDir $entry.file
         Write-Host ("Measuring " + $entry.name + " ...")
         $fileMetrics = Get-FileMetrics $wbPath
-        $mutateCopy = Join-Path $tempRoot ($entry.name + '.mutate.hemo')
+        $mutateCopy = Join-Path $tempRoot ($entry.name + '.mutate.grid')
         $prepareCopy = {
             Copy-Item -LiteralPath $wbPath -Destination $mutateCopy -Force
         }.GetNewClosure()

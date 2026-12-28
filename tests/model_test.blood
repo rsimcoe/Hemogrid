@@ -331,7 +331,7 @@ test "formula AST and mutation types" {
     let located = Diagnostic {
         code: "E_TEST"
         message: "located"
-        file: .Some("book.hemo")
+        file: .Some("book.grid")
         line: .Some(3)
         cell: .Some(CellAddr { col: 0, row: 0 })
         span: .Some((0, 4))

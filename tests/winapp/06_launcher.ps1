@@ -254,7 +254,7 @@ function New-LauncherTestWorkspace {
     $unique = [Guid]::NewGuid().ToString('N').Substring(0, 8)
     $dir = Join-Path ([System.IO.Path]::GetTempPath()) ("hemo launcher test-" + $stamp + '-' + $unique)
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    $filePath = Join-Path $dir 'budget.hemo'
+    $filePath = Join-Path $dir 'budget.grid'
     $seed = "hemo 1`nsheet `"Budget`"`n`nA2: text `"Seed`"`n"
     $utf8 = New-Object System.Text.UTF8Encoding -ArgumentList $false
     [System.IO.File]::WriteAllText($filePath, $seed, $utf8)

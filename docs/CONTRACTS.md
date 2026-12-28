@@ -59,7 +59,7 @@ All modules share these pure, data-only types (no closures, no host effects):
 
 ---
 
-## 2. Native `.hemo 1` File Grammar (`src/codec/`)
+## 2. Native `.grid` (`hemo 1`) File Grammar (`src/codec/`)
 
 - **Encoding:** UTF-8, LF (`\n`) on canonical save (accepts CRLF on load).
 - **Header:** First non-empty line MUST be `hemo 1`. Any other version fails loudly with diagnostic code `E_UNSUPPORTED_VERSION`.

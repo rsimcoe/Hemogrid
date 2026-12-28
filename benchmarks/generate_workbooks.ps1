@@ -437,10 +437,10 @@ function Write-W4([string]$path) {
 
 $swTotal = [System.Diagnostics.Stopwatch]::StartNew()
 
-$w1 = Join-Path $OutDir 'w1_small_model.hemo'
-$w2 = Join-Path $OutDir 'w2_medium_model.hemo'
-$w3 = Join-Path $OutDir 'w3_large_dataset.hemo'
-$w4 = Join-Path $OutDir 'w4_deep_chain.hemo'
+$w1 = Join-Path $OutDir 'w1_small_model.grid'
+$w2 = Join-Path $OutDir 'w2_medium_model.grid'
+$w3 = Join-Path $OutDir 'w3_large_dataset.grid'
+$w4 = Join-Path $OutDir 'w4_deep_chain.grid'
 
 $t = [System.Diagnostics.Stopwatch]::StartNew()
 Write-W1 $w1

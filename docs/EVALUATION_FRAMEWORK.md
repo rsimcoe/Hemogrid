@@ -30,7 +30,7 @@ However, auditing the current implementation reveals **six concrete gaps and sca
 3. **Dense range iteration in evaluator (`src/eval/functions.blood`):**
    - Range functions (`SUM`, `SUMIF`, `VLOOKUP`, etc.) iterate every `(row, col)` coordinate in a range rectangle. A sparse `=SUM(A1:A100000)` performs 100,000 map lookups instead of iterating only populated cells in the range.
 4. **Per-cell format expansion on canonical save (`src/codec/codec.blood`):**
-   - Canonical save emits one `format <A1> <prop>` line per cell rather than coalescing contiguous ranges. Formatting `B2:B50000 currency` writes 50,000 `format` lines—inflating `.hemo` file size, parse time, and LLM token count.
+   - Canonical save emits one `format <A1> <prop>` line per cell rather than coalescing contiguous ranges. Formatting `B2:B50000 currency` writes 50,000 `format` lines—inflating `.grid` file size, parse time, and LLM token count.
 
 ### B. Agent-First & Financial Modeling Gaps (Will hurt Agent/LLM benchmarks)
 5. **Cross-sheet `inspect` / `explain` gap (`src/engine/engine.blood`):**
@@ -65,7 +65,7 @@ flowchart LR
 - **Goal:** Establish repeatable local measurements *before* optimizing, so every future change has a verified before/after delta.
 - **Deliverables:**
   - Create a `benchmarks/` harness with deterministic workbook generators at four tiers: **Small** (1k cells), **Medium** (10k cells / 2k formulas), **Large** (100k cells / 20k formulas), and **Wide-Sparse** (extreme coordinates up to `XFD100000`).
-  - Record baseline wall time, CPU time, peak RAM (working set), and `.hemo` file size (raw & gzipped) on `hemo check`, `hemo read`, and `hemo mutate`.
+  - Record baseline wall time, CPU time, peak RAM (working set), and `.grid` file size (raw & gzipped) on `hemo check`, `hemo read`, and `hemo mutate`.
   - Keep all benchmark scripts outside `src/` so the core engine remains pure.
 
 ### Stage 1: Minimum Viable Financial Modeling
@@ -80,9 +80,9 @@ flowchart LR
 - **Deliverables:**
   - Add `hemo mutate <file> --stdin` (or `--script <path>`) for atomic multi-hundred-command transactions without OS argv limits.
   - Add `hemo capabilities` returning a machine-readable JSON manifest of supported functions (with arity), commands, format tokens, and engine limits—preventing LLMs from hallucinating unsupported Excel functions.
-  - Coalesce contiguous range formatting in canonical `.hemo 1` output (e.g., `format B2:B100 currency` instead of 99 lines) while preserving deterministic canonical ordering.
+  - Coalesce contiguous range formatting in canonical `hemo 1` output (e.g., `format B2:B100 currency` instead of 99 lines) while preserving deterministic canonical ordering.
   - Add a token-efficient read mode (e.g., `hemo read --compact` or `--values-only`) so agents inspecting 500 cells don't burn context on repeated default style objects.
-  - Author a concise **Hemogrid Agent Guide / Skill** (<= 1,500 tokens) documenting `.hemo 1` syntax and `hemo` CLI patterns.
+  - Author a concise **Hemogrid Agent Guide / Skill** (<= 1,500 tokens) documenting `hemo 1` syntax and `hemo` CLI patterns.
 - **-> GATE 1 (Start Agent/LLM Evaluations):** Once Stages 1 & 2 are complete, launch the **Pillar 1 (FinModel-Bench)** head-to-head LLM evaluation suite.
 
 ### Stage 3: Engine & Storage Performance Scaling
@@ -96,12 +96,12 @@ flowchart LR
 
 ### Stage 4: Embedded Analytics & Data Connectors (Long-Term Architecture)
 - **Where DuckDB & data connectors fit without breaking Hemogrid's principles:**
-  - Hemogrid's Product Guide states: *".hemo files are plain-text, diffable, and not a general SQL database."*
-  - Putting 500,000 raw transaction rows into a plain-text `.hemo` file (or an `.xlsx` file) is the wrong abstraction for both humans and LLMs.
+  - Hemogrid's Product Guide states: *".grid files are plain-text, diffable, and not a general SQL database."*
+  - Putting 500,000 raw transaction rows into a plain-text `.grid` file (or an `.xlsx` file) is the wrong abstraction for both humans and LLMs.
   - Instead, separate **Logic** from **Raw Data**:
-    - **`.hemo` workbook (Logic Layer):** Assumptions, formulas, formatting, layout, and declarative **data source / query bindings** (small, Git-diffable, LLM-readable).
+    - **`.grid` workbook (Logic Layer):** Assumptions, formulas, formatting, layout, and declarative **data source / query bindings** (small, Git-diffable, LLM-readable).
     - **Embedded DuckDB + Connectors (Data Layer, behind `src/effects/`):** Queries external CSV, Parquet, SQL databases, or APIs in-process and materializes bounded result tables or aggregated outputs into designated sheet ranges.
-  - **Why this is a killer agent advantage:** An agent can inspect a 200-line `.hemo` model + a 10-line SQL query instead of choking on a 150 MB `.xlsx` file with hidden PowerQuery XML blobs.
+  - **Why this is a killer agent advantage:** An agent can inspect a 200-line `.grid` model + a 10-line SQL query instead of choking on a 150 MB `.xlsx` file with hidden PowerQuery XML blobs.
 
 ---
 
@@ -118,7 +118,7 @@ When Gates 1 and 2 are reached, evaluate Hemogrid against control baselines usin
 
 ### Pillar 1: Agent/LLM Ease of Use ("FinModel-Bench")
 
-Run the same set of LLMs (at least one frontier reasoning model and one fast/cost-optimized model, across 3–5 runs per task) on identical prompts under two harnesses: **Hemogrid (`hemo` CLI + `.hemo`)** vs. **Excel (`openpyxl` + LibreOffice/Excel recalc)**.
+Run the same set of LLMs (at least one frontier reasoning model and one fast/cost-optimized model, across 3–5 runs per task) on identical prompts under two harnesses: **Hemogrid (`hemo` CLI + `.grid`)** vs. **Excel (`openpyxl` + LibreOffice/Excel recalc)**.
 
 | Task Tier | Financial Analyst Scenario | Verification Criteria |
 |---|---|---|
@@ -175,8 +175,8 @@ Measured on fixed, documented Windows hardware with cold and warm runs (median +
 
 | Metric | How to Measure | Why It Matters |
 |---|---|---|
-| **On-Disk Size (Raw & Gzipped)** | Compare `.hemo` vs. `.xlsx` (which is already ZIP-compressed) across W1–W3. | Exposes where plain text wins (small/medium models, zero XML boilerplate) and where range-coalescing or external DuckDB tables are needed (W3). |
-| **LLM Token Footprint** | Tokenize `.hemo` vs. unzipped `.xlsx` XML (`sheet1.xml` + `sharedStrings.xml` + `styles.xml`) vs. `hemo read` JSON. | Directly predicts LLM context window consumption and API cost. |
+| **On-Disk Size (Raw & Gzipped)** | Compare `.grid` vs. `.xlsx` (which is already ZIP-compressed) across W1–W3. | Exposes where plain text wins (small/medium models, zero XML boilerplate) and where range-coalescing or external DuckDB tables are needed (W3). |
+| **LLM Token Footprint** | Tokenize `.grid` vs. unzipped `.xlsx` XML (`sheet1.xml` + `sharedStrings.xml` + `styles.xml`) vs. `hemo read` JSON. | Directly predicts LLM context window consumption and API cost. |
 | **Git Diff Cleanliness** | Change 1 formula and 1 format; count diff lines and human readability. | Proves version-control & code-review superiority for financial governance/SOX auditability. |
 
 ---
@@ -185,8 +185,8 @@ Measured on fixed, documented Windows hardware with cold and warm runs (median +
 
 To move smoothly from where Hemogrid is today into Gate 1 and Gate 2:
 
-1. **Build Stage 0 Baseline Script (`benchmarks/run_perf.ps1`):** Generate W1–W3 `.hemo` workbooks and record today's baseline load/recalc time, peak RAM, and file size.
+1. **Build Stage 0 Baseline Script (`benchmarks/run_perf.ps1`):** Generate W1–W3 `.grid` workbooks and record today's baseline load/recalc time, peak RAM, and file size.
 2. **Close the Cross-Sheet Trace Gap:** Upgrade `InspectResult` / `ExplainStep` to `CellKey` so `hemo inspect` and `hemo explain` trace across sheets.
 3. **Add Financial Analyst Function Pack:** Implement `INDEX`, `MATCH`, `SUMIFS`, `COUNTIFS`, `AVERAGEIFS`, `SUMPRODUCT`, `NPV`, `IRR`, `PMT`, and date serial functions with conformance tests.
-4. **Add Agent Batching & Discovery:** Implement `hemo mutate --stdin`, `hemo capabilities`, and range-coalesced `format` output in `.hemo 1`.
+4. **Add Agent Batching & Discovery:** Implement `hemo mutate --stdin`, `hemo capabilities`, and range-coalesced `format` output in `hemo 1`.
 5. **Run Pilot FinModel-Bench (Gate 1):** Execute T1–T4 with 2 models comparing Hemogrid vs. `openpyxl`+Excel to validate the thesis and let real agent failure logs guide Stage 3 optimizations.

@@ -1,7 +1,7 @@
-"""Automated grader for FinModel-Bench (Hemogrid .hemo CLI and .xlsx via openpyxl).
+"""Automated grader for FinModel-Bench (Hemogrid .grid CLI and .xlsx via openpyxl).
 
 Usage:
-    python grade.py --task T1 --harness hemogrid --file path.hemo
+    python grade.py --task T1 --harness hemogrid --file path.grid
     python grade.py --task T1 --harness xlsx --file path.xlsx [--recalc-com]
 
 Prints one JSON verdict with keys: ok, task, harness, checks_passed,
@@ -437,7 +437,7 @@ def grade_hemogrid(task, file_path):
     overrides = spec["sensitivity"]["overrides"]
     try:
         with tempfile.TemporaryDirectory(prefix="finmodel_grade_") as td:
-            tmp_path = os.path.join(td, "model.hemo")
+            tmp_path = os.path.join(td, "model.grid")
             shutil.copyfile(file_path, tmp_path)
             commands = []
             for sheet, addr, value in mutations:

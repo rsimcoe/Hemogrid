@@ -1,7 +1,7 @@
 namespace tests.conformance.finmodel
 
 // Task P15C: Golden 3-statement + 5-year DCF conformance evaluation.
-// The inline `.hemo 1` fixture below builds a complete five-sheet model
+// The inline `hemo 1` fixture below builds a complete five-sheet model
 // (Assumptions, IncomeStatement, BalanceSheet, CashFlow, DCF) using the Phase
 // 15 function set: `^` exponentiation, DATE/EOMONTH/YEAR date serials, PMT
 // debt amortisation, NPV/IRR valuation, and INDEX/MATCH/XLOOKUP summaries.

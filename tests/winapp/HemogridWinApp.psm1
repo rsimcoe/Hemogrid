@@ -262,7 +262,7 @@ function New-HemoTestWorkspace {
     param(
         [string]$Name = 'hemo',
         [string]$SeedContent,
-        [string]$FileName = 'test.hemo'
+        [string]$FileName = 'test.grid'
     )
 
     $safe = ($Name -replace '[^A-Za-z0-9._-]', '-')

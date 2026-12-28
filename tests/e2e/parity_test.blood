@@ -442,11 +442,11 @@ test "e2e parity: budget workbook via UI keys vs CLI mutate yields identical byt
     provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
         e2e_reset()
         let base = "hemo 1\nsheet \"Budget\"\n"
-        effects.MockFs.seed("ui_budget.hemo", base)
-        effects.MockFs.seed("cli_budget.hemo", base)
+        effects.MockFs.seed("ui_budget.grid", base)
+        effects.MockFs.seed("cli_budget.grid", base)
 
         let st = ui_empty()
-        ui_cmd(mut st, "e ui_budget.hemo")
+        ui_cmd(mut st, "e ui_budget.grid")
         assert st.status_level == .Info
         assert st.status_message == "ok"
         assert !st.session.dirty
@@ -510,7 +510,7 @@ test "e2e parity: budget workbook via UI keys vs CLI mutate yields identical byt
             "width B 14",
             "height 1 30",
         ]
-        let cap = cli_capture(mutate_args("cli_budget.hemo", cmds, false))
+        let cap = cli_capture(mutate_args("cli_budget.grid", cmds, false))
         assert cap.0 == 0
         assert cap.2 == ""
         let env = parse_json(cap.1)
@@ -518,8 +518,8 @@ test "e2e parity: budget workbook via UI keys vs CLI mutate yields identical byt
         assert jget_str(env, "command") == "mutate"
 
         // Canonical file bytes are identical.
-        let ui_bytes = effects.read_text("ui_budget.hemo")?
-        let cli_bytes = effects.read_text("cli_budget.hemo")?
+        let ui_bytes = effects.read_text("ui_budget.grid")?
+        let cli_bytes = effects.read_text("cli_budget.grid")?
         assert ui_bytes == cli_bytes
         assert ui_bytes.starts_with("hemo 1\nsheet \"Budget\"\n\n")
         assert ui_bytes.contains("A1: text \"Monthly budget\"")
@@ -533,7 +533,7 @@ test "e2e parity: budget workbook via UI keys vs CLI mutate yields identical byt
         assert ui_bytes.contains("height 1 30")
 
         // Computed values and displays match `hemo read --range` cell-by-cell.
-        let cap2 = cli_capture(["read", "cli_budget.hemo", "--range", "A1:C7"])
+        let cap2 = cli_capture(["read", "cli_budget.grid", "--range", "A1:C7"])
         assert cap2.0 == 0
         assert cap2.2 == ""
         let env2 = parse_json(cap2.1)
@@ -580,11 +580,11 @@ test "e2e parity: copy/paste translates relative and absolute references identic
     provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
         e2e_reset()
         let initial = "hemo 1\nsheet \"Copy\"\n\nA1: number 10\nA2: number 20\nA3: number 30\nA4: number 11\nA5: number 13\nB1: formula \"=A1*2\"\nB2: formula \"=$$A$$1+A2\"\nB3: formula \"=A$$1+$$A3\"\nC1: number 4\nC2: number 5\nC3: number 7\nC4: number 9\n"
-        effects.MockFs.seed("ui_copy.hemo", initial)
-        effects.MockFs.seed("cli_copy.hemo", initial)
+        effects.MockFs.seed("ui_copy.grid", initial)
+        effects.MockFs.seed("cli_copy.grid", initial)
 
         let st = ui_empty()
-        ui_cmd(mut st, "e ui_copy.hemo")
+        ui_cmd(mut st, "e ui_copy.grid")
         assert !st.session.dirty
 
         // Visual copy B1:B3 and paste at D2 through y/p key sequences.
@@ -612,14 +612,14 @@ test "e2e parity: copy/paste translates relative and absolute references identic
 
         // CLI mutate runs the equivalent semantic commands.
         let cmds: Vec<str> = ["goto B1", "copy B1:B3", "goto D2", "paste", "copy B1", "goto B5", "paste"]
-        let cap = cli_capture(mutate_args("cli_copy.hemo", cmds, false))
+        let cap = cli_capture(mutate_args("cli_copy.grid", cmds, false))
         assert cap.0 == 0
         assert cap.2 == ""
         let env = parse_json(cap.1)
         assert jget_bool(env, "ok")
 
-        let ui_bytes = effects.read_text("ui_copy.hemo")?
-        let cli_bytes = effects.read_text("cli_copy.hemo")?
+        let ui_bytes = effects.read_text("ui_copy.grid")?
+        let cli_bytes = effects.read_text("cli_copy.grid")?
         assert ui_bytes == cli_bytes
 
         // Translated formulas and computed results.
@@ -632,7 +632,7 @@ test "e2e parity: copy/paste translates relative and absolute references identic
         assert engine.cell_display(st.session.engine, e2e_addr("D4")) == "15"
         assert engine.cell_display(st.session.engine, e2e_addr("B5")) == "26"
 
-        let cap2 = cli_capture(["read", "cli_copy.hemo", "--range", "A1:E5"])
+        let cap2 = cli_capture(["read", "cli_copy.grid", "--range", "A1:E5"])
         assert cap2.0 == 0
         assert cap2.2 == ""
         let env2 = parse_json(cap2.1)
@@ -674,11 +674,11 @@ test "e2e parity: range clear, undo/redo and canonical save match between UI and
     provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
         e2e_reset()
         let initial = "hemo 1\n# unsorted starting document\nsheet \"Edits\"\nB3: formula \"=B2*3\"\nB1: text \"Score\"\nC1: number 99\nA1: text \"Name\"\nB2: number 10\nA2: text \"Alpha\"\nA3: text \"Beta\"\n"
-        effects.MockFs.seed("ui_edits.hemo", initial)
-        effects.MockFs.seed("cli_edits.hemo", initial)
+        effects.MockFs.seed("ui_edits.grid", initial)
+        effects.MockFs.seed("cli_edits.grid", initial)
 
         let st = ui_empty()
-        ui_cmd(mut st, "e ui_edits.hemo")
+        ui_cmd(mut st, "e ui_edits.grid")
         assert st.status_level == .Info
         assert !st.session.dirty
 
@@ -718,7 +718,7 @@ test "e2e parity: range clear, undo/redo and canonical save match between UI and
         assert !st.session.dirty
 
         let cmds: Vec<str> = ["clear A2:B3", "undo", "redo", "goto C1", "clear", "undo", "redo"]
-        let cap = cli_capture(mutate_args("cli_edits.hemo", cmds, false))
+        let cap = cli_capture(mutate_args("cli_edits.grid", cmds, false))
         assert cap.0 == 0
         assert cap.2 == ""
         let env = parse_json(cap.1)
@@ -733,8 +733,8 @@ test "e2e parity: range clear, undo/redo and canonical save match between UI and
         assert jget_bool(jat(results, 5), "undone")
         assert jget_bool(jat(results, 6), "redone")
 
-        let ui_bytes = effects.read_text("ui_edits.hemo")?
-        let cli_bytes = effects.read_text("cli_edits.hemo")?
+        let ui_bytes = effects.read_text("ui_edits.grid")?
+        let cli_bytes = effects.read_text("cli_edits.grid")?
         assert ui_bytes == cli_bytes
         assert !ui_bytes.contains("A2:")
         assert !ui_bytes.contains("B2:")
@@ -745,7 +745,7 @@ test "e2e parity: range clear, undo/redo and canonical save match between UI and
         assert ui_bytes.contains("B1: text \"Score\"")
         assert ui_bytes.contains("sheet \"Edits\"")
 
-        let cap2 = cli_capture(["read", "cli_edits.hemo", "--range", "A1:C3"])
+        let cap2 = cli_capture(["read", "cli_edits.grid", "--range", "A1:C3"])
         assert cap2.0 == 0
         let env2 = parse_json(cap2.1)
         assert jget_bool(env2, "ok")
@@ -782,7 +782,7 @@ test "e2e parity: CSV import, formula mutation, save and export match between UI
         ui_cmd(mut st, "set D4 =B4*C4")
         ui_cmd(mut st, "set D5 =SUM(D2:D4)")
         ui_cmd(mut st, "format D2:D5 currency")
-        ui_cmd(mut st, "w ui_csv.hemo")
+        ui_cmd(mut st, "w ui_csv.grid")
         assert st.status_level == .Info
         assert !st.session.dirty
         ui_cmd(mut st, "export ui_out.csv")
@@ -794,7 +794,7 @@ test "e2e parity: CSV import, formula mutation, save and export match between UI
         assert engine.cell_display(st.session.engine, e2e_addr("D5")) == "$$9.50"
 
         // CLI: import writes the canonical base workbook; mutate adds formulas/format; export writes CSV.
-        let cap1 = cli_capture(["import", "data.csv", "cli_csv.hemo"])
+        let cap1 = cli_capture(["import", "data.csv", "cli_csv.grid"])
         assert cap1.0 == 0
         assert cap1.2 == ""
         let env1 = parse_json(cap1.1)
@@ -809,12 +809,12 @@ test "e2e parity: CSV import, formula mutation, save and export match between UI
             "set D5 =SUM(D2:D4)",
             "format D2:D5 currency",
         ]
-        let cap2 = cli_capture(mutate_args("cli_csv.hemo", cmds, false))
+        let cap2 = cli_capture(mutate_args("cli_csv.grid", cmds, false))
         assert cap2.0 == 0
         assert cap2.2 == ""
         assert jget_bool(parse_json(cap2.1), "ok")
 
-        let cap3 = cli_capture(["export", "cli_csv.hemo", "cli_out.csv"])
+        let cap3 = cli_capture(["export", "cli_csv.grid", "cli_out.csv"])
         assert cap3.0 == 0
         assert cap3.2 == ""
         let env3 = parse_json(cap3.1)
@@ -822,8 +822,8 @@ test "e2e parity: CSV import, formula mutation, save and export match between UI
         assert jget_u64(jget(env3, "data"), "cells") == 17
 
         // Canonical workbook bytes and CSV bytes match.
-        let ui_hemo = effects.read_text("ui_csv.hemo")?
-        let cli_hemo = effects.read_text("cli_csv.hemo")?
+        let ui_hemo = effects.read_text("ui_csv.grid")?
+        let cli_hemo = effects.read_text("cli_csv.grid")?
         assert ui_hemo == cli_hemo
         let ui_csv = effects.read_text("ui_out.csv")?
         let cli_csv = effects.read_text("cli_out.csv")?
@@ -831,7 +831,7 @@ test "e2e parity: CSV import, formula mutation, save and export match between UI
         assert ui_csv.contains("\"apple, red\",2,1.5,$$3.00\r\n")
         assert ui_csv.contains("$$9.50")
 
-        let cap4 = cli_capture(["read", "cli_csv.hemo", "--range", "A1:D5"])
+        let cap4 = cli_capture(["read", "cli_csv.grid", "--range", "A1:D5"])
         assert cap4.0 == 0
         let env4 = parse_json(cap4.1)
         assert jget_bool(env4, "ok")
@@ -849,14 +849,14 @@ test "e2e parity: inspect/explain, #DIV/0! propagation, #CIRC! and canonical out
     provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
         e2e_reset()
         let errors_doc = "hemo 1\nsheet \"Errors\"\n\nA1: number 10\nA2: formula \"=1/0\"\nA3: formula \"=A2+5\"\nB1: formula \"=B2+1\"\nB2: formula \"=B1+1\"\nB3: formula \"=B2*2\"\n"
-        effects.MockFs.seed("errors.hemo", errors_doc)
+        effects.MockFs.seed("errors.grid", errors_doc)
         let messy_div = "hemo 1\n# unsorted formatting check\n\nsheet \"Errors\"\nB2: number 5\nformat B2 currency\nA3: formula \"=A2+5\"\nA2: formula \"=1/0\"\nA1: number 10\n"
-        effects.MockFs.seed("ui_div.hemo", messy_div)
-        effects.MockFs.seed("cli_div.hemo", messy_div)
+        effects.MockFs.seed("ui_div.grid", messy_div)
+        effects.MockFs.seed("cli_div.grid", messy_div)
 
         // UI loads the circular workbook and surfaces the diagnostic loudly.
         let st = ui_empty()
-        ui_cmd(mut st, "e errors.hemo")
+        ui_cmd(mut st, "e errors.grid")
         assert st.status_level == .Error
         assert st.status_message.contains("E_CIRCULAR_REF")
         assert !st.session.dirty
@@ -890,7 +890,7 @@ test "e2e parity: inspect/explain, #DIV/0! propagation, #CIRC! and canonical out
         assert st.status_message == "ok"
 
         // CLI check reports circular diagnostics with exit 1.
-        let cap_check = cli_capture(["check", "errors.hemo"])
+        let cap_check = cli_capture(["check", "errors.grid"])
         assert cap_check.0 == 1
         let env_check = parse_json(cap_check.1)
         assert !jget_bool(env_check, "ok")
@@ -898,7 +898,7 @@ test "e2e parity: inspect/explain, #DIV/0! propagation, #CIRC! and canonical out
         assert diag_has_code(diag_env, "E_CIRCULAR_REF")
 
         // CLI read returns error values as cells (exit 0) and matches UI displays.
-        let cap_read = cli_capture(["read", "errors.hemo", "--range", "A1:B3"])
+        let cap_read = cli_capture(["read", "errors.grid", "--range", "A1:B3"])
         assert cap_read.0 == 0
         assert cap_read.2 == ""
         let env_read = parse_json(cap_read.1)
@@ -910,7 +910,7 @@ test "e2e parity: inspect/explain, #DIV/0! propagation, #CIRC! and canonical out
         assert_ui_matches_cli_cells(st, cells)
 
         // CLI inspect/explain payloads match the UI session's engine observations.
-        let cap_inspect_a3 = cli_capture(["inspect", "errors.hemo", "A3"])
+        let cap_inspect_a3 = cli_capture(["inspect", "errors.grid", "A3"])
         assert cap_inspect_a3.0 == 0
         assert cap_inspect_a3.2 == ""
         let env_ia3 = parse_json(cap_inspect_a3.1)
@@ -925,7 +925,7 @@ test "e2e parity: inspect/explain, #DIV/0! propagation, #CIRC! and canonical out
         assert jat_str(precs_a3, 0) == "A2"
         assert_ui_inspect_matches(st, d_ia3, "A3")
 
-        let cap_explain_a3 = cli_capture(["explain", "errors.hemo", "A3"])
+        let cap_explain_a3 = cli_capture(["explain", "errors.grid", "A3"])
         assert cap_explain_a3.0 == 0
         assert cap_explain_a3.2 == ""
         let env_ea3 = parse_json(cap_explain_a3.1)
@@ -943,7 +943,7 @@ test "e2e parity: inspect/explain, #DIV/0! propagation, #CIRC! and canonical out
         assert jget_u64(jat(steps_a3, 1), "depth") == 1
         assert_ui_explain_matches(st, d_ea3, "A3")
 
-        let cap_inspect_b3 = cli_capture(["inspect", "errors.hemo", "B3"])
+        let cap_inspect_b3 = cli_capture(["inspect", "errors.grid", "B3"])
         assert cap_inspect_b3.0 == 0
         let env_ib3 = parse_json(cap_inspect_b3.1)
         assert jget_bool(env_ib3, "ok")
@@ -954,7 +954,7 @@ test "e2e parity: inspect/explain, #DIV/0! propagation, #CIRC! and canonical out
         assert jget_str(jget(d_ib3, "value"), "value") == "#CIRC!"
         assert_ui_inspect_matches(st, d_ib3, "B3")
 
-        let cap_explain_b3 = cli_capture(["explain", "errors.hemo", "B3"])
+        let cap_explain_b3 = cli_capture(["explain", "errors.grid", "B3"])
         assert cap_explain_b3.0 == 0
         let env_eb3 = parse_json(cap_explain_b3.1)
         assert jget_bool(env_eb3, "ok")
@@ -969,24 +969,24 @@ test "e2e parity: inspect/explain, #DIV/0! propagation, #CIRC! and canonical out
         // Canonical output parity for a valid workbook that contains #DIV/0! values
         // (no parse/circular diagnostics): UI `:w` vs CLI `format`.
         let st2 = ui_empty()
-        ui_cmd(mut st2, "e ui_div.hemo")
+        ui_cmd(mut st2, "e ui_div.grid")
         assert st2.status_level == .Info
         assert !st2.session.dirty
         ui_cmd(mut st2, "w")
         assert st2.status_level == .Info
         assert !st2.session.dirty
 
-        let cap_fmt = cli_capture(["format", "cli_div.hemo"])
+        let cap_fmt = cli_capture(["format", "cli_div.grid"])
         assert cap_fmt.0 == 0
         assert cap_fmt.2 == ""
         assert jget_bool(parse_json(cap_fmt.1), "ok")
 
-        let ui_div_bytes = effects.read_text("ui_div.hemo")?
-        let cli_div_bytes = effects.read_text("cli_div.hemo")?
+        let ui_div_bytes = effects.read_text("ui_div.grid")?
+        let cli_div_bytes = effects.read_text("cli_div.grid")?
         assert ui_div_bytes == cli_div_bytes
         assert ui_div_bytes.starts_with("hemo 1\nsheet \"Errors\"\n\n")
 
-        let cap_read2 = cli_capture(["read", "cli_div.hemo", "--range", "A1:B3"])
+        let cap_read2 = cli_capture(["read", "cli_div.grid", "--range", "A1:B3"])
         assert cap_read2.0 == 0
         let env_read2 = parse_json(cap_read2.1)
         assert jget_bool(env_read2, "ok")
@@ -1010,9 +1010,9 @@ test "e2e parity: external disk change causes UI :w and CLI mutate conflicts; fo
         let external = "hemo 1\nsheet \"Budget\"\n\nA1: number 500\n"
 
         // --- UI side -------------------------------------------------------
-        effects.MockFs.seed("ui_conflict.hemo", initial)
+        effects.MockFs.seed("ui_conflict.grid", initial)
         let st = ui_empty()
-        ui_cmd(mut st, "e ui_conflict.hemo")
+        ui_cmd(mut st, "e ui_conflict.grid")
         assert st.status_level == .Info
         assert !st.session.dirty
 
@@ -1027,11 +1027,11 @@ test "e2e parity: external disk change causes UI :w and CLI mutate conflicts; fo
         assert engine.cell_display(st.session.engine, e2e_addr("A1")) == "99"
 
         // External writer changes the file after load; :w must fail loudly and not overwrite.
-        effects.MockFs.external_write("ui_conflict.hemo", external)
+        effects.MockFs.external_write("ui_conflict.grid", external)
         ui_cmd(mut st, "w")
         assert st.status_level == .Error
         assert st.status_message.contains("E_REVISION_CONFLICT")
-        assert effects.read_text("ui_conflict.hemo")? == external
+        assert effects.read_text("ui_conflict.grid")? == external
         assert effects.MockFs.atomic_write_count() == 0
         assert st.session.dirty
         assert engine.cell_display(st.session.engine, e2e_addr("A1")) == "99"
@@ -1041,7 +1041,7 @@ test "e2e parity: external disk change causes UI :w and CLI mutate conflicts; fo
         assert st.status_level == .Info
         assert st.status_message == "ok"
         assert !st.session.dirty
-        let written = effects.read_text("ui_conflict.hemo")?
+        let written = effects.read_text("ui_conflict.grid")?
         assert written == codec.write_hemo(st.session.engine.workbook)
         assert written.contains("A1: number 99")
         assert !written.contains("number 500")
@@ -1049,25 +1049,25 @@ test "e2e parity: external disk change causes UI :w and CLI mutate conflicts; fo
 
         // :e! reloads external content, discarding nothing because the session is clean.
         let external2 = "hemo 1\nsheet \"Budget\"\n\nA1: number 777\n"
-        effects.MockFs.external_write("ui_conflict.hemo", external2)
+        effects.MockFs.external_write("ui_conflict.grid", external2)
         ui_cmd(mut st, "e!")
         assert st.status_level == .Info
         assert st.status_message == "ok"
         assert !st.session.dirty
         assert engine.cell_display(st.session.engine, e2e_addr("A1")) == "777"
-        assert effects.read_text("ui_conflict.hemo")? == external2
+        assert effects.read_text("ui_conflict.grid")? == external2
 
         // --- CLI side (documented apply_mutations stale-session seam) ------
         e2e_reset()
-        effects.MockFs.seed("cli_conflict.hemo", initial)
-        let session = match commands.open_session("cli_conflict.hemo") {
+        effects.MockFs.seed("cli_conflict.grid", initial)
+        let session = match commands.open_session("cli_conflict.grid") {
             .Ok(s) => s
             .Err(_) => {
                 assert false
                 commands.CommandSession.empty()
             }
         }
-        effects.MockFs.external_write("cli_conflict.hemo", external)
+        effects.MockFs.external_write("cli_conflict.grid", external)
 
         let cmds_stale: Vec<str> = ["set A1 99"]
         let res = cli.apply_mutations(mut session, cmds_stale, false)
@@ -1075,8 +1075,8 @@ test "e2e parity: external disk change causes UI :w and CLI mutate conflicts; fo
         assert res.exit_code == 3
         assert res.diagnostics.len() == 1
         assert res.diagnostics[0].code == effects.E_REVISION_CONFLICT
-        assert res.diagnostics[0].file == .Some("cli_conflict.hemo")
-        assert effects.read_text("cli_conflict.hemo")? == external
+        assert res.diagnostics[0].file == .Some("cli_conflict.grid")
+        assert effects.read_text("cli_conflict.grid")? == external
         assert effects.MockFs.atomic_write_count() == 0
 
         // The conflict result emits contract envelopes with exit code 3.
@@ -1101,24 +1101,24 @@ test "e2e parity: external disk change causes UI :w and CLI mutate conflicts; fo
         assert forced.exit_code == 0
         assert jget_bool(forced.data, "forced")
         assert effects.MockFs.atomic_write_count() == 1
-        let overwritten = effects.read_text("cli_conflict.hemo")?
+        let overwritten = effects.read_text("cli_conflict.grid")?
         assert overwritten.contains("sheet \"Budget\"")
         assert overwritten.contains("A1: number 100")
         assert !overwritten.contains("number 500")
 
         // Real run_cli paths: normal mutate and --force both succeed and persist.
-        let cap_norm = cli_capture(["mutate", "cli_conflict.hemo", "--cmd", "set A2 7"])
+        let cap_norm = cli_capture(["mutate", "cli_conflict.grid", "--cmd", "set A2 7"])
         assert cap_norm.0 == 0
         let env_norm = parse_json(cap_norm.1)
         assert jget_bool(env_norm, "ok")
-        assert effects.read_text("cli_conflict.hemo")?.contains("A2: number 7")
+        assert effects.read_text("cli_conflict.grid")?.contains("A2: number 7")
 
-        let cap_force = cli_capture(["mutate", "cli_conflict.hemo", "--cmd", "set A2 8", "--force"])
+        let cap_force = cli_capture(["mutate", "cli_conflict.grid", "--cmd", "set A2 8", "--force"])
         assert cap_force.0 == 0
         let env_force = parse_json(cap_force.1)
         assert jget_bool(env_force, "ok")
         assert jget_bool(jget(env_force, "data"), "forced")
-        assert effects.read_text("cli_conflict.hemo")?.contains("A2: number 8")
+        assert effects.read_text("cli_conflict.grid")?.contains("A2: number 8")
     }
 }
 
@@ -1337,27 +1337,27 @@ test "e2e audit: no legacy product naming, pointer handlers or host effects in p
 
         // Representative CLI JSON outputs contain no legacy product naming.
         e2e_reset()
-        effects.MockFs.seed("audit.hemo", "hemo 1\nsheet \"Audit\"\n\nA1: text \"Total\"\nB1: number 12.5\nformat B1 currency\nB2: formula \"=1/0\"\n")
+        effects.MockFs.seed("audit.grid", "hemo 1\nsheet \"Audit\"\n\nA1: text \"Total\"\nB1: number 12.5\nformat B1 currency\nB2: formula \"=1/0\"\n")
         effects.MockFs.seed("audit.csv", "a,b\r\n1,2\r\n")
 
         let invocations: Vec<Vec<str>> = []
-        let i1: Vec<str> = ["check", "audit.hemo"]
+        let i1: Vec<str> = ["check", "audit.grid"]
         invocations.push(i1)
-        let i2: Vec<str> = ["read", "audit.hemo"]
+        let i2: Vec<str> = ["read", "audit.grid"]
         invocations.push(i2)
-        let i3: Vec<str> = ["read", "audit.hemo", "--range", "A1:B2"]
+        let i3: Vec<str> = ["read", "audit.grid", "--range", "A1:B2"]
         invocations.push(i3)
-        let i4: Vec<str> = ["inspect", "audit.hemo", "B1"]
+        let i4: Vec<str> = ["inspect", "audit.grid", "B1"]
         invocations.push(i4)
-        let i5: Vec<str> = ["explain", "audit.hemo", "B2"]
+        let i5: Vec<str> = ["explain", "audit.grid", "B2"]
         invocations.push(i5)
-        let i6: Vec<str> = ["mutate", "audit.hemo", "--cmd", "set A2 3"]
+        let i6: Vec<str> = ["mutate", "audit.grid", "--cmd", "set A2 3"]
         invocations.push(i6)
-        let i7: Vec<str> = ["format", "audit.hemo"]
+        let i7: Vec<str> = ["format", "audit.grid"]
         invocations.push(i7)
-        let i8: Vec<str> = ["export", "audit.hemo", "audit_out.csv"]
+        let i8: Vec<str> = ["export", "audit.grid", "audit_out.csv"]
         invocations.push(i8)
-        let i9: Vec<str> = ["import", "audit.csv", "audit_import.hemo"]
+        let i9: Vec<str> = ["import", "audit.csv", "audit_import.grid"]
         invocations.push(i9)
         let i10: Vec<str> = ["capabilities"]
         invocations.push(i10)
@@ -1397,12 +1397,12 @@ test "e2e parity: multi-sheet create, rename, cross-sheet formula, delete+undo a
     provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
         e2e_reset()
         let base = "hemo 1\nsheet \"Sheet1\"\n"
-        effects.MockFs.seed("ui_multi.hemo", base)
-        effects.MockFs.seed("cli_multi.hemo", base)
+        effects.MockFs.seed("ui_multi.grid", base)
+        effects.MockFs.seed("cli_multi.grid", base)
 
         // --- UI state machine path ----------------------------------------
         let st = ui_empty()
-        ui_cmd(mut st, "e ui_multi.hemo")
+        ui_cmd(mut st, "e ui_multi.grid")
         assert st.status_level == .Info
         assert !st.session.dirty
 
@@ -1470,15 +1470,15 @@ test "e2e parity: multi-sheet create, rename, cross-sheet formula, delete+undo a
             "sheet-delete Budget",
             "undo",
         ]
-        let cap = cli_capture(mutate_args("cli_multi.hemo", cmds, false))
+        let cap = cli_capture(mutate_args("cli_multi.grid", cmds, false))
         assert cap.0 == 0
         assert cap.2 == ""
         let env = parse_json(cap.1)
         assert jget_bool(env, "ok")
 
         // Canonical bytes are identical between UI and CLI.
-        let ui_bytes = effects.read_text("ui_multi.hemo")?
-        let cli_bytes = effects.read_text("cli_multi.hemo")?
+        let ui_bytes = effects.read_text("ui_multi.grid")?
+        let cli_bytes = effects.read_text("cli_multi.grid")?
         assert ui_bytes == cli_bytes
         assert ui_bytes.starts_with("hemo 1\nsheet \"Budget\"\n\n")
         assert ui_bytes.contains("sheet \"Summary\"")
@@ -1487,7 +1487,7 @@ test "e2e parity: multi-sheet create, rename, cross-sheet formula, delete+undo a
         assert ui_bytes.contains("format A1 currency")
 
         // CLI queries with --sheet on the saved multi-sheet workbook.
-        let cap_read = cli_capture(["read", "cli_multi.hemo", "--sheet", "Summary"])
+        let cap_read = cli_capture(["read", "cli_multi.grid", "--sheet", "Summary"])
         assert cap_read.0 == 0 && cap_read.2 == ""
         let env_read = parse_json(cap_read.1)
         assert jget_bool(env_read, "ok")
@@ -1500,7 +1500,7 @@ test "e2e parity: multi-sheet create, rename, cross-sheet formula, delete+undo a
         assert jat_str(d_names, 0) == "Budget"
         assert jat_str(d_names, 1) == "Summary"
 
-        let cap_inspect = cli_capture(["inspect", "cli_multi.hemo", "A1", "--sheet", "Summary"])
+        let cap_inspect = cli_capture(["inspect", "cli_multi.grid", "A1", "--sheet", "Summary"])
         assert cap_inspect.0 == 0 && cap_inspect.2 == ""
         let env_i = parse_json(cap_inspect.1)
         assert jget_bool(env_i, "ok")
@@ -1509,7 +1509,7 @@ test "e2e parity: multi-sheet create, rename, cross-sheet formula, delete+undo a
         assert jget_str(jget(d_i, "input"), "value") == "=SUM(Budget!A1:A3)"
         assert jget_str(jget(d_i, "value"), "kind") == "number"
 
-        let cap_check = cli_capture(["check", "cli_multi.hemo"])
+        let cap_check = cli_capture(["check", "cli_multi.grid"])
         assert cap_check.0 == 0 && cap_check.2 == ""
         let env_c = parse_json(cap_check.1)
         assert jget_bool(env_c, "ok")
@@ -1519,13 +1519,13 @@ test "e2e parity: multi-sheet create, rename, cross-sheet formula, delete+undo a
         assert jget_u64(d_c, "formulas") == 2
         assert jlen(jget(d_c, "sheet_names")) == 2
 
-        let cap_export = cli_capture(["export", "cli_multi.hemo", "cli_budget.csv", "--sheet", "Budget"])
+        let cap_export = cli_capture(["export", "cli_multi.grid", "cli_budget.csv", "--sheet", "Budget"])
         assert cap_export.0 == 0 && cap_export.2 == ""
         assert jget_bool(parse_json(cap_export.1), "ok")
         assert effects.read_text("cli_budget.csv")? == "10\r\n20\r\n30\r\n"
 
         // UI reload restores the multi-sheet workbook; active sheet resets to index 0.
-        ui_cmd(mut st, "e! ui_multi.hemo")
+        ui_cmd(mut st, "e! ui_multi.grid")
         assert st.status_level == .Info
         assert st.status_message == "ok"
         assert !st.session.dirty
@@ -1542,20 +1542,20 @@ test "e2e parity: multi-sheet CLI errors, completion and exit codes" {
     provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
         e2e_reset()
         let doc = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\n\nsheet \"Summary\"\n\nA1: formula \"=SUM(Budget!A1:A1)\"\n"
-        effects.MockFs.seed("multi.hemo", doc)
-        effects.MockFs.seed("single.hemo", "hemo 1\nsheet \"Only\"\n\nA1: number 1\n")
+        effects.MockFs.seed("multi.grid", doc)
+        effects.MockFs.seed("single.grid", "hemo 1\nsheet \"Only\"\n\nA1: number 1\n")
 
         // Malformed --sheet usage is exit 2 with E_CLI_USAGE.
         let bad_usage: Vec<Vec<str>> = []
-        let u1: Vec<str> = ["read", "multi.hemo", "--sheet"]
+        let u1: Vec<str> = ["read", "multi.grid", "--sheet"]
         bad_usage.push(u1)
-        let u2: Vec<str> = ["read", "multi.hemo", "--sheet", ""]
+        let u2: Vec<str> = ["read", "multi.grid", "--sheet", ""]
         bad_usage.push(u2)
-        let u3: Vec<str> = ["inspect", "multi.hemo", "A1", "--sheet"]
+        let u3: Vec<str> = ["inspect", "multi.grid", "A1", "--sheet"]
         bad_usage.push(u3)
-        let u4: Vec<str> = ["explain", "multi.hemo", "A1", "--sheet", ""]
+        let u4: Vec<str> = ["explain", "multi.grid", "A1", "--sheet", ""]
         bad_usage.push(u4)
-        let u5: Vec<str> = ["export", "multi.hemo", "out.csv", "--sheet"]
+        let u5: Vec<str> = ["export", "multi.grid", "out.csv", "--sheet"]
         bad_usage.push(u5)
         for argv in bad_usage {
             let cap = cli_capture(argv)
@@ -1567,38 +1567,38 @@ test "e2e parity: multi-sheet CLI errors, completion and exit codes" {
         }
 
         // Unknown sheet -> exit 1 with E_SHEET_NOT_FOUND on every supporting subcommand.
-        let unknown_read = cli_capture(["read", "multi.hemo", "--sheet", "Missing"])
+        let unknown_read = cli_capture(["read", "multi.grid", "--sheet", "Missing"])
         assert unknown_read.0 == 1
         assert diag_has_code(parse_json(unknown_read.2), "E_SHEET_NOT_FOUND")
 
-        let unknown_inspect = cli_capture(["inspect", "multi.hemo", "A1", "--sheet", "Missing"])
+        let unknown_inspect = cli_capture(["inspect", "multi.grid", "A1", "--sheet", "Missing"])
         assert unknown_inspect.0 == 1
         assert diag_has_code(parse_json(unknown_inspect.2), "E_SHEET_NOT_FOUND")
 
-        let unknown_explain = cli_capture(["explain", "multi.hemo", "A1", "--sheet", "Missing"])
+        let unknown_explain = cli_capture(["explain", "multi.grid", "A1", "--sheet", "Missing"])
         assert unknown_explain.0 == 1
         assert diag_has_code(parse_json(unknown_explain.2), "E_SHEET_NOT_FOUND")
 
-        let unknown_export = cli_capture(["export", "multi.hemo", "never.csv", "--sheet", "Missing"])
+        let unknown_export = cli_capture(["export", "multi.grid", "never.csv", "--sheet", "Missing"])
         assert unknown_export.0 == 1
         assert diag_has_code(parse_json(unknown_export.2), "E_SHEET_NOT_FOUND")
         assert !effects.MockFs.has_file("never.csv")
 
         // Sheet errors inside mutate exit 1 and leave the document untouched.
-        let before = effects.read_text("multi.hemo")?
-        let m_unknown = cli_capture(mutate_args("multi.hemo", ["sheet Missing"], false))
+        let before = effects.read_text("multi.grid")?
+        let m_unknown = cli_capture(mutate_args("multi.grid", ["sheet Missing"], false))
         assert m_unknown.0 == 1
         assert diag_has_code(parse_json(m_unknown.2), "E_SHEET_NOT_FOUND")
-        assert effects.read_text("multi.hemo")? == before
+        assert effects.read_text("multi.grid")? == before
 
-        let single = effects.read_text("single.hemo")?
-        let m_last = cli_capture(mutate_args("single.hemo", ["sheet-delete"], false))
+        let single = effects.read_text("single.grid")?
+        let m_last = cli_capture(mutate_args("single.grid", ["sheet-delete"], false))
         assert m_last.0 == 1
         assert diag_has_code(parse_json(m_last.2), "E_LAST_SHEET")
-        assert effects.read_text("single.hemo")? == single
+        assert effects.read_text("single.grid")? == single
 
         // Session-aware completion suggests workbook sheet names for sheet commands.
-        let session = match commands.open_session("multi.hemo") {
+        let session = match commands.open_session("multi.grid") {
             .Ok(s) => s
             .Err(_) => {
                 assert false
@@ -1625,16 +1625,16 @@ test "e2e parity: cross-sheet inspect/explain fields match engine across sheets"
     provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
         e2e_reset()
         effects.MockFs.seed(
-            "chain.hemo",
+            "chain.grid",
             "hemo 1\nsheet \"Assumptions\"\n\nA1: number 0\n\nsheet \"Model\"\n\nB2: formula \"=10/Assumptions!A1\"\n\nsheet \"Summary\"\n\nC3: formula \"=Model!B2*2\"\n",
         )
         let st = ui_empty()
-        ui_cmd(mut st, "e chain.hemo")
+        ui_cmd(mut st, "e chain.grid")
         assert st.status_level == .Info
         ui_cmd(mut st, "sheet Summary")
         assert engine.active_sheet_name(st.session.engine) == "Summary"
 
-        let cap_i = cli_capture(["inspect", "chain.hemo", "C3", "--sheet", "Summary"])
+        let cap_i = cli_capture(["inspect", "chain.grid", "C3", "--sheet", "Summary"])
         assert cap_i.0 == 0 && cap_i.2 == ""
         let env_i = parse_json(cap_i.1)
         assert jget_bool(env_i, "ok")
@@ -1645,7 +1645,7 @@ test "e2e parity: cross-sheet inspect/explain fields match engine across sheets"
         assert jlen(all_p) == 1 && jat_str(all_p, 0) == "Model!B2"
         assert_ui_inspect_matches(st, d_i, "C3")
 
-        let cap_e = cli_capture(["explain", "chain.hemo", "C3", "--sheet", "Summary"])
+        let cap_e = cli_capture(["explain", "chain.grid", "C3", "--sheet", "Summary"])
         assert cap_e.0 == 0 && cap_e.2 == ""
         let env_e = parse_json(cap_e.1)
         assert jget_bool(env_e, "ok")
@@ -1658,7 +1658,7 @@ test "e2e parity: cross-sheet inspect/explain fields match engine across sheets"
         assert_ui_explain_matches(st, d_e, "C3")
 
         ui_cmd(mut st, "sheet Assumptions")
-        let cap_d = cli_capture(["inspect", "chain.hemo", "A1", "--sheet", "Assumptions"])
+        let cap_d = cli_capture(["inspect", "chain.grid", "A1", "--sheet", "Assumptions"])
         assert cap_d.0 == 0 && cap_d.2 == ""
         let d_d = jget(parse_json(cap_d.1), "data")
         let all_d = jget(d_d, "all_dependents")
@@ -1748,18 +1748,18 @@ test "e2e parity: freeze and unfreeze view commands are rejected in headless mut
     provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
         e2e_reset()
         let base = "hemo 1\nsheet \"Sheet1\"\n\nA1: number 1\n"
-        effects.MockFs.seed("freeze_view.hemo", base)
-        let cap = cli_capture(["mutate", "freeze_view.hemo", "--cmd", "freeze B2"])
+        effects.MockFs.seed("freeze_view.grid", base)
+        let cap = cli_capture(["mutate", "freeze_view.grid", "--cmd", "freeze B2"])
         assert cap.0 == 1
         assert diag_has_code(parse_json(cap.2), "E_COMMAND_REJECTED")
-        assert effects.read_text("freeze_view.hemo")? == base
+        assert effects.read_text("freeze_view.grid")? == base
 
-        let cap2 = cli_capture(["mutate", "freeze_view.hemo", "--cmd", "unfreeze"])
+        let cap2 = cli_capture(["mutate", "freeze_view.grid", "--cmd", "unfreeze"])
         assert cap2.0 == 1
         assert diag_has_code(parse_json(cap2.2), "E_COMMAND_REJECTED")
-        assert effects.read_text("freeze_view.hemo")? == base
+        assert effects.read_text("freeze_view.grid")? == base
 
-        let cap3 = cli_capture(["check", "freeze_view.hemo"])
+        let cap3 = cli_capture(["check", "freeze_view.grid"])
         assert cap3.0 == 0
     }
 }
@@ -1772,11 +1772,11 @@ test "e2e parity: structural row/column commands and undo match between UI and C
     provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
         e2e_reset()
         let initial = "hemo 1\nsheet \"Budget\"\n\nA1: number 10\nA2: number 20\nA3: number 30\nB1: formula \"=SUM(A1:A3)\"\n\nsheet \"Summary\"\n\nA1: formula \"=SUM(Budget!A1:A3)\"\n"
-        effects.MockFs.seed("ui_struct.hemo", initial)
-        effects.MockFs.seed("cli_struct.hemo", initial)
+        effects.MockFs.seed("ui_struct.grid", initial)
+        effects.MockFs.seed("cli_struct.grid", initial)
 
         let st = ui_empty()
-        ui_cmd(mut st, "e ui_struct.hemo")
+        ui_cmd(mut st, "e ui_struct.grid")
         assert st.status_level == .Info
         assert !st.session.dirty
 
@@ -1795,7 +1795,7 @@ test "e2e parity: structural row/column commands and undo match between UI and C
 
         // CLI mutate runs the equivalent semantic commands and saves on disk.
         let cmds: Vec<str> = ["goto A2", "row-insert", "col-insert B 2", "row-delete 3 1", "col-delete B 1", "undo", "undo"]
-        let cap = cli_capture(mutate_args("cli_struct.hemo", cmds, false))
+        let cap = cli_capture(mutate_args("cli_struct.grid", cmds, false))
         assert cap.0 == 0
         assert cap.2 == ""
         let env = parse_json(cap.1)
@@ -1803,8 +1803,8 @@ test "e2e parity: structural row/column commands and undo match between UI and C
         assert jget_str(env, "command") == "mutate"
 
         // Canonical bytes match between UI session save and CLI mutate.
-        let ui_bytes = effects.read_text("ui_struct.hemo")?
-        let cli_bytes = effects.read_text("cli_struct.hemo")?
+        let ui_bytes = effects.read_text("ui_struct.grid")?
+        let cli_bytes = effects.read_text("cli_struct.grid")?
         assert ui_bytes == cli_bytes
         assert ui_bytes.contains("A1: number 10")
         assert ui_bytes.contains("A3: number 20")
@@ -1814,7 +1814,7 @@ test "e2e parity: structural row/column commands and undo match between UI and C
 
         // Cross-sheet formula values and displays match `hemo read --range`.
         assert engine.cell_display(st.session.engine, e2e_addr("D1")) == "60"
-        let cap2 = cli_capture(["read", "cli_struct.hemo", "--range", "A1:D4"])
+        let cap2 = cli_capture(["read", "cli_struct.grid", "--range", "A1:D4"])
         assert cap2.0 == 0
         assert cap2.2 == ""
         let env2 = parse_json(cap2.1)

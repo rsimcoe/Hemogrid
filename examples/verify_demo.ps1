@@ -1,4 +1,4 @@
-# End-to-end verification of examples/acme_3statement_model.hemo.
+# End-to-end verification of examples/acme_3statement_model.grid.
 # Windows PowerShell 5.1 compatible, no external PowerShell modules.
 # Baseline tie-out + 3 live sensitivity stress tests on isolated temp copies.
 # Never modifies the committed workbook.
@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 
 $script:RepoRoot = Split-Path -Parent $PSScriptRoot
 $script:HemoExe = Join-Path $script:RepoRoot 'hemo.exe'
-$script:Workbook = Join-Path $script:RepoRoot 'examples\acme_3statement_model.hemo'
+$script:Workbook = Join-Path $script:RepoRoot 'examples\acme_3statement_model.grid'
 $script:Checks = New-Object System.Collections.ArrayList
 
 function ConvertTo-QuotedArg {
@@ -378,7 +378,7 @@ try {
     if ($null -ne $waccCell) { $waccBase = ConvertTo-DoubleOrNull $waccCell.value }
 
     # --- Stress 1: Upside Growth (+2% each forecast year) ---
-    $s1File = Join-Path $tempRoot 'stress1_upside.hemo'
+    $s1File = Join-Path $tempRoot 'stress1_upside.grid'
     Copy-Item -LiteralPath $script:Workbook -Destination $s1File
     $s1Commands = @()
     $s1Vals = @()
@@ -419,7 +419,7 @@ try {
     Add-Check -Name 'Stress 1: Implied Share Price increases vs baseline' -Passed $s1PriceOk -Detail $s1PriceDetail
 
     # --- Stress 2: Higher WACC (10% -> 12%) ---
-    $s2File = Join-Path $tempRoot 'stress2_wacc.hemo'
+    $s2File = Join-Path $tempRoot 'stress2_wacc.grid'
     Copy-Item -LiteralPath $script:Workbook -Destination $s2File
     $waccNew = 0.12
     if ($null -ne $waccBase) { $waccNew = [Math]::Round([double]$waccBase + 0.02, 10) }
@@ -443,7 +443,7 @@ try {
     Add-Check -Name 'Stress 2: Implied Share Price decreases vs baseline' -Passed $s2PriceOk -Detail $s2PriceDetail
 
     # --- Stress 3: Zero-Revenue DIV() Resilience (FY26E growth = -1) ---
-    $s3File = Join-Path $tempRoot 'stress3_zero_revenue.hemo'
+    $s3File = Join-Path $tempRoot 'stress3_zero_revenue.grid'
     Copy-Item -LiteralPath $script:Workbook -Destination $s3File
     $s3Mutate = Invoke-HemoProcess -Arguments @('mutate', $s3File, '--cmd', 'set B6 -1', '--force')
     $s3MutateOk = ($s3Mutate.ExitCode -eq 0) -and ($null -ne $s3Mutate.Json) -and ($s3Mutate.Json.ok -eq $true)

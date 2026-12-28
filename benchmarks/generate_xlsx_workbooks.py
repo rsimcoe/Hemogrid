@@ -6,10 +6,10 @@ formulas, number formats and column widths) and emits metadata used by the
 head-to-head comparison report:
 
   - compressed .xlsx size and unzipped XML payload size
-  - canonical .hemo size (raw + gzipped, after `hemo format` coalescing)
-  - LLM token footprint estimates (chars / 4) for .hemo, unzipped .xlsx XML and
+  - canonical .grid size (raw + gzipped, after `hemo format` coalescing)
+  - LLM token footprint estimates (chars / 4) for .grid, unzipped .xlsx XML and
     `hemo read --compact` on a 50-row slice
-  - 1-cell git diff cleanliness (.hemo text diff vs .xlsx binary/unzipped XML)
+  - 1-cell git diff cleanliness (.grid text diff vs .xlsx binary/unzipped XML)
 
 openpyxl cannot calculate formulas, so .xlsx files store formula strings with
 no cached values. That limitation is intentional and reported honestly.
@@ -106,7 +106,7 @@ def expand_target(target: str):
 
 
 def num_value(x):
-    """Match the .hemo generator's '0.####' numeric text formatting."""
+    """Match the .grid generator's '0.####' numeric text formatting."""
     if isinstance(x, bool):
         return x
     if isinstance(x, int):
@@ -435,7 +435,7 @@ def build_w4():
 
 
 # ---------------------------------------------------------------------------
-# .hemo parser (validation subset: cells, format tokens, widths)
+# .grid parser (validation subset: cells, format tokens, widths)
 # ---------------------------------------------------------------------------
 
 
@@ -805,7 +805,7 @@ def measure_hemo_diff(canonical_text: str, sheet_name: str, cell: str, old_formu
         # The canonical file emits each sheet sequentially; search only the
         # matching sheet section when the same address/formula repeats.
         raise AssertionError(
-            f"expected exactly one line {old_line!r} in canonical .hemo, found {len(matches)}"
+            f"expected exactly one line {old_line!r} in canonical .grid, found {len(matches)}"
         )
     new_lines = list(old_lines)
     new_lines[matches[0]] = new_line
@@ -816,8 +816,8 @@ def measure_hemo_diff(canonical_text: str, sheet_name: str, cell: str, old_formu
     git_numstat = None
     git = shutil.which("git")
     if git:
-        old_path = os.path.join(tmpdir, "diff_old.hemo")
-        new_path = os.path.join(tmpdir, "diff_new.hemo")
+        old_path = os.path.join(tmpdir, "diff_old.grid")
+        new_path = os.path.join(tmpdir, "diff_new.grid")
         with open(old_path, "w", encoding="utf-8", newline="\n") as f:
             f.write(canonical_text)
         with open(new_path, "w", encoding="utf-8", newline="\n") as f:
@@ -913,7 +913,7 @@ def collect_metadata(entry, hemo_path, xlsx_path, canonical_text, canonical_byte
             f"exit {slice_proc.returncode} {slice_proc.stderr.decode('utf-8', errors='replace')[:300]}"
         )
 
-    # 1-cell diff on .hemo (canonical text) and .xlsx (temp copy).
+    # 1-cell diff on .grid (canonical text) and .xlsx (temp copy).
     hemo_diff, hemo_git = measure_hemo_diff(
         canonical_text,
         entry["diff_sheet"],
@@ -946,7 +946,7 @@ def collect_metadata(entry, hemo_path, xlsx_path, canonical_text, canonical_byte
             "hemo_read_compact_slice": {
                 "sheet": entry["slice_sheet"],
                 "range": entry["slice_range"],
-                "command": f"hemo read <{entry['name']}.hemo> --range {entry['slice_range']} --compact",
+                "command": f"hemo read <{entry['name']}.grid> --range {entry['slice_range']} --compact",
                 **token_info(len(slice_text), len(slice_bytes)),
             },
         },
@@ -978,7 +978,7 @@ def main():
 
     models = {}
     for entry in CATALOG:
-        hemo_path = os.path.join(WORKBOOKS_DIR, entry["name"] + ".hemo")
+        hemo_path = os.path.join(WORKBOOKS_DIR, entry["name"] + ".grid")
         if not os.path.isfile(hemo_path):
             raise RuntimeError(
                 f"missing {hemo_path}; run benchmarks/generate_workbooks.ps1 first"
@@ -991,13 +991,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix="hemogrid_xlsx_meta_") as tmpdir:
         for entry in CATALOG:
             model = models[entry["key"]]
-            hemo_path = os.path.join(WORKBOOKS_DIR, entry["name"] + ".hemo")
+            hemo_path = os.path.join(WORKBOOKS_DIR, entry["name"] + ".grid")
             xlsx_path = os.path.join(WORKBOOKS_DIR, entry["name"] + ".xlsx")
 
             write_xlsx(model, xlsx_path, write_only=entry["write_only"])
 
-            # Canonicalize a temp copy of the .hemo workbook so the original stays intact.
-            hemo_copy = os.path.join(tmpdir, entry["name"] + ".canon.hemo")
+            # Canonicalize a temp copy of the .grid workbook so the original stays intact.
+            hemo_copy = os.path.join(tmpdir, entry["name"] + ".canon.grid")
             shutil.copyfile(hemo_path, hemo_copy)
             fmt_proc = run_capture([hemo_exe, "format", hemo_copy])
             if fmt_proc.returncode != 0:
@@ -1068,7 +1068,7 @@ def main():
             "openpyxl cannot calculate formulas; .xlsx workbooks store formula strings with no cached values.",
             "hemo_raw_bytes/hemo_gzip_bytes are measured after canonical `hemo format` coalescing on a temp copy; originals are untouched.",
             "Estimated LLM tokens = round(chars / 4) deterministic approximation, reported alongside exact char/byte counts.",
-            "1-cell edits change one formula cell in the canonical .hemo and the same cell via openpyxl load/save in the .xlsx.",
+            "1-cell edits change one formula cell in the canonical .grid and the same cell via openpyxl load/save in the .xlsx.",
             "Diff counts report changed lines (line pairs) plus added/removed unified diff lines over decompressed text; .xlsx compressed bytes are binary to git.",
         ],
         "workbooks": results,

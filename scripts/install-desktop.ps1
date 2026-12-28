@@ -7,7 +7,7 @@ param(
 # Per-user Windows desktop integration for Hemogrid (Windows PowerShell 5.1).
 # Touches only user folders (%APPDATA%, %USERPROFILE%\Desktop) and HKCU; no admin/UAC required.
 #   - Creates Start Menu and Desktop shortcuts for Hemogrid.exe.
-#   - Registers .hemo as a per-user file association for Hemogrid.exe.
+#   - Registers .grid as a per-user file association for Hemogrid.exe.
 #   - -Uninstall removes the shortcuts and HKCU file-association keys.
 
 $ErrorActionPreference = 'Stop'
@@ -24,7 +24,8 @@ if ([string]::IsNullOrWhiteSpace($desktopDir)) {
 $desktopLnk = Join-Path $desktopDir 'Hemogrid.lnk'
 $description = 'Hemogrid Keyboard-First Spreadsheet'
 $iconLocation = ($hemogridExe + ',0')
-$regHemoKey = 'HKCU:\Software\Classes\.hemo'
+$regGridKey = 'HKCU:\Software\Classes\.grid'
+$regLegacyHemoKey = 'HKCU:\Software\Classes\.hemo'
 $regProgIdKey = 'HKCU:\Software\Classes\Hemogrid.Workbook'
 
 function Invoke-ShellRefresh {
@@ -79,10 +80,17 @@ if ($Uninstall) {
     $removedStart = Remove-ShortcutIfExists -LnkPath $startMenuLnk
     $removedDesktop = Remove-ShortcutIfExists -LnkPath $desktopLnk
     $removedKeys = @()
-    foreach ($key in @($regHemoKey, $regProgIdKey)) {
+    foreach ($key in @($regGridKey, $regProgIdKey)) {
         if (Test-Path -Path $key) {
             Remove-Item -Path $key -Recurse -Force
             $removedKeys += $key
+        }
+    }
+    if (Test-Path -Path $regLegacyHemoKey) {
+        $legacyVal = (Get-ItemProperty -Path $regLegacyHemoKey -Name '(default)' -ErrorAction SilentlyContinue).'(default)'
+        if ($legacyVal -eq 'Hemogrid.Workbook') {
+            Remove-Item -Path $regLegacyHemoKey -Recurse -Force
+            $removedKeys += $regLegacyHemoKey
         }
     }
     Invoke-ShellRefresh
@@ -124,8 +132,8 @@ if (-not $NoDesktop) {
 
 $assocInstalled = $false
 if (-not $NoFileAssoc) {
-    New-Item -Path $regHemoKey -Force | Out-Null
-    Set-Item -Path $regHemoKey -Value 'Hemogrid.Workbook'
+    New-Item -Path $regGridKey -Force | Out-Null
+    Set-Item -Path $regGridKey -Value 'Hemogrid.Workbook'
 
     New-Item -Path $regProgIdKey -Force | Out-Null
     Set-Item -Path $regProgIdKey -Value 'Hemogrid Workbook'
@@ -151,7 +159,7 @@ if ($desktopInstalled) {
     Write-Host '  Desktop shortcut: skipped (-NoDesktop)'
 }
 if ($assocInstalled) {
-    Write-Host ('  File association: .hemo -> Hemogrid.Workbook -> "' + $hemogridExe + '" "%1"')
+    Write-Host ('  File association: .grid -> Hemogrid.Workbook -> "' + $hemogridExe + '" "%1"')
 } else {
     Write-Host '  File association: skipped (-NoFileAssoc)'
 }

@@ -1,6 +1,6 @@
 namespace codec
 
-// Conformance tests for the frozen `.hemo 1` contract (docs/CONTRACTS.md Section 2).
+// Conformance tests for the frozen `hemo 1` contract (docs/CONTRACTS.md Section 2).
 
 test "hemo conformance: canonical document parses, writes and is idempotent" {
     let canonical = "hemo 1\nsheet \"Budget\"\n\nA1: text \"Monthly budget\"\nA2: text \"Rent\"\nB2: number 1200\nB3: formula \"=SUM(B2:B2)\"\nformat B2:B3 currency\nwidth A 24\n"

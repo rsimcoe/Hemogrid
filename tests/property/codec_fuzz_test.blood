@@ -1,9 +1,9 @@
 namespace tests.property.codecfuzz
 
 // Seeded property/fuzz tests (Task P5A) for:
-// 1. Canonical `.hemo 1` round-trips of random valid workbooks (Workbook Eq,
+// 1. Canonical `hemo 1` round-trips of random valid workbooks (Workbook Eq,
 //    canonical byte idempotence, and bit-for-bit evaluated values after reload).
-// 2. Deterministic corpus + seeded fuzz of malformed `.hemo` inputs: must
+// 2. Deterministic corpus + seeded fuzz of malformed `.grid` inputs: must
 //    return Err with structured Diagnostics (non-empty code/message and line)
 //    and never panic/crash.
 // 3. Malformed/over-depth formulas via formula.parse_formula and engine load /
@@ -122,14 +122,14 @@ priv fn check_diag_list(ds: Vec<model.Diagnostic>, tag: str, need_line: bool) {
 
 priv fn assert_hemo_rejected(src: str, tag: str) {
     match codec.parse_hemo(src) {
-        .Ok(_) => fail_tag(tag, "malformed .hemo unexpectedly parsed Ok"),
+        .Ok(_) => fail_tag(tag, "malformed .grid unexpectedly parsed Ok"),
         .Err(ds) => check_diag_list(ds, tag, true)
     }
 }
 
 priv fn assert_hemo_rejected_with_code(src: str, want_code: str, want_line: Option<u64>, tag: str) {
     match codec.parse_hemo(src) {
-        .Ok(_) => fail_tag(tag, "malformed .hemo unexpectedly parsed Ok"),
+        .Ok(_) => fail_tag(tag, "malformed .grid unexpectedly parsed Ok"),
         .Err(ds) => {
             check_diag_list(ds, tag, true)
             if ds.len() == 0 || ds[0].code != want_code {
@@ -710,7 +710,7 @@ priv fn sheet_prefix() -> str {
 // Tests
 // ---------------------------------------------------------------------------
 
-test "property: seeded valid .hemo 1 workbooks round-trip canonically and evaluate identically" {
+test "property: seeded valid hemo 1 workbooks round-trip canonically and evaluate identically" {
     let trial: u64 = 0
     while trial < VALID_TRIALS {
         let seed = VALID_BASE_SEED + trial * 7919
@@ -833,7 +833,7 @@ test "property: densely styled grids coalesce deterministically and round-trip" 
     assert trial == 8
 }
 
-test "property: malformed .hemo corpus and seeded fuzz return structured diagnostics" {
+test "property: malformed .grid corpus and seeded fuzz return structured diagnostics" {
     // Header/sheet-level malformed documents.
     let doc_corpus: Vec<str> = [
         "",

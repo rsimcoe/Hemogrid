@@ -802,11 +802,11 @@ test "ui: command results sync active, file path, dirty and quit hints" {
         assert st.session.active == ta("C5")
 
         // Save creates the file through MockFs and clears dirty with a path hint.
-        run_cmd(mut st, "w book.hemo")
-        assert effects.MockFs.has_file("book.hemo")
+        run_cmd(mut st, "w book.grid")
+        assert effects.MockFs.has_file("book.grid")
         let snap = render_snapshot(st)
         match snap.file_path {
-            .Some(p) => assert p == "book.hemo"
+            .Some(p) => assert p == "book.grid"
             .None => assert false
         }
         assert !snap.dirty
@@ -1133,7 +1133,7 @@ test "ui: external-change prompt setters/clearers are exposed in snapshot and te
     let st = UiState.empty()
     st.set_external_prompt(ExternalPrompt {
         kind: .ExternalChange
-        path: .Some("book.hemo")
+        path: .Some("book.grid")
         message: "File changed on disk"
     })
     let snap = render_snapshot(st)
@@ -1141,7 +1141,7 @@ test "ui: external-change prompt setters/clearers are exposed in snapshot and te
         .Some(p) => {
             assert p.kind == .ExternalChange
             match p.path {
-                .Some(path) => assert path == "book.hemo"
+                .Some(path) => assert path == "book.grid"
                 .None => assert false
             }
             assert p.message == "File changed on disk"
@@ -1150,7 +1150,7 @@ test "ui: external-change prompt setters/clearers are exposed in snapshot and te
     }
     assert snap.status_line.contains("external-prompt")
     let text = render_text(snap)
-    assert text.contains("external_prompt: kind=external_change path=book.hemo message=\"File changed on disk\"\n")
+    assert text.contains("external_prompt: kind=external_change path=book.grid message=\"File changed on disk\"\n")
 
     st.clear_external_prompt()
     let snap2 = render_snapshot(st)
@@ -1159,13 +1159,13 @@ test "ui: external-change prompt setters/clearers are exposed in snapshot and te
     assert render_text(snap2).contains("external_prompt: none\n")
 
     // Convenience setter builds an ExternalChange prompt.
-    st.set_external_change(.Some("other.hemo"), "Changed outside")
+    st.set_external_change(.Some("other.grid"), "Changed outside")
     let snap3 = render_snapshot(st)
     match snap3.external_prompt {
         .Some(p) => {
             assert p.kind == .ExternalChange
             match p.path {
-                .Some(path) => assert path == "other.hemo"
+                .Some(path) => assert path == "other.grid"
                 .None => assert false
             }
             assert p.message == "Changed outside"
@@ -1351,7 +1351,7 @@ test "ui: golden external prompt and sparse scrolled snapshot" {
         let z = st.session.engine.set_input(ta("Z50000"), model.CellInput.Text("far"))
         assert z.committed
         goto_cell(mut st, "Z50000")
-        st.set_external_change(.Some("book.hemo"), "Detected external change on disk")
+        st.set_external_change(.Some("book.grid"), "Detected external change on disk")
         let snap = render_snapshot(st)
         let text = render_text(snap)
         let golden = read_golden("tests/golden/sparse_external_prompt.txt")?
@@ -1628,8 +1628,8 @@ test "ui: sheet completion, help entries, deletion and reload resetting cursors"
         run_cmd(mut st, "sheet Sheet1")
         assert st.sheet_cursors.len() >= 1
 
-        effects.MockFs.seed("book.hemo", "hemo 1\nsheet \"Only\"\n\nA1: number 5\n")
-        run_cmd(mut st, "e! book.hemo")
+        effects.MockFs.seed("book.grid", "hemo 1\nsheet \"Only\"\n\nA1: number 5\n")
+        run_cmd(mut st, "e! book.grid")
         assert st.sheet_cursors.len() == 0
         assert st.active == ta("A1")
         assert render_snapshot(st).active_sheet_name == "Only"

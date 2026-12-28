@@ -23,27 +23,27 @@ test "effects: FileRevision hashes content and matches metadata" {
 
 test "effects: MockFs atomic write, revision and read" {
     provide { MockFs } {
-        assert exists("book.hemo")? == false
-        match read_text("book.hemo") {
+        assert exists("book.grid")? == false
+        match read_text("book.grid") {
             .Ok(_) => assert false
             .Err(d) => assert d.code == E_FILE_NOT_FOUND
         }
 
         let v1 = "hemo 1\nsheet \"Mock\"\n"
-        let rev0 = write_atomic("book.hemo", v1)?
-        assert exists("book.hemo")? == true
-        assert read_text("book.hemo")? == v1
-        assert stat_revision("book.hemo")? == rev0
-        assert MockFs.has_file("book.hemo")
+        let rev0 = write_atomic("book.grid", v1)?
+        assert exists("book.grid")? == true
+        assert read_text("book.grid")? == v1
+        assert stat_revision("book.grid")? == rev0
+        assert MockFs.has_file("book.grid")
         assert MockFs.file_count() == 1
         assert MockFs.temp_count() == 0
         assert MockFs.atomic_write_count() == 1
 
         let v2 = "hemo 1\nsheet \"Mock\"\nA1: number 42\n"
-        let rev1 = write_atomic("book.hemo", v2)?
+        let rev1 = write_atomic("book.grid", v2)?
         assert !rev0.matches(rev1)
-        assert read_text("book.hemo")? == v2
-        assert stat_revision("book.hemo")? == rev1
+        assert read_text("book.grid")? == v2
+        assert stat_revision("book.grid")? == rev1
         assert MockFs.file_count() == 1
         assert MockFs.temp_count() == 0
         assert MockFs.atomic_write_count() == 2
@@ -53,45 +53,45 @@ test "effects: MockFs atomic write, revision and read" {
 test "effects: MockFs injected failures leave target intact and clean temp state" {
     provide { MockFs } {
         let v1 = "hemo 1\nsheet \"Stable\"\n"
-        let rev0 = write_force("book.hemo", v1)?
+        let rev0 = write_force("book.grid", v1)?
 
         MockFs.fail_writes(true)
-        match write_atomic("book.hemo", "bad") {
+        match write_atomic("book.grid", "bad") {
             .Ok(_) => assert false
             .Err(d) => assert d.code == E_IO
         }
-        assert read_text("book.hemo")? == v1
-        assert stat_revision("book.hemo")? == rev0
+        assert read_text("book.grid")? == v1
+        assert stat_revision("book.grid")? == rev0
         assert MockFs.temp_count() == 0
         assert MockFs.atomic_write_count() == 1
         MockFs.fail_writes(false)
 
         MockFs.fail_after_temp(true)
-        match write_atomic("book.hemo", "bad") {
+        match write_atomic("book.grid", "bad") {
             .Ok(_) => assert false
             .Err(d) => assert d.code == E_IO
         }
-        assert read_text("book.hemo")? == v1
-        assert stat_revision("book.hemo")? == rev0
+        assert read_text("book.grid")? == v1
+        assert stat_revision("book.grid")? == rev0
         assert MockFs.temp_count() == 0
         assert MockFs.atomic_write_count() == 1
         MockFs.fail_after_temp(false)
 
         MockFs.fail_rename(true)
-        match write_atomic("book.hemo", "bad") {
+        match write_atomic("book.grid", "bad") {
             .Ok(_) => assert false
             .Err(d) => assert d.code == E_IO
         }
-        assert read_text("book.hemo")? == v1
-        assert stat_revision("book.hemo")? == rev0
+        assert read_text("book.grid")? == v1
+        assert stat_revision("book.grid")? == rev0
         assert MockFs.temp_count() == 0
         assert MockFs.atomic_write_count() == 1
         MockFs.fail_rename(false)
 
         let v2 = "hemo 1\nsheet \"Stable\"\nA1: number 7\n"
-        let rev1 = write_if_unchanged("book.hemo", v2, rev0)?
-        assert read_text("book.hemo")? == v2
-        assert stat_revision("book.hemo")? == rev1
+        let rev1 = write_if_unchanged("book.grid", v2, rev0)?
+        assert read_text("book.grid")? == v2
+        assert stat_revision("book.grid")? == rev1
         assert MockFs.temp_count() == 0
         assert MockFs.atomic_write_count() == 2
     }
@@ -99,33 +99,33 @@ test "effects: MockFs injected failures leave target intact and clean temp state
 
 test "effects: MockFs read failures and missing files" {
     provide { MockFs } {
-        MockFs.seed("existing.hemo", "data")
-        assert exists("existing.hemo")? == true
-        assert read_text("existing.hemo")? == "data"
+        MockFs.seed("existing.grid", "data")
+        assert exists("existing.grid")? == true
+        assert read_text("existing.grid")? == "data"
 
         MockFs.fail_reads(true)
-        match read_text("existing.hemo") {
+        match read_text("existing.grid") {
             .Ok(_) => assert false
             .Err(d) => assert d.code == E_IO
         }
-        match stat_revision("existing.hemo") {
+        match stat_revision("existing.grid") {
             .Ok(_) => assert false
             .Err(d) => assert d.code == E_IO
         }
         MockFs.fail_reads(false)
 
-        match read_text("missing.hemo") {
+        match read_text("missing.grid") {
             .Ok(_) => assert false
             .Err(d) => assert d.code == E_FILE_NOT_FOUND
         }
-        assert exists("missing.hemo")? == false
+        assert exists("missing.grid")? == false
 
-        MockFs.external_remove("existing.hemo")
-        assert exists("existing.hemo")? == false
+        MockFs.external_remove("existing.grid")
+        assert exists("existing.grid")? == false
         assert MockFs.file_count() == 0
 
         MockFs.reset()
-        MockFs.seed("a.hemo", "a")
+        MockFs.seed("a.grid", "a")
         assert MockFs.file_count() == 1
         MockFs.reset()
         assert MockFs.file_count() == 0
@@ -135,89 +135,89 @@ test "effects: MockFs read failures and missing files" {
 
 test "effects: clean revision match allows save and detects later mismatch" {
     provide { MockFs } {
-        let rev0 = write_force("book.hemo", "v0")?
-        let loaded = load_text("book.hemo")?
+        let rev0 = write_force("book.grid", "v0")?
+        let loaded = load_text("book.grid")?
         assert loaded.content == "v0"
         assert loaded.revision.matches(rev0)
-        assert has_external_change("book.hemo", loaded.revision)? == false
+        assert has_external_change("book.grid", loaded.revision)? == false
 
-        let rev1 = write_if_unchanged("book.hemo", "v1", loaded.revision)?
-        assert read_text("book.hemo")? == "v1"
+        let rev1 = write_if_unchanged("book.grid", "v1", loaded.revision)?
+        assert read_text("book.grid")? == "v1"
         assert !rev1.matches(loaded.revision)
-        assert has_external_change("book.hemo", loaded.revision)? == true
+        assert has_external_change("book.grid", loaded.revision)? == true
 
-        match write_if_unchanged("book.hemo", "stale", loaded.revision) {
+        match write_if_unchanged("book.grid", "stale", loaded.revision) {
             .Ok(_) => assert false
             .Err(d) => {
                 assert d.code == E_REVISION_CONFLICT
-                assert d.file == .Some("book.hemo")
+                assert d.file == .Some("book.grid")
                 assert d.message.len() > 0
             }
         }
-        assert read_text("book.hemo")? == "v1"
+        assert read_text("book.grid")? == "v1"
     }
 }
 
 test "effects: external modification between load and save is a conflict" {
     provide { MockFs } {
         let initial = "hemo 1\nsheet \"Conflict\"\n"
-        let rev0 = write_force("book.hemo", initial)?
-        let loaded = load_text("book.hemo")?
+        let rev0 = write_force("book.grid", initial)?
+        let loaded = load_text("book.grid")?
         assert loaded.revision.matches(rev0)
 
         let external = "hemo 1\nsheet \"Conflict\"\nA1: text \"external\"\n"
-        MockFs.external_write("book.hemo", external)
-        assert has_external_change("book.hemo", loaded.revision)? == true
+        MockFs.external_write("book.grid", external)
+        assert has_external_change("book.grid", loaded.revision)? == true
 
-        match write_if_unchanged("book.hemo", "mine", loaded.revision) {
+        match write_if_unchanged("book.grid", "mine", loaded.revision) {
             .Ok(_) => assert false
             .Err(d) => {
                 assert d.code == E_REVISION_CONFLICT
-                assert d.file == .Some("book.hemo")
+                assert d.file == .Some("book.grid")
                 assert d.message.len() > 0
             }
         }
-        assert read_text("book.hemo")? == external
+        assert read_text("book.grid")? == external
 
-        let reloaded = load_text("book.hemo")?
+        let reloaded = load_text("book.grid")?
         assert reloaded.content == external
-        let saved = write_if_unchanged("book.hemo", "merged", reloaded.revision)?
-        assert read_text("book.hemo")? == "merged"
-        assert stat_revision("book.hemo")? == saved
+        let saved = write_if_unchanged("book.grid", "merged", reloaded.revision)?
+        assert read_text("book.grid")? == "merged"
+        assert stat_revision("book.grid")? == saved
     }
 }
 
 test "effects: external removal is detected as conflict" {
     provide { MockFs } {
-        let rev0 = write_force("book.hemo", "v0")?
-        assert has_external_change("book.hemo", rev0)? == false
-        MockFs.external_remove("book.hemo")
-        assert has_external_change("book.hemo", rev0)? == true
+        let rev0 = write_force("book.grid", "v0")?
+        assert has_external_change("book.grid", rev0)? == false
+        MockFs.external_remove("book.grid")
+        assert has_external_change("book.grid", rev0)? == true
 
-        match write_if_unchanged("book.hemo", "v1", rev0) {
+        match write_if_unchanged("book.grid", "v1", rev0) {
             .Ok(_) => assert false
             .Err(d) => assert d.code == E_REVISION_CONFLICT
         }
-        assert exists("book.hemo")? == false
+        assert exists("book.grid")? == false
 
-        let rev1 = write_force("book.hemo", "v1")?
-        assert read_text("book.hemo")? == "v1"
-        assert stat_revision("book.hemo")? == rev1
+        let rev1 = write_force("book.grid", "v1")?
+        assert read_text("book.grid")? == "v1"
+        assert stat_revision("book.grid")? == rev1
     }
 }
 
 test "effects: forced overwrite replaces externally modified file" {
     provide { MockFs } {
-        let rev0 = write_force("book.hemo", "v0")?
-        let loaded = load_text("book.hemo")?
-        MockFs.external_write("book.hemo", "external")
-        assert has_external_change("book.hemo", loaded.revision)? == true
+        let rev0 = write_force("book.grid", "v0")?
+        let loaded = load_text("book.grid")?
+        MockFs.external_write("book.grid", "external")
+        assert has_external_change("book.grid", loaded.revision)? == true
         assert MockFs.atomic_write_count() == 1
 
-        let forced = write_force("book.hemo", "forced")?
-        assert read_text("book.hemo")? == "forced"
-        assert has_external_change("book.hemo", loaded.revision)? == true
-        assert stat_revision("book.hemo")? == forced
+        let forced = write_force("book.grid", "forced")?
+        assert read_text("book.grid")? == "forced"
+        assert has_external_change("book.grid", loaded.revision)? == true
+        assert stat_revision("book.grid")? == forced
         assert !forced.matches(rev0)
         assert MockFs.atomic_write_count() == 2
         assert MockFs.temp_count() == 0
@@ -306,7 +306,7 @@ test "effects: real filesystem atomic write and revision smoke test" {
     provide { std.sys.Host, RealFileSystem } {
         let td = std.r#test.TempDir.with_prefix("hemo_effects_")?
         defer std.r#test.TempDir.close_quiet(move td)
-        let path = td.join("book.hemo")?
+        let path = td.join("book.grid")?
 
         assert exists(path)? == false
         match load_text(path) {
@@ -341,7 +341,7 @@ test "effects: real filesystem external change conflict and forced overwrite" {
     provide { std.sys.Host, RealFileSystem } {
         let td = std.r#test.TempDir.with_prefix("hemo_effects_conflict_")?
         defer std.r#test.TempDir.close_quiet(move td)
-        let path = td.join("book.hemo")?
+        let path = td.join("book.grid")?
 
         let rev0 = write_force(path, "v0")?
         let loaded = load_text(path)?
@@ -372,7 +372,7 @@ test "effects: real filesystem external change conflict and forced overwrite" {
 test "effects: ps_single_quote wraps and escapes apostrophes" {
     assert ps_single_quote("plain") == "'plain'"
     assert ps_single_quote("O'Brien") == "'O''Brien'"
-    assert ps_single_quote("C:\\Users\\O'Brien\\My Sheets\\budget.hemo") == "'C:\\Users\\O''Brien\\My Sheets\\budget.hemo'"
+    assert ps_single_quote("C:\\Users\\O'Brien\\My Sheets\\budget.grid") == "'C:\\Users\\O''Brien\\My Sheets\\budget.grid'"
     assert ps_single_quote("a'; Remove-Item x") == "'a''; Remove-Item x'"
     assert ps_single_quote("") == "''"
 }
@@ -381,9 +381,9 @@ test "effects: build_windows_dialog_script selects SaveFileDialog with escaped f
     let req = FileDialogRequest {
         kind: .Save
         title: "Save Workbook As"
-        default_path: .Some("C:\\Users\\O'Brien\\My Sheets\\budget.hemo")
+        default_path: .Some("C:\\Users\\O'Brien\\My Sheets\\budget.grid")
         filter_label: "Hemogrid Workbooks"
-        filter_ext: "hemo"
+        filter_ext: "grid"
     }
     let script = build_windows_dialog_script(req)
 
@@ -391,10 +391,10 @@ test "effects: build_windows_dialog_script selects SaveFileDialog with escaped f
     assert script.contains("New-Object System.Windows.Forms.SaveFileDialog")
     assert !script.contains("OpenFileDialog")
     assert script.contains("$$d.Title = 'Save Workbook As'")
-    assert script.contains("$$d.Filter = 'Hemogrid Workbooks (*.hemo)|*.hemo|All files (*.*)|*.*'")
-    assert script.contains("$$d.DefaultExt = 'hemo'")
+    assert script.contains("$$d.Filter = 'Hemogrid Workbooks (*.grid)|*.grid|All files (*.*)|*.*'")
+    assert script.contains("$$d.DefaultExt = 'grid'")
     assert script.contains("$$d.AddExtension = $$true")
-    assert script.contains("$$d.FileName = 'budget.hemo'")
+    assert script.contains("$$d.FileName = 'budget.grid'")
     assert script.contains("$$dir = 'C:\\Users\\O''Brien\\My Sheets'")
     assert script.contains("if (Test-Path $$dir) { $$d.InitialDirectory = $$dir }")
     assert script.contains("$$res = $$d.ShowDialog()")
@@ -409,15 +409,15 @@ test "effects: build_windows_dialog_script selects OpenFileDialog without defaul
         title: "Open Workbook"
         default_path: .None
         filter_label: "Hemogrid Workbooks"
-        filter_ext: "hemo"
+        filter_ext: "grid"
     }
     let script = build_windows_dialog_script(req)
 
     assert script.contains("New-Object System.Windows.Forms.OpenFileDialog")
     assert !script.contains("SaveFileDialog")
     assert script.contains("$$d.Title = 'Open Workbook'")
-    assert script.contains("$$d.Filter = 'Hemogrid Workbooks (*.hemo)|*.hemo|All files (*.*)|*.*'")
-    assert script.contains("$$d.DefaultExt = 'hemo'")
+    assert script.contains("$$d.Filter = 'Hemogrid Workbooks (*.grid)|*.grid|All files (*.*)|*.*'")
+    assert script.contains("$$d.DefaultExt = 'grid'")
     assert script.contains("$$d.AddExtension = $$true")
     assert !script.contains("$$d.FileName =")
     assert !script.contains("$$d.InitialDirectory")
@@ -429,13 +429,13 @@ test "effects: build_windows_dialog_script escapes all fields and handles bare/e
     let quoted = build_windows_dialog_script(FileDialogRequest {
         kind: .Save
         title: "O'Brien's Save"
-        default_path: .Some("budget.hemo")
+        default_path: .Some("budget.grid")
         filter_label: "O'Brien Workbooks"
-        filter_ext: "hemo"
+        filter_ext: "grid"
     })
     assert quoted.contains("$$d.Title = 'O''Brien''s Save'")
-    assert quoted.contains("$$d.Filter = 'O''Brien Workbooks (*.hemo)|*.hemo|All files (*.*)|*.*'")
-    assert quoted.contains("$$d.FileName = 'budget.hemo'")
+    assert quoted.contains("$$d.Filter = 'O''Brien Workbooks (*.grid)|*.grid|All files (*.*)|*.*'")
+    assert quoted.contains("$$d.FileName = 'budget.grid'")
     assert !quoted.contains("$$d.InitialDirectory")
     assert !quoted.contains("Test-Path")
 
@@ -458,7 +458,7 @@ test "effects: MockFileDialog returns scripted responses in order and logs reque
         assert MockFileDialog.pending_count() == 0
         assert MockFileDialog.request_count() == 0
 
-        MockFileDialog.script_path("C:\\Work\\My Budget.hemo")
+        MockFileDialog.script_path("C:\\Work\\My Budget.grid")
         MockFileDialog.script_cancel()
         MockFileDialog.script_error(E_IO, "File dialog failed")
         assert MockFileDialog.pending_count() == 3
@@ -466,11 +466,11 @@ test "effects: MockFileDialog returns scripted responses in order and logs reque
         match pick_path(FileDialogRequest {
             kind: .Save
             title: "Save Workbook As"
-            default_path: .Some("C:\\Work\\My Budget.hemo")
+            default_path: .Some("C:\\Work\\My Budget.grid")
             filter_label: "Hemogrid Workbooks"
-            filter_ext: "hemo"
+            filter_ext: "grid"
         }) {
-            .Ok(.Some(path)) => assert path == "C:\\Work\\My Budget.hemo"
+            .Ok(.Some(path)) => assert path == "C:\\Work\\My Budget.grid"
             _ => assert false
         }
         assert MockFileDialog.pending_count() == 2
@@ -480,7 +480,7 @@ test "effects: MockFileDialog returns scripted responses in order and logs reque
             title: "Open Workbook"
             default_path: .None
             filter_label: "Hemogrid Workbooks"
-            filter_ext: "hemo"
+            filter_ext: "grid"
         }) {
             .Ok(.None) => {}
             _ => assert false
@@ -521,9 +521,9 @@ test "effects: MockFileDialog returns scripted responses in order and logs reque
         assert reqs.len() == 4
         assert reqs[0].kind == .Save
         assert reqs[0].title == "Save Workbook As"
-        assert reqs[0].default_path == .Some("C:\\Work\\My Budget.hemo")
+        assert reqs[0].default_path == .Some("C:\\Work\\My Budget.grid")
         assert reqs[0].filter_label == "Hemogrid Workbooks"
-        assert reqs[0].filter_ext == "hemo"
+        assert reqs[0].filter_ext == "grid"
         assert reqs[1].kind == .Open
         assert reqs[1].title == "Open Workbook"
         assert reqs[1].default_path.is_none()

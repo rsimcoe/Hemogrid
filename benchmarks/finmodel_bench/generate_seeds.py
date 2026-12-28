@@ -5,7 +5,7 @@ Writes under benchmarks/finmodel_bench/seeds/ and benchmarks/finmodel_bench/gold
   - seeds/t5_baseline.{hemo,xlsx} clean 5-sheet 3-statement + DCF baseline
   - golden/t1_ref..t5_ref.{hemo,xlsx} golden reference solutions
 
-The script is pure Python + openpyxl (no host calculation): .hemo values are
+The script is pure Python + openpyxl (no host calculation): .grid values are
 computed by the small analytic Python models below, while .xlsx files store
 formula strings without cached values (openpyxl cannot calculate).  Output is
 deterministic: fixed document properties and normalized zip timestamps.
@@ -96,7 +96,7 @@ def escape_hemo_string(s: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Analytic financial functions (match the .hemo formulas exactly)
+# Analytic financial functions (match the .grid formulas exactly)
 # ---------------------------------------------------------------------------
 
 
@@ -398,7 +398,7 @@ def statement_calc(
     init_ppe=1400000.0,
     other_opex=None,
 ):
-    """Analytic replica of the .hemo formulas."""
+    """Analytic replica of the .grid formulas."""
     n = n_years
     if other_opex is None:
         other = [0.0] * n
@@ -1486,7 +1486,7 @@ def generate_all(verbose=False):
     written = []
 
     def emit(model, path):
-        if path.endswith(".hemo"):
+        if path.endswith(".grid"):
             write_hemo(model, path)
         else:
             write_xlsx(model, path)
@@ -1497,14 +1497,14 @@ def generate_all(verbose=False):
     t4_broken_no_cycle = deepcopy(t4_broken_model)  # def keeps formulas; xlsx writes formulas as strings
     t5_baseline_model = build_statement_model(5, True, True, tax=0.25)
 
-    for ext in (".hemo", ".xlsx"):
+    for ext in (".grid", ".xlsx"):
         emit(t4_broken_model, os.path.join(SEEDS_DIR, "t4_broken" + ext))
         emit(t5_baseline_model, os.path.join(SEEDS_DIR, "t5_baseline" + ext))
 
     # Golden references
     for task in ("T1", "T2", "T3", "T4", "T5"):
         gm = golden_model(task)
-        for ext in (".hemo", ".xlsx"):
+        for ext in (".grid", ".xlsx"):
             emit(gm, os.path.join(GOLDEN_DIR, f"{task.lower()}_ref{ext}"))
 
     if verbose:
