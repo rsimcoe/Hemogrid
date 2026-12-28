@@ -500,6 +500,128 @@ test "display formatting covers all number formats and value kinds" {
     assert format_value(model.Value.Number(-0.125), pct) == "-12.50%"
 }
 
+test "SEC display formats: accounting, comma, percent decimals and dates" {
+    let acc2 = model.Style { num_fmt: .Accounting(2), bold: false, fill: .None, align: .Auto }
+    let acc0 = model.Style { num_fmt: .Accounting(0), bold: false, fill: .None, align: .Auto }
+    let comma2 = model.Style { num_fmt: .Comma(2), bold: false, fill: .None, align: .Auto }
+    let comma0 = model.Style { num_fmt: .Comma(0), bold: false, fill: .None, align: .Auto }
+    let pct1 = model.Style { num_fmt: .PercentDec(1), bold: false, fill: .None, align: .Auto }
+    let pct2 = model.Style { num_fmt: .PercentDec(2), bold: false, fill: .None, align: .Auto }
+    let neg_zero: f64 = -0.0
+
+    assert format_value(model.Value.Number(1234.5), acc2) == "$$1,234.50"
+    assert format_value(model.Value.Number(-1234.5), acc2) == "($$1,234.50)"
+    assert format_value(model.Value.Number(0.0), acc2) == "-"
+    assert format_value(model.Value.Number(neg_zero), acc2) == "-"
+    assert format_value(model.Value.Number(-0.004), acc2) == "-"
+    assert format_value(model.Value.Number(1234567.89), acc2) == "$$1,234,567.89"
+    assert format_value(model.Value.Number(-1234567.89), acc2) == "($$1,234,567.89)"
+    assert format_value(model.Value.Number(1234.5), acc0) == "$$1,235"
+    assert format_value(model.Value.Number(-1234.5), acc0) == "($$1,235)"
+    assert format_value(model.Value.Number(0.0), acc0) == "-"
+    assert format_value(model.Value.Number(neg_zero), acc0) == "-"
+    assert format_value(model.Value.Number(999.5), acc0) == "$$1,000"
+
+    assert format_value(model.Value.Number(1234.5), comma2) == "1,234.50"
+    assert format_value(model.Value.Number(-1234.5), comma2) == "(1,234.50)"
+    assert format_value(model.Value.Number(0.0), comma2) == "-"
+    assert format_value(model.Value.Number(neg_zero), comma2) == "-"
+    assert format_value(model.Value.Number(-0.004), comma2) == "-"
+    assert format_value(model.Value.Number(1234567.89), comma2) == "1,234,567.89"
+    assert format_value(model.Value.Number(-1234567.89), comma2) == "(1,234,567.89)"
+    assert format_value(model.Value.Number(1234.5), comma0) == "1,235"
+    assert format_value(model.Value.Number(-1234.5), comma0) == "(1,235)"
+    assert format_value(model.Value.Number(0.0), comma0) == "-"
+
+    assert format_value(model.Value.Number(0.125), pct1) == "12.5%"
+    assert format_value(model.Value.Number(-0.125), pct1) == "-12.5%"
+    assert format_value(model.Value.Number(0.0), pct1) == "0.0%"
+    assert format_value(model.Value.Number(0.125), pct2) == "12.50%"
+    // Existing formats stay byte-for-byte unchanged.
+    let currency = model.Style { num_fmt: .Currency, bold: false, fill: .None, align: .Auto }
+    let number2 = model.Style { num_fmt: .Number(2), bold: false, fill: .None, align: .Auto }
+    let pct = model.Style { num_fmt: .Percent, bold: false, fill: .None, align: .Auto }
+    assert format_value(model.Value.Number(1234.5), currency) == "$$1234.50"
+    assert format_value(model.Value.Number(1234.5), number2) == "1234.50"
+    assert format_value(model.Value.Number(0.125), pct) == "12.50%"
+}
+
+test "SEC display formats: dates over 1900 serials and thousands helper" {
+    let iso = model.Style { num_fmt: .DateIso, bold: false, fill: .None, align: .Auto }
+    let us = model.Style { num_fmt: .DateUs, bold: false, fill: .None, align: .Auto }
+    let my = model.Style { num_fmt: .DateMy, bold: false, fill: .None, align: .Auto }
+
+    assert format_value(model.Value.Number(46387.0), iso) == "2026-12-31"
+    assert format_value(model.Value.Number(46387.0), us) == "12/31/2026"
+    assert format_value(model.Value.Number(46387.0), my) == "Dec-26"
+    assert format_value(model.Value.Number(46387.9), iso) == "2026-12-31"
+    assert format_value(model.Value.Number(1.0), iso) == "1900-01-01"
+    assert format_value(model.Value.Number(0.0), iso) == "1899-12-31"
+    assert format_value(model.Value.Number(60.0), iso) == "1900-02-29"
+    assert format_value(model.Value.Number(61.0), iso) == "1900-03-01"
+    assert format_value(model.Value.Number(60.0), us) == "02/29/1900"
+    assert format_value(model.Value.Number(60.0), my) == "Feb-00"
+    assert format_value(model.Value.Number(2958465.0), iso) == "9999-12-31"
+    assert format_value(model.Value.Number(2958466.0), iso) == "#NUM!"
+    assert format_value(model.Value.Number(-1.0), iso) == "#NUM!"
+    assert format_value(model.Value.Number(-1.0), us) == "#NUM!"
+    assert format_value(model.Value.Number(-1.0), my) == "#NUM!"
+    assert format_value(model.Value.Text("abc"), iso) == "abc"
+
+    assert insert_thousands_commas("1234567") == "1,234,567"
+    assert insert_thousands_commas("1000") == "1,000"
+    assert insert_thousands_commas("123456") == "123,456"
+    assert insert_thousands_commas("123") == "123"
+    assert insert_thousands_commas("999") == "999"
+    assert insert_thousands_commas("0") == "0"
+}
+
+test "SEC format operations update new style fields and display" {
+    let e = Engine.new(model.Workbook.new())
+    put_number(mut e, "A1", 1234.5)
+    put_number(mut e, "B1", 0.125)
+    put_number(mut e, "C1", 46387.0)
+
+    let r = e.apply_format(rng("A1", "C1"), FormatOp.Accounting(0))
+    assert r.committed && r.mutations_applied == 3
+    assert resolved_style(e, addr("A1")).num_fmt == model.NumberFormat.Accounting(0)
+    assert cell_display(e, addr("A1")) == "$$1,235"
+
+    assert e.apply_format(rng("B1", "B1"), FormatOp.PercentDec(1)).committed
+    assert resolved_style(e, addr("B1")).num_fmt == model.NumberFormat.PercentDec(1)
+    assert cell_display(e, addr("B1")) == "12.5%"
+
+    assert e.apply_format(rng("C1", "C1"), FormatOp.DateIso).committed
+    assert resolved_style(e, addr("C1")).num_fmt == model.NumberFormat.DateIso
+    assert cell_display(e, addr("C1")) == "2026-12-31"
+    assert e.apply_format(rng("C1", "C1"), FormatOp.DateUs).committed
+    assert cell_display(e, addr("C1")) == "12/31/2026"
+    assert e.apply_format(rng("C1", "C1"), FormatOp.DateMy).committed
+    assert cell_display(e, addr("C1")) == "Dec-26"
+
+    assert e.apply_format(rng("A1", "A1"), FormatOp.Comma(2)).committed
+    assert resolved_style(e, addr("A1")).num_fmt == model.NumberFormat.Comma(2)
+    assert cell_display(e, addr("A1")) == "1,234.50"
+    assert e.apply_format(rng("A1", "A1"), FormatOp.Comma(0)).committed
+    assert cell_display(e, addr("A1")) == "1,235"
+
+    assert e.apply_format(rng("A1", "C1"), FormatOp.Italic).committed
+    assert resolved_style(e, addr("A1")).italic
+    assert resolved_style(e, addr("C1")).italic
+    let tr_fg = e.apply_format(rng("A1", "A1"), FormatOp.Fg("#0000FF"))
+    assert tr_fg.committed
+    assert resolved_style(e, addr("A1")).fg == .Some("#0000FF")
+    assert e.apply_format(rng("A1", "A1"), FormatOp.Align(model.Alignment.CenterAcross)).committed
+    assert resolved_style(e, addr("A1")).align == model.Alignment.CenterAcross
+    assert e.apply_format(rng("A1", "A1"), FormatOp.Border(model.BorderPreset.Total)).committed
+    assert resolved_style(e, addr("A1")).border == model.BorderPreset.Total
+    assert e.apply_format(rng("A1", "A1"), FormatOp.Indent(3)).committed
+    assert resolved_style(e, addr("A1")).indent == 3
+
+    let again = e.apply_format(rng("A1", "A1"), FormatOp.Indent(3))
+    assert again.committed && again.mutations_applied == 0
+}
+
 test "inspect returns input, value, display, error, precedents and dependents" {
     let e = Engine.new(model.Workbook.new())
     put_number(mut e, "A1", 1.0)

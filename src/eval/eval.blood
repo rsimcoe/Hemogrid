@@ -490,7 +490,7 @@ priv fn eval_func_call<L: ValueLookup>(
     depth: u64,
 ) -> model.Value {
     let up = ascii_upper(name)
-    // IF and IFERROR are lazy: only the selected branch / fallback is evaluated.
+    // IF, IFERROR and DIV are lazy: only the selected branch / needed fallback is evaluated.
     if up == "IF" {
         if args.len() < 2 || args.len() > 3 {
             return value_error_value()
@@ -517,6 +517,22 @@ priv fn eval_func_call<L: ValueLookup>(
             return eval_expr_depth(args[1], ctx, depth)
         }
         return first
+    }
+    if up == "DIV" {
+        if args.len() < 2 || args.len() > 3 {
+            return value_error_value()
+        }
+        let num_val = eval_expr_depth(args[0], ctx, depth)
+        let den_val = eval_expr_depth(args[1], ctx, depth)
+        match div_quotient(num_val, den_val) {
+            .Some(q) => return model.Value.Number(q)
+            .None => {
+                if args.len() == 3 {
+                    return eval_expr_depth(args[2], ctx, depth)
+                }
+                return model.Value.Number(0.0)
+            }
+        }
     }
     let spec = match find_function(name) {
         .Some(s) => s

@@ -416,7 +416,7 @@ priv fn random_valid_input(mut state: u64) -> model.CellInput {
 }
 
 priv fn num_fmt_at(i: u64) -> model.NumberFormat {
-    let k = i % 7
+    let k = i % 16
     if k == 0 {
         return .General
     }
@@ -427,7 +427,34 @@ priv fn num_fmt_at(i: u64) -> model.NumberFormat {
     if k == 5 {
         return .Currency
     }
-    .Percent
+    if k == 6 {
+        return .Percent
+    }
+    if k == 7 {
+        return .PercentDec(1)
+    }
+    if k == 8 {
+        return .Accounting(0)
+    }
+    if k == 9 {
+        return .Accounting(2)
+    }
+    if k == 10 {
+        return .Comma(0)
+    }
+    if k == 11 {
+        return .Comma(2)
+    }
+    if k == 12 {
+        return .DateIso
+    }
+    if k == 13 {
+        return .DateUs
+    }
+    if k == 14 {
+        return .DateMy
+    }
+    .PercentDec(2)
 }
 
 priv fn fill_at(i: u64) -> Option<str> {
@@ -441,8 +468,19 @@ priv fn fill_at(i: u64) -> Option<str> {
     .None
 }
 
+priv fn fg_at(i: u64) -> Option<str> {
+    let k = i % 3
+    if k == 1 {
+        return .Some("#0000FF")
+    }
+    if k == 2 {
+        return .Some("#008000")
+    }
+    .None
+}
+
 priv fn align_at(i: u64) -> model.Alignment {
-    let k = i % 4
+    let k = i % 5
     if k == 1 {
         return .Left
     }
@@ -452,15 +490,43 @@ priv fn align_at(i: u64) -> model.Alignment {
     if k == 3 {
         return .Right
     }
+    if k == 4 {
+        return .CenterAcross
+    }
     .Auto
+}
+
+priv fn border_at(i: u64) -> model.BorderPreset {
+    let k = i % 5
+    if k == 1 {
+        return .Top
+    }
+    if k == 2 {
+        return .Bottom
+    }
+    if k == 3 {
+        return .Subtotal
+    }
+    if k == 4 {
+        return .Total
+    }
+    .None
+}
+
+priv fn indent_at(i: u64) -> u8 {
+    (i % 5).to_u8()
 }
 
 priv fn random_valid_style(mut state: u64) -> model.Style {
     model.Style {
-        num_fmt: num_fmt_at(lcg_below(mut state, 7))
+        num_fmt: num_fmt_at(lcg_below(mut state, 16))
         bold: lcg_below(mut state, 2) == 1
+        italic: lcg_below(mut state, 2) == 1
+        fg: fg_at(lcg_below(mut state, 3))
         fill: fill_at(lcg_below(mut state, 3))
-        align: align_at(lcg_below(mut state, 4))
+        align: align_at(lcg_below(mut state, 5))
+        border: border_at(lcg_below(mut state, 5))
+        indent: indent_at(lcg_below(mut state, 5))
     }
 }
 
@@ -523,15 +589,20 @@ priv fn dense_style(pick: u64) -> model.Style {
             num_fmt: model.NumberFormat.Currency
             bold: false
             fill: .None
-            align: model.Alignment.Auto
+            align: model.Alignment.CenterAcross
+            border: model.BorderPreset.Subtotal
         }
     }
     if pick == 1 {
         return model.Style {
             num_fmt: model.NumberFormat.Currency
             bold: true
+            italic: true
+            fg: .Some("#0000FF")
             fill: .None
             align: model.Alignment.Auto
+            border: model.BorderPreset.Top
+            indent: 1
         }
     }
     if pick == 2 {
@@ -540,6 +611,28 @@ priv fn dense_style(pick: u64) -> model.Style {
             bold: false
             fill: .Some("#FFEEAA")
             align: model.Alignment.Right
+            indent: 2
+        }
+    }
+    if pick == 3 {
+        return model.Style {
+            num_fmt: model.NumberFormat.Accounting(2)
+            bold: true
+            fg: .Some("#008000")
+            fill: .None
+            align: model.Alignment.Right
+            border: model.BorderPreset.Total
+        }
+    }
+    if pick == 4 {
+        return model.Style {
+            num_fmt: model.NumberFormat.Comma(0)
+            bold: false
+            italic: true
+            fg: .Some("#CC0000")
+            fill: .None
+            align: model.Alignment.Left
+            indent: 3
         }
     }
     model.Style.default()
@@ -581,6 +674,14 @@ priv fn bad_lines() -> Vec<str> {
         "format A1 fill:#GGGGGG",
         "format A1 number:256",
         "format A1 number:",
+        "format A1 fg:#12345",
+        "format A1 fg:#GGGGGG",
+        "format A1 accounting:256",
+        "format A1 comma:256",
+        "format A1 percent:256",
+        "format A1 indent:5",
+        "format A1 date:xx",
+        "format A1 border:double",
         "format A1 bogus",
         "format A0 bold",
         "format A1:B2 bold extra",
@@ -683,7 +784,7 @@ test "property: densely styled grids coalesce deterministically and round-trip" 
             let c: u32 = 0
             while c < GRID_COLS.to_u32() {
                 let a = cell_at(c, r)
-                let st = dense_style(lcg_below(mut rng, 4))
+                let st = dense_style(lcg_below(mut rng, 6))
                 if st == model.Style.default() {
                     let zero: model.StyleId = 0
                     wb.sheets[0].styles.insert(a, zero)

@@ -176,6 +176,73 @@ test "style interning deduplicates" {
     assert blank.style_table.len() == 2
 }
 
+test "SEC style defaults, enums and interning" {
+    let d = Style.default()
+    assert d.num_fmt == .General
+    assert !d.bold && !d.italic
+    assert d.fg == .None && d.fill == .None
+    assert d.align == .Auto
+    assert d.border == .None
+    assert d.indent == 0
+
+    // Omitted new fields in struct literals take their documented defaults.
+    let bare = Style { num_fmt: .General, bold: false, fill: .None, align: .Auto }
+    assert bare == d
+
+    // New enum variants derive Copy/Eq/Hash and work as map keys.
+    let fmts: Map<NumberFormat, u8> = Map.new()
+    fmts.insert(.PercentDec(1), 1u8)
+    fmts.insert(.Accounting(2), 2u8)
+    fmts.insert(.Accounting(0), 3u8)
+    fmts.insert(.Comma(0), 4u8)
+    fmts.insert(.DateIso, 5u8)
+    fmts.insert(.DateUs, 6u8)
+    fmts.insert(.DateMy, 7u8)
+    fmts.insert(.PercentDec(1), 9u8)
+    assert fmts.len() == 7
+    assert fmts.lookup(.PercentDec(1)) == .Some(9)
+    assert NumberFormat.Accounting(2) != NumberFormat.Accounting(0)
+    assert NumberFormat.Comma(2) != NumberFormat.Comma(0)
+
+    let borders: Map<BorderPreset, u8> = Map.new()
+    borders.insert(.None, 0u8)
+    borders.insert(.Top, 1u8)
+    borders.insert(.Bottom, 2u8)
+    borders.insert(.Subtotal, 3u8)
+    borders.insert(.Total, 4u8)
+    assert borders.len() == 5
+    assert borders.lookup(.Total) == .Some(4)
+    assert Alignment.CenterAcross != Alignment.Auto
+    assert Alignment.CenterAcross != Alignment.Center
+
+    let wb = Workbook.new()
+    let full = Style {
+        num_fmt: .Accounting(2)
+        bold: false
+        italic: true
+        fg: .Some("#0000FF")
+        fill: .None
+        align: .CenterAcross
+        border: .Total
+        indent: 2
+    }
+    let id1 = wb.intern_style(full)
+    assert id1 == 1
+    assert wb.intern_style(full) == 1
+    let alt = Style {
+        num_fmt: .Accounting(2)
+        bold: false
+        italic: true
+        fg: .Some("#0000FF")
+        fill: .None
+        align: .CenterAcross
+        border: .Subtotal
+        indent: 2
+    }
+    assert wb.intern_style(alt) == 2
+    assert wb.style_table.len() == 3
+}
+
 test "error codes display strings" {
     assert ErrorCode.Div0.as_str() == "#DIV/0!"
     assert ErrorCode.Value.as_str() == "#VALUE!"

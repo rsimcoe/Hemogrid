@@ -127,7 +127,7 @@ pub fn menu_item_count(section: MenuSection) -> u64 {
     match section {
         .File => 6u64
         .Edit => 10u64
-        .View => 10u64
+        .View => 12u64
         .Settings => 10u64
         .Help => 2u64
     }
@@ -165,7 +165,9 @@ pub fn menu_item_label(section: MenuSection, index: u64, show_gridlines: bool) -
             6 => "Next Sheet (gt)"
             7 => "Prev Sheet (gT)"
             8 => "Rename Sheet..."
-            _ => "Delete Sheet"
+            9 => "Delete Sheet"
+            10 => "Freeze Panes"
+            _ => "Unfreeze Panes"
         }
         .Settings => match index {
             0 => "Column Width"
@@ -328,7 +330,9 @@ pub fn activate_menu_item(mut ui: hemo_ui.state.UiState, section: MenuSection, i
             6 => menu_run(mut ui, "sheet-next")
             7 => menu_run(mut ui, "sheet-prev")
             8 => menu_open_command(mut ui, "sheet-rename ")
-            _ => menu_run(mut ui, "sheet-delete")
+            9 => menu_run(mut ui, "sheet-delete")
+            10 => menu_run(mut ui, "freeze")
+            _ => menu_run(mut ui, "unfreeze")
         }
         .Settings => match index {
             0 => {

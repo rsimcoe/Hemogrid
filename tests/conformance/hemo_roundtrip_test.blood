@@ -166,3 +166,25 @@ test "hemo conformance: strict version, unknown declaration and quote errors car
         }
     }
 }
+
+test "hemo conformance: SEC format declarations coalesce and stay idempotent" {
+    let src = "hemo 1\nsheet \"Sec\"\nformat B12:F12 border:total\nformat A1:F1 align:center-across\nformat B2:F11 comma:0\nformat A1:F1 italic\nformat A1:F1 bold\nformat A1:F1 indent:1\nformat A1:F1 fg:#0000FF\nformat A1:F1 fill:#FFEEAA\n"
+    let canonical = "hemo 1\nsheet \"Sec\"\n\nformat A1:F1 bold\nformat A1:F1 italic\nformat A1:F1 align:center-across\nformat A1:F1 indent:1\nformat A1:F1 fg:#0000FF\nformat A1:F1 fill:#FFEEAA\nformat B2:F11 comma:0\nformat B12:F12 border:total\n"
+    let wb = match parse_hemo(src) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    assert write_hemo(wb) == canonical
+    let reparsed = match parse_hemo(write_hemo(wb)) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    assert reparsed == wb
+    assert write_hemo(reparsed) == canonical
+}

@@ -894,20 +894,33 @@ priv fn mutate_command_allowed(name: str) -> bool {
     commands.command_mutate_allowed(name)
 }
 
-/// Split newline-delimited batch commands: strip trailing CR/whitespace,
-/// ignore blank lines and `#` comment lines, preserve command order.
+/// Strip an optional leading UTF-8 byte-order mark (0xEF 0xBB 0xBF).
+priv fn strip_utf8_bom_prefix(s: str) -> str {
+    if s.len() >= 3 && s.byte(0) == 0xEF && s.byte(1) == 0xBB && s.byte(2) == 0xBF {
+        s[3..s.len()].clone()
+    } else {
+        s.clone()
+    }
+}
+
+/// Split newline-delimited batch commands: strip an optional leading UTF-8 BOM
+/// and trailing CR/whitespace, ignore blank lines and `#` comment lines,
+/// preserve command order.
 pub fn split_command_lines(text: str) -> Vec<str> {
+    let body: str = strip_utf8_bom_prefix(text)
     let out: Vec<str> = []
-    let n: u64 = text.len()
+    let n: u64 = body.len()
     let start: u64 = 0
     let i: u64 = 0
     while i <= n {
         let at_end = i == n
-        let is_nl = !at_end && text.byte(i) == '\n'
+        let is_nl = !at_end && body.byte(i) == '\n'
         if at_end || is_nl {
             if i > start {
-                let raw: str = text[start..i].clone()
-                let t = raw.trim()
+                let raw: str = body[start..i].clone()
+                let trimmed = raw.trim()
+                let no_bom = strip_utf8_bom_prefix(trimmed)
+                let t = no_bom.trim()
                 if t.len() > 0 && !t.starts_with("#") {
                     out.push(t.clone())
                 }
@@ -1149,10 +1162,27 @@ priv fn capabilities_format_tokens_json() -> std.json.Value {
     items.push(jstr("number:<0-255>"))
     items.push(jstr("currency"))
     items.push(jstr("percent"))
+    items.push(jstr("percent:<0-255>"))
+    items.push(jstr("accounting"))
+    items.push(jstr("accounting:<0-255>"))
+    items.push(jstr("comma"))
+    items.push(jstr("comma:<0-255>"))
+    items.push(jstr("date:iso"))
+    items.push(jstr("date:us"))
+    items.push(jstr("date:my"))
     items.push(jstr("bold"))
+    items.push(jstr("italic"))
     items.push(jstr("align:left"))
     items.push(jstr("align:center"))
     items.push(jstr("align:right"))
+    items.push(jstr("align:center-across"))
+    items.push(jstr("indent:0-4"))
+    items.push(jstr("border:none"))
+    items.push(jstr("border:top"))
+    items.push(jstr("border:bottom"))
+    items.push(jstr("border:subtotal"))
+    items.push(jstr("border:total"))
+    items.push(jstr("fg:#RRGGBB"))
     items.push(jstr("fill:#RRGGBB"))
     jlist(items)
 }

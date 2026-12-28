@@ -510,17 +510,17 @@ fn parse_fill(fill: Option<str>) -> Option<ui.Color> {
             if s.len() != 7 || s.byte(0) != '#' {
                 return .None
             }
-            let r = hex_val(s.byte(1))
-            let g = hex_val(s.byte(2))
-            let b = hex_val(s.byte(3))
-            let r2 = hex_val(s.byte(4))
-            let g2 = hex_val(s.byte(5))
-            let b2 = hex_val(s.byte(6))
-            match (r, g, b, r2, g2, b2) {
-                (.Some(rv), .Some(gv), .Some(bv), .Some(r2v), .Some(g2v), .Some(b2v)) => {
-                    let r8 = (rv * 16u32 + r2v) & 255u32
-                    let g8 = (gv * 16u32 + g2v) & 255u32
-                    let b8 = (bv * 16u32 + b2v) & 255u32
+            let hi_r = hex_val(s.byte(1))
+            let lo_r = hex_val(s.byte(2))
+            let hi_g = hex_val(s.byte(3))
+            let lo_g = hex_val(s.byte(4))
+            let hi_b = hex_val(s.byte(5))
+            let lo_b = hex_val(s.byte(6))
+            match (hi_r, lo_r, hi_g, lo_g, hi_b, lo_b) {
+                (.Some(rh), .Some(rl), .Some(gh), .Some(gl), .Some(bh), .Some(bl)) => {
+                    let r8 = (rh * 16u32 + rl) & 255u32
+                    let g8 = (gh * 16u32 + gl) & 255u32
+                    let b8 = (bh * 16u32 + bl) & 255u32
                     .Some(ui.Color.from_rgb((r8 << 16u32) | (g8 << 8u32) | b8, 1.0))
                 }
                 _ => .None
@@ -536,6 +536,7 @@ fn text_align_for(align: model.Alignment) -> ui.TextAlign {
         .Right => .Right
         .Left => .Left
         .Auto => .Left
+        .CenterAcross => .Center
     }
 }
 
@@ -644,22 +645,51 @@ priv fn cell_box_style_id(
     })
 }
 
+// Blood 0.0.19 exposes no italic face slot; italic falls back to regular (or bold when bold).
+fn cell_text_face(bold: bool, italic: bool) -> u8 {
+    if bold {
+        ui.FACE_BOLD
+    } else if italic {
+        ui.FACE_REGULAR
+    } else {
+        ui.FACE_REGULAR
+    }
+}
+
 priv fn cell_text_style_id(
     mut v: ui.View<AppMsg>,
     bold: bool,
+    italic: bool,
     align: model.Alignment,
-    is_error: bool
+    is_error: bool,
+    fg_style: Option<str>,
+    indent: u8
 ) -> ui.StyleId {
-    let face: u8 = if bold { ui.FACE_BOLD } else { ui.FACE_REGULAR }
+    let face: u8 = cell_text_face(bold, italic)
     let talign = text_align_for(align)
     let font = ui.Font.aligned(BODY_PT, face, talign)
-    let fg = if is_error { color_error() } else { color_text() }
+    let fg = if is_error {
+        color_error()
+    } else {
+        match parse_fill(fg_style) {
+            .Some(c) => c,
+            .None => color_text()
+        }
+    }
+    let left_pad: f32 = 4.0 + indent.to_f32() * 12.0
     v.style(ui.Style {
         font: font
         color: .Some(fg)
-        pad: ui.Insets.xy(4.0, 2.0)
+        pad: ui.Insets { left: left_pad, top: 2.0, right: 4.0, bottom: 2.0 }
         text_align: .Some(talign)
         text_trim: .Cap
+    })
+}
+
+priv fn rule_style_id(mut v: ui.View<AppMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(color_text())
+        pad: ui.Insets.zero()
     })
 }
 
@@ -897,6 +927,45 @@ pub fn resolved_cell_alignment(style_align: model.Alignment, value: model.Value)
     style_align
 }
 
+priv fn clone_row_cells(src: Vec<CellView>) -> Vec<CellView> {
+    let out: Vec<CellView> = []
+    for c in src {
+        out.push(CellView {
+            addr: c.addr
+            input: c.input.clone()
+            value: c.value.clone()
+            display: c.display.clone()
+            style: c.style.clone()
+            error: c.error
+            active: c.active
+            selected: c.selected
+        })
+    }
+    out
+}
+
+/// End column index for a visible Center Across Selection span starting at
+/// `start_idx`, or `start_idx` when the cell does not start a span.
+pub fn center_across_span_end(row_cells: Vec<CellView>, start_idx: u64) -> u64 {
+    if start_idx >= row_cells.len() {
+        return start_idx
+    }
+    let first = row_cells[start_idx]
+    if first.style.align != .CenterAcross || first.display.len() == 0 {
+        return start_idx
+    }
+    let end_idx = start_idx
+    while end_idx + 1 < row_cells.len() {
+        let next = row_cells[end_idx + 1]
+        if next.style.align == .CenterAcross && next.display.len() == 0 {
+            end_idx += 1
+        } else {
+            break
+        }
+    }
+    end_idx
+}
+
 fn draw_grid_cells(frame: FrameView, mut v: ui.View<AppMsg>, grid_st: ui.StyleId) {
     let cols: Vec<ui.GridTrack> = []
     cols.push(ui.GridTrack.Fixed { pt: ROW_HEADER_WIDTH_PT })
@@ -912,6 +981,8 @@ fn draw_grid_cells(frame: FrameView, mut v: ui.View<AppMsg>, grid_st: ui.StyleId
     let htext_row_normal = header_text_style_id(mut v, true, false, false)
     let htext_row_selected = header_text_style_id(mut v, true, false, true)
     let htext_row_active = header_text_style_id(mut v, true, true, false)
+    let rule_st = rule_style_id(mut v)
+    let placeholder_st = ui.StyleId.none()
     let visual_mode = frame.mode == .Visual
     v.grid("grid", ui.Box { w: .Fill, h: .Fill, style: grid_st, gap: 0.0 }, cols.view_of(), |mut v| {
     v.describe(0u8, grid_a11y_value(frame.a11y))
@@ -949,10 +1020,11 @@ fn draw_grid_cells(frame: FrameView, mut v: ui.View<AppMsg>, grid_st: ui.StyleId
             v.decorative()
         })
 
-        let cj: u64 = 0
-        while cj < frame.column_headers.len() {
-            let ch = frame.column_headers[cj]
-            let row_number = rh.row.to_u64()
+        let row_number = rh.row.to_u64()
+        let row_cells: Vec<CellView> = []
+        let cfill: u64 = 0
+        while cfill < frame.column_headers.len() {
+            let ch = frame.column_headers[cfill]
             let col_number = ch.col.to_u64()
             while cell_ix < frame.cells.len() {
                 let cc = frame.cells[cell_ix]
@@ -978,40 +1050,126 @@ fn draw_grid_cells(frame: FrameView, mut v: ui.View<AppMsg>, grid_st: ui.StyleId
                 .Some(rng) => model.Range.contains(rng, addr)
                 .None => false
             }
-            let is_formula_ref = match frame.formula_ref_range {
-                .Some(rng) => model.Range.contains(rng, addr)
-                .None => false
+            let cell = CellView {
+                addr: addr
+                input: .Empty
+                value: .Empty
+                display: ""
+                style: model.Style.default()
+                error: .None
+                active: is_active
+                selected: is_selected
             }
-            let display = ""
-            let bold = false
-            let align: model.Alignment = .Auto
-            let cell_value: model.Value = .Empty
-            let fill: Option<str> = .None
-            let is_error = false
             match found {
                 .Some(i) => {
                     let cv = frame.cells[i]
-                    display = cv.display.clone()
-                    bold = cv.style.bold
-                    align = cv.style.align
-                    cell_value = cv.value.clone()
-                    fill = cv.style.fill.clone()
-                    is_error = cv.error is .Some(_)
+                    cell.input = cv.input.clone()
+                    cell.value = cv.value.clone()
+                    cell.display = cv.display.clone()
+                    cell.style = cv.style.clone()
+                    cell.error = cv.error
                 }
                 .None => {}
             }
-            let resolved_align = resolved_cell_alignment(align, cell_value)
-            let crosshair = !is_active && !is_selected
+            row_cells.push(cell)
+            cfill += 1
+        }
+
+        let cj: u64 = 0
+        while cj < row_cells.len() {
+            let base = row_cells[cj]
+            let span_end = cj
+            if base.style.align == .CenterAcross && base.display.len() > 0 {
+                span_end = center_across_span_end(clone_row_cells(row_cells), cj)
+            }
+            let is_span = span_end > cj
+            let span_active = base.active
+            let span_selected = base.selected
+            let is_formula_ref = match frame.formula_ref_range {
+                .Some(rng) => model.Range.contains(rng, base.addr)
+                .None => false
+            }
+            let span_width = col_width_pt(frame.column_headers[cj].width)
+            if is_span {
+                let k: u64 = cj + 1
+                while k <= span_end {
+                    span_width += col_width_pt(frame.column_headers[k].width)
+                    let ck = row_cells[k]
+                    if ck.active {
+                        span_active = true
+                    }
+                    if ck.selected {
+                        span_selected = true
+                    }
+                    match frame.formula_ref_range {
+                        .Some(rng) => {
+                            if model.Range.contains(rng, ck.addr) {
+                                is_formula_ref = true
+                            }
+                        }
+                        .None => {}
+                    }
+                    k += 1
+                }
+            }
+            let col_number = frame.column_headers[cj].col.to_u64()
+            let crosshair = !is_span && !span_active && !span_selected
                 && (row_number == frame.active.row.to_u64() || col_number == frame.active.col.to_u64())
-            let box_st = cell_box_style_id(mut v, fill.clone(), is_active, is_selected, crosshair, frame.show_gridlines, visual_mode, is_formula_ref)
-            let text_st = cell_text_style_id(mut v, bold, resolved_align, is_error)
+            let fill = base.style.fill.clone()
+            let box_st = cell_box_style_id(mut v, fill, span_active, span_selected, crosshair, frame.show_gridlines, visual_mode, is_formula_ref)
+            let resolved_align = resolved_cell_alignment(base.style.align, base.value.clone())
+            if is_span {
+                resolved_align = .Center
+            }
+            let is_error = base.error is .Some(_)
+            let text_st = cell_text_style_id(mut v, base.style.bold, base.style.italic, resolved_align, is_error, base.style.fg.clone(), base.style.indent)
             let key = index_key("cell-", rix * 256u64 + cj)
-            v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: row_h }, style: box_st, align: .Center }, |mut v| {
-                v.decorative()
-                v.text_box("text", display.clone(), .Fill, .Fill, text_st)
-                v.decorative()
-            })
-            cj += 1
+            let box_w: ui.Sizing = if is_span { .Fixed { pt: span_width } } else { .Fill }
+            let border = base.style.border
+            let has_top_rule = border == .Top || border == .Subtotal || border == .Total
+            let has_bottom_rule = border == .Bottom || border == .Subtotal || border == .Total
+            let double_bottom = border == .Total
+            let display_text: str = base.display.clone()
+            if !has_top_rule && !has_bottom_rule {
+                v.row(key, ui.Box { w: box_w, h: .Fixed { pt: row_h }, style: box_st, align: .Center }, |mut v| {
+                    v.decorative()
+                    v.text_box("text", display_text.clone(), .Fill, .Fill, text_st)
+                    v.decorative()
+                })
+            } else {
+                v.col(key, ui.Box { w: box_w, h: .Fixed { pt: row_h }, style: box_st, gap: 0.0 }, |mut v| {
+                    if has_top_rule {
+                        v.rect("rule-top", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule_st })
+                        v.decorative()
+                    }
+                    v.row("body", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+                        v.decorative()
+                        v.text_box("text", display_text.clone(), .Fill, .Fill, text_st)
+                        v.decorative()
+                    })
+                    if double_bottom {
+                        v.rect("rule-bottom-1", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule_st })
+                        v.decorative()
+                        v.spacer("rule-gap", .Fill, .Fixed { pt: 2.0 })
+                        v.decorative()
+                        v.rect("rule-bottom-2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule_st })
+                        v.decorative()
+                    } else if has_bottom_rule {
+                        v.rect("rule-bottom", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule_st })
+                        v.decorative()
+                    }
+                })
+            }
+            if is_span {
+                let k: u64 = cj + 1
+                while k <= span_end {
+                    let pkey = index_key("cell-fill-", rix * 256u64 + k)
+                    v.spacer_styled(pkey, .Fill, .Fixed { pt: row_h }, placeholder_st)
+                    v.decorative()
+                    k += 1
+                }
+            }
+            cj = span_end + 1
         }
         rix += 1
     }

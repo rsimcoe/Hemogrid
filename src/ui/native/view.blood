@@ -118,6 +118,8 @@ pub struct FrameView {
     pub viewport_origin: model.CellAddr
     pub viewport_cols: u16
     pub viewport_rows: u16
+    pub freeze_rows: u32
+    pub freeze_cols: u32
     pub sheets: Vec<hemo_ui.state.SheetTabSnapshot>
     pub active_sheet_name: str
     pub column_headers: Vec<ColumnHeader>
@@ -253,9 +255,11 @@ pub fn build_column_headers(state: hemo_ui.state.UiState, snapshot: hemo_ui.stat
     let out: Vec<ColumnHeader> = []
     let origin = snapshot.viewport_origin.col.to_u64()
     let cols = snapshot.viewport_cols.to_u64()
+    let fcols = hemo_ui.state.effective_freeze_cols(snapshot.viewport_cols, snapshot.freeze_cols)
+    let scroll_start = if origin < fcols { fcols } else { origin }
     let i: u64 = 0
     while i < cols {
-        let raw = origin + i
+        let raw = if i < fcols { i } else { scroll_start + (i - fcols) }
         match col_from_u64(raw) {
             .Some(col) => out.push(ColumnHeader {
                 col: col
@@ -275,9 +279,11 @@ pub fn build_row_headers(state: hemo_ui.state.UiState, snapshot: hemo_ui.state.V
     let out: Vec<RowHeader> = []
     let origin = snapshot.viewport_origin.row.to_u64()
     let rows = snapshot.viewport_rows.to_u64()
+    let frows = hemo_ui.state.effective_freeze_rows(snapshot.viewport_rows, snapshot.freeze_rows)
+    let scroll_start = if origin < frows { frows } else { origin }
     let i: u64 = 0
     while i < rows {
-        let raw = origin + i
+        let raw = if i < frows { i } else { scroll_start + (i - frows) }
         match row_from_u64(raw) {
             .Some(row) => out.push(RowHeader {
                 row: row
@@ -303,6 +309,7 @@ fn selected_in(snapshot: hemo_ui.state.ViewportSnapshot, addr: model.CellAddr) -
 pub fn build_cell_views(snapshot: hemo_ui.state.ViewportSnapshot) -> Vec<CellView> {
     let out: Vec<CellView> = []
     for c in snapshot.visible_cells {
+        // Style is propagated whole, including italic, fg, border and indent.
         out.push(CellView {
             addr: c.addr
             input: c.input.clone()
@@ -514,6 +521,8 @@ pub fn frame_from_snapshot(snapshot: hemo_ui.state.ViewportSnapshot, state: hemo
         viewport_origin: snapshot.viewport_origin
         viewport_cols: snapshot.viewport_cols
         viewport_rows: snapshot.viewport_rows
+        freeze_rows: snapshot.freeze_rows
+        freeze_cols: snapshot.freeze_cols
         sheets: sheets_view
         active_sheet_name: snapshot.active_sheet_name.clone()
         column_headers: build_column_headers(state, snapshot)

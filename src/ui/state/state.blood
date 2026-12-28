@@ -216,6 +216,9 @@ pub struct UiState {
     pub status_level: StatusLevel
     // View preference: show cell gridlines (not persisted in the workbook).
     pub show_gridlines: bool
+    // Frozen pane counts (rows above and columns left of the freeze cell; not persisted).
+    pub freeze_rows: u32
+    pub freeze_cols: u32
     // File/session hints surfaced from command results.
     pub quit_requested: bool
     pub force_quit: bool
@@ -249,6 +252,8 @@ pub struct ViewportSnapshot {
     pub viewport_origin: model.CellAddr
     pub viewport_cols: u16
     pub viewport_rows: u16
+    pub freeze_rows: u32
+    pub freeze_cols: u32
     pub visible_cells: Vec<VisibleCell>
     pub editor_buffer: str
     pub editor_cursor: u64
@@ -605,6 +610,8 @@ pub fn UiState.new(move session: commands.CommandSession) -> UiState {
         status_message: ""
         status_level: .Info
         show_gridlines: true
+        freeze_rows: 0
+        freeze_cols: 0
         quit_requested: false
         force_quit: false
         external_prompt: .None
@@ -664,6 +671,30 @@ pub fn clear_external_prompt(mut state: UiState) {
 // Viewport scrolling
 // ---------------------------------------------------------------------------
 
+/// Frozen rows shown at the top are capped so at least one scrolled row remains
+/// visible whenever the viewport has more than one row.
+pub fn effective_freeze_rows(viewport_rows: u16, freeze_rows: u32) -> u64 {
+    let rows: u64 = if viewport_rows == 0 { 1 } else { viewport_rows.to_u64() }
+    if rows <= 1 {
+        return 0u64
+    }
+    let cap = rows - 1
+    let frozen = freeze_rows.to_u64()
+    if frozen > cap { cap } else { frozen }
+}
+
+/// Frozen columns shown at the left are capped so at least one scrolled column remains
+/// visible whenever the viewport has more than one column.
+pub fn effective_freeze_cols(viewport_cols: u16, freeze_cols: u32) -> u64 {
+    let cols: u64 = if viewport_cols == 0 { 1 } else { viewport_cols.to_u64() }
+    if cols <= 1 {
+        return 0u64
+    }
+    let cap = cols - 1
+    let frozen = freeze_cols.to_u64()
+    if frozen > cap { cap } else { frozen }
+}
+
 priv fn ensure_addr_visible(mut state: UiState, target: model.CellAddr) {
     let cols: u64 = if state.viewport_cols == 0 { 1 } else { state.viewport_cols.to_u64() }
     let rows: u64 = if state.viewport_rows == 0 { 1 } else { state.viewport_rows.to_u64() }
@@ -671,18 +702,28 @@ priv fn ensure_addr_visible(mut state: UiState, target: model.CellAddr) {
     let ar = target.row.to_u64()
     let oc = state.viewport_origin.col.to_u64()
     let orow = state.viewport_origin.row.to_u64()
+    let fcols = effective_freeze_cols(state.viewport_cols, state.freeze_cols)
+    let frows = effective_freeze_rows(state.viewport_rows, state.freeze_rows)
+    let scroll_cols = cols - fcols
+    let scroll_rows = rows - frows
+    let scroll_oc = if oc < fcols { fcols } else { oc }
+    let scroll_orow = if orow < frows { frows } else { orow }
 
-    let new_oc: u64 = if ac < oc {
+    let new_oc: u64 = if ac < fcols || scroll_cols == 0 {
+        oc
+    } else if ac < scroll_oc {
         ac
-    } else if ac >= oc + cols {
-        ac + 1 - cols
+    } else if ac >= scroll_oc + scroll_cols {
+        ac + 1 - scroll_cols
     } else {
         oc
     }
-    let new_orow: u64 = if ar < orow {
+    let new_orow: u64 = if ar < frows || scroll_rows == 0 {
+        orow
+    } else if ar < scroll_orow {
         ar
-    } else if ar >= orow + rows {
-        ar + 1 - rows
+    } else if ar >= scroll_orow + scroll_rows {
+        ar + 1 - scroll_rows
     } else {
         orow
     }
@@ -1755,6 +1796,8 @@ pub fn key_help_entries() -> Vec<HelpEntry> {
     xs.push(HelpEntry { keys: "u / Ctrl+r", description: "Undo / redo" })
     xs.push(HelpEntry { keys: ":", description: "Open command line" })
     xs.push(HelpEntry { keys: ":gridlines [on|off]", description: "Toggle or set cell gridlines" })
+    xs.push(HelpEntry { keys: ":freeze [A1]", description: "Freeze rows above and columns left of a cell" })
+    xs.push(HelpEntry { keys: ":unfreeze", description: "Clear frozen rows and columns" })
     xs.push(HelpEntry { keys: ":sheet [name|index]", description: "Show or switch active sheet" })
     xs.push(HelpEntry { keys: ":sheet-new [name]", description: "Add a new sheet and switch to it" })
     xs.push(HelpEntry { keys: ":sheet-rename <name>", description: "Rename the active sheet" })
@@ -2179,6 +2222,14 @@ pub fn apply_command_result(mut state: UiState, result: commands.CommandResult) 
         .Some(enabled) => state.show_gridlines = enabled
         .None => {}
     }
+    match hints.freeze {
+        .Some(pair) => {
+            state.freeze_rows = pair.0
+            state.freeze_cols = pair.1
+            ensure_visible(mut state)
+        }
+        .None => {}
+    }
 
     if hints.quit {
         state.quit_requested = true
@@ -2198,6 +2249,16 @@ pub fn apply_command_result(mut state: UiState, result: commands.CommandResult) 
     } else if hints.toggle_gridlines || hints.gridlines.is_some() {
         let msg: str = if state.show_gridlines { "gridlines: on" } else { "gridlines: off" }
         set_status(mut state, .Info, msg)
+    } else if hints.freeze.is_some() {
+        if state.freeze_rows == 0 && state.freeze_cols == 0 {
+            set_status(mut state, .Info, "unfreeze")
+        } else {
+            let msg: str = "freeze: rows "
+            std.text.push_u64(mut msg, state.freeze_rows.to_u64())
+            std.text.push(mut msg, ", cols ")
+            std.text.push_u64(mut msg, state.freeze_cols.to_u64())
+            set_status(mut state, .Info, msg)
+        }
     } else if result.mutations_applied > 0 {
         let msg: str = "ok: "
         let tail = u64_text(result.mutations_applied)
@@ -2307,14 +2368,18 @@ pub fn UiState.render_snapshot(state: UiState) -> ViewportSnapshot {
     let rows: u64 = if state.viewport_rows == 0 { 1 } else { state.viewport_rows.to_u64() }
     let origin_col = state.viewport_origin.col.to_u64()
     let origin_row = state.viewport_origin.row.to_u64()
+    let fcols = effective_freeze_cols(state.viewport_cols, state.freeze_cols)
+    let frows = effective_freeze_rows(state.viewport_rows, state.freeze_rows)
+    let scroll_col_start = if origin_col < fcols { fcols } else { origin_col }
+    let scroll_row_start = if origin_row < frows { frows } else { origin_row }
     let visible: Vec<VisibleCell> = []
     let r: u64 = 0
     while r < rows {
-        let row_abs = origin_row + r
+        let row_abs = if r < frows { r } else { scroll_row_start + (r - frows) }
         if row_abs <= MAX_ROW_INDEX.to_u64() {
             let c: u64 = 0
             while c < cols {
-                let col_abs = origin_col + c
+                let col_abs = if c < fcols { c } else { scroll_col_start + (c - fcols) }
                 if col_abs <= MAX_COL_INDEX.to_u64() {
                     let addr = addr_of(col_abs, row_abs)
                     let input = engine.cell_input(state.session.engine, addr)
@@ -2388,6 +2453,8 @@ pub fn UiState.render_snapshot(state: UiState) -> ViewportSnapshot {
         viewport_origin: state.viewport_origin
         viewport_cols: state.viewport_cols
         viewport_rows: state.viewport_rows
+        freeze_rows: state.freeze_rows
+        freeze_cols: state.freeze_cols
         visible_cells: visible
         editor_buffer: state.editor_buffer.clone()
         editor_cursor: state.editor_cursor
@@ -2447,7 +2514,18 @@ pub fn snapshot_contains(snapshot: ViewportSnapshot, addr: model.CellAddr) -> bo
     let orow = snapshot.viewport_origin.row.to_u64()
     let cols = snapshot.viewport_cols.to_u64()
     let rows = snapshot.viewport_rows.to_u64()
-    ac >= oc && ac < oc + cols && ar >= orow && ar < orow + rows && ac <= MAX_COL_INDEX.to_u64() && ar <= MAX_ROW_INDEX.to_u64()
+    if ac > MAX_COL_INDEX.to_u64() || ar > MAX_ROW_INDEX.to_u64() {
+        return false
+    }
+    let fcols = effective_freeze_cols(snapshot.viewport_cols, snapshot.freeze_cols)
+    let frows = effective_freeze_rows(snapshot.viewport_rows, snapshot.freeze_rows)
+    let scroll_cols = cols - fcols
+    let scroll_rows = rows - frows
+    let scroll_oc = if oc < fcols { fcols } else { oc }
+    let scroll_orow = if orow < frows { frows } else { orow }
+    let col_visible = ac < fcols || (ac >= scroll_oc && ac < scroll_oc + scroll_cols)
+    let row_visible = ar < frows || (ar >= scroll_orow && ar < scroll_orow + scroll_rows)
+    col_visible && row_visible
 }
 
 // ---------------------------------------------------------------------------
@@ -2473,6 +2551,24 @@ priv fn number_format_text(f: model.NumberFormat) -> str {
         }
         .Currency => "currency"
         .Percent => "percent"
+        .PercentDec(d) => {
+            let s: str = "percent:"
+            std.text.push_u64(mut s, d.to_u64())
+            s
+        }
+        .Accounting(d) => {
+            let s: str = "accounting:"
+            std.text.push_u64(mut s, d.to_u64())
+            s
+        }
+        .Comma(d) => {
+            let s: str = "comma:"
+            std.text.push_u64(mut s, d.to_u64())
+            s
+        }
+        .DateIso => "date:iso"
+        .DateUs => "date:us"
+        .DateMy => "date:my"
     }
 }
 
@@ -2482,6 +2578,7 @@ priv fn align_text(a: model.Alignment) -> str {
         .Left => "left"
         .Center => "center"
         .Right => "right"
+        .CenterAcross => "center-across"
     }
 }
 
@@ -2586,6 +2683,12 @@ pub fn ViewportSnapshot.render_text(snapshot: ViewportSnapshot) -> str {
     std.text.push_u64(mut out, snapshot.viewport_cols.to_u64())
     std.text.push(mut out, " rows ")
     std.text.push_u64(mut out, snapshot.viewport_rows.to_u64())
+    if snapshot.freeze_rows > 0 || snapshot.freeze_cols > 0 {
+        std.text.push(mut out, "\nfreeze: rows ")
+        std.text.push_u64(mut out, snapshot.freeze_rows.to_u64())
+        std.text.push(mut out, " cols ")
+        std.text.push_u64(mut out, snapshot.freeze_cols.to_u64())
+    }
     std.text.push(mut out, "\nfile: ")
     std.text.push(mut out, opt_path_text(snapshot.file_path))
     std.text.push(mut out, "\ndirty: ")

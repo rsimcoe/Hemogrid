@@ -411,8 +411,18 @@ pub enum FormatOp {
     Number(u8)
     Currency
     Percent
+    PercentDec(u8)
+    Accounting(u8)
+    Comma(u8)
+    DateIso
+    DateUs
+    DateMy
     Bold
+    Italic
+    Fg(str)
     Align(model.Alignment)
+    Border(model.BorderPreset)
+    Indent(u8)
     Fill(str)
 }
 
@@ -946,6 +956,239 @@ priv fn format_general_number(n: f64) -> str {
     out
 }
 
+// Insert thousands separators into a run of ASCII integer digits.
+pub fn insert_thousands_commas(int_digits: str) -> str {
+    if int_digits.len() <= 3 {
+        return int_digits.clone()
+    }
+    let out: str = ""
+    let first = int_digits.len() % 3
+    let idx: u64 = 0
+    if first > 0 {
+        std.text.push(mut out, int_digits[0..first])
+        idx = first
+        if idx < int_digits.len() {
+            std.text.push(mut out, ",")
+        }
+    }
+    while idx < int_digits.len() {
+        std.text.push(mut out, int_digits[idx..idx + 3])
+        idx += 3
+        if idx < int_digits.len() {
+            std.text.push(mut out, ",")
+        }
+    }
+    out
+}
+
+priv fn fixed_decimal_str(n: f64, decimals: u8) -> str {
+    let out: str = ""
+    push_fixed_decimals(mut out, n, decimals)
+    out
+}
+
+// True when the magnitude formatted with `decimals` places is all zeros.
+priv fn fixed_rounds_to_zero(absn: f64, decimals: u8) -> bool {
+    let fixed = fixed_decimal_str(absn, decimals)
+    let i: u64 = 0
+    while i < fixed.len() {
+        let b = fixed.byte(i)
+        if b != '0' && b != '.' {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn with_thousands_abs(absn: f64, decimals: u8) -> str {
+    let fixed = fixed_decimal_str(absn, decimals)
+    let dot: Option<u64> = .None
+    let i: u64 = 0
+    while i < fixed.len() {
+        if fixed.byte(i) == '.' {
+            dot = .Some(i)
+        }
+        i += 1
+    }
+    match dot {
+        .Some(pos) => {
+            let int_part: str = ""
+            let j: u64 = 0
+            while j < pos {
+                std.text.push(mut int_part, fixed[j..j + 1])
+                j += 1
+            }
+            let out: str = insert_thousands_commas(int_part)
+            std.text.push(mut out, fixed[pos..fixed.len()])
+            out
+        }
+        .None => insert_thousands_commas(fixed)
+    }
+}
+
+priv fn format_accounting(n: f64, decimals: u8) -> str {
+    let absn = std.f64.abs(n)
+    if fixed_rounds_to_zero(absn, decimals) {
+        return "-"
+    }
+    let body = with_thousands_abs(absn, decimals)
+    let out: str = ""
+    if n < 0.0 {
+        std.text.push(mut out, "(")
+        std.text.push(mut out, "$")
+        std.text.push(mut out, body)
+        std.text.push(mut out, ")")
+    } else {
+        std.text.push(mut out, "$")
+        std.text.push(mut out, body)
+    }
+    out
+}
+
+priv fn format_comma(n: f64, decimals: u8) -> str {
+    let absn = std.f64.abs(n)
+    if fixed_rounds_to_zero(absn, decimals) {
+        return "-"
+    }
+    let body = with_thousands_abs(absn, decimals)
+    let out: str = ""
+    if n < 0.0 {
+        std.text.push(mut out, "(")
+        std.text.push(mut out, body)
+        std.text.push(mut out, ")")
+    } else {
+        std.text.push(mut out, body)
+    }
+    out
+}
+
+priv fn format_percent_dec(n: f64, decimals: u8) -> str {
+    let pct = n * 100.0
+    if !std.f64.is_finite(pct) {
+        return "#NUM!"
+    }
+    let v = if fixed_rounds_to_zero(std.f64.abs(pct), decimals) { 0.0 } else { pct }
+    let out: str = ""
+    push_fixed_decimals(mut out, v, decimals)
+    std.text.push(mut out, "%")
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Date display formatting (same 1900-epoch serial convention as DATE/YEAR/MONTH/DAY)
+// ---------------------------------------------------------------------------
+
+priv fn date_ymd_from_days(z_in: i64) -> (i64, i64, i64) {
+    let z: i64 = z_in + 719468
+    let era: i64 = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+    let doe: i64 = z - era * 146097
+    let yoe: i64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y0: i64 = yoe + era * 400
+    let doy: i64 = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp: i64 = (5 * doy + 2) / 153
+    let d: i64 = doy - (153 * mp + 2) / 5 + 1
+    let m: i64 = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y: i64 = if m <= 2 { y0 + 1 } else { y0 }
+    (y, m, d)
+}
+
+priv fn date_ymd_of_serial(serial: i64) -> (i64, i64, i64) {
+    if serial == 60 {
+        return (1900, 2, 29)
+    }
+    let days: i64 = if serial >= 61 { serial - 25569 } else { serial - 25568 }
+    date_ymd_from_days(days)
+}
+
+priv fn date_parts_from_number(n: f64) -> Option<(i64, i64, i64)> {
+    if !std.f64.is_finite(n) || n < 0.0 {
+        return .None
+    }
+    let t = std.f64.trunc(n)
+    if t > 2958465.0 {
+        return .None
+    }
+    .Some(date_ymd_of_serial(t.to_i64()))
+}
+
+priv fn push_zero_padded(mut out: str, value: i64, width: u64) {
+    let digits: str = ""
+    if value < 0 {
+        std.text.push_u64(mut digits, 0)
+    } else {
+        std.text.push_u64(mut digits, value.to_u64())
+    }
+    let pad: u64 = if digits.len() < width { width - digits.len() } else { 0 }
+    let i: u64 = 0
+    while i < pad {
+        std.text.push(mut out, "0")
+        i += 1
+    }
+    std.text.push(mut out, digits)
+}
+
+priv fn format_date_iso(n: f64) -> str {
+    match date_parts_from_number(n) {
+        .Some(parts) => {
+            let out: str = ""
+            push_zero_padded(mut out, parts.0, 4)
+            std.text.push(mut out, "-")
+            push_zero_padded(mut out, parts.1, 2)
+            std.text.push(mut out, "-")
+            push_zero_padded(mut out, parts.2, 2)
+            out
+        }
+        .None => "#NUM!"
+    }
+}
+
+priv fn format_date_us(n: f64) -> str {
+    match date_parts_from_number(n) {
+        .Some(parts) => {
+            let out: str = ""
+            push_zero_padded(mut out, parts.1, 2)
+            std.text.push(mut out, "/")
+            push_zero_padded(mut out, parts.2, 2)
+            std.text.push(mut out, "/")
+            push_zero_padded(mut out, parts.0, 4)
+            out
+        }
+        .None => "#NUM!"
+    }
+}
+
+priv fn month_abbrev(m: i64) -> str {
+    match m {
+        1 => "Jan"
+        2 => "Feb"
+        3 => "Mar"
+        4 => "Apr"
+        5 => "May"
+        6 => "Jun"
+        7 => "Jul"
+        8 => "Aug"
+        9 => "Sep"
+        10 => "Oct"
+        11 => "Nov"
+        12 => "Dec"
+        _ => "???"
+    }
+}
+
+priv fn format_date_my(n: f64) -> str {
+    match date_parts_from_number(n) {
+        .Some(parts) => {
+            let out: str = ""
+            std.text.push(mut out, month_abbrev(parts.1))
+            std.text.push(mut out, "-")
+            push_zero_padded(mut out, parts.0 % 100, 2)
+            out
+        }
+        .None => "#NUM!"
+    }
+}
+
 pub fn format_value(value: model.Value, style: model.Style) -> str {
     match value {
         .Empty => ""
@@ -987,6 +1230,12 @@ pub fn format_value(value: model.Value, style: model.Style) -> str {
                     std.text.push(mut out, "%")
                     out
                 }
+                .PercentDec(decimals) => format_percent_dec(n, decimals)
+                .Accounting(decimals) => format_accounting(n, decimals)
+                .Comma(decimals) => format_comma(n, decimals)
+                .DateIso => format_date_iso(n)
+                .DateUs => format_date_us(n)
+                .DateMy => format_date_my(n)
             }
         }
     }
@@ -1480,11 +1729,41 @@ priv fn apply_format_op(style: model.Style, op: FormatOp) -> model.Style {
         .Percent => {
             out.num_fmt = model.NumberFormat.Percent
         }
+        .PercentDec(decimals) => {
+            out.num_fmt = model.NumberFormat.PercentDec(decimals)
+        }
+        .Accounting(decimals) => {
+            out.num_fmt = model.NumberFormat.Accounting(decimals)
+        }
+        .Comma(decimals) => {
+            out.num_fmt = model.NumberFormat.Comma(decimals)
+        }
+        .DateIso => {
+            out.num_fmt = model.NumberFormat.DateIso
+        }
+        .DateUs => {
+            out.num_fmt = model.NumberFormat.DateUs
+        }
+        .DateMy => {
+            out.num_fmt = model.NumberFormat.DateMy
+        }
         .Bold => {
             out.bold = true
         }
+        .Italic => {
+            out.italic = true
+        }
+        .Fg(color) => {
+            out.fg = .Some(color.clone())
+        }
         .Align(a) => {
             out.align = a
+        }
+        .Border(b) => {
+            out.border = b
+        }
+        .Indent(n) => {
+            out.indent = n
         }
         .Fill(color) => {
             out.fill = .Some(color.clone())

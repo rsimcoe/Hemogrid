@@ -359,7 +359,7 @@ const SECTIONS = [
       ["[j][k] / [↑][↓]", "Move item highlight (wraps)"],
       ["[Enter] / [Esc]", "Run or prefill `:` / close (keeps Visual)"]
     ],
-    note: "`Alt+f/e/v/s/h` also works. Edit includes Insert/Delete Row & Column; View includes Gridlines + all Sheet actions."
+    note: "`Alt+f/e/v/s/h` also works. Edit includes Insert/Delete Row & Column; View includes Gridlines, Freeze/Unfreeze Panes + all Sheet actions."
   },
   {
     title: "Commands — Files & Sheets",
@@ -382,7 +382,7 @@ const SECTIONS = [
   },
   {
     title: "Commands — Edit, Rows/Cols & View",
-    tag: "32 total",
+    tag: "34 total",
     accent: "amber",
     rows: [
       ["`:goto <A1>`", "Jump active cell to `A1`"],
@@ -399,6 +399,8 @@ const SECTIONS = [
       ["`:width <Col> <u16>`", "Set column width (`A`–`XFD`)"],
       ["`:height <Row> <u16>`", "Set row height (`1`–`1048576`)"],
       ["`:gridlines [on|off]`", "Toggle or set gridlines (view only)"],
+      ["`:freeze [A1]`", "Freeze rows/columns above/left of `A1` (default active; view only)"],
+      ["`:unfreeze`", "Clear frozen panes (view only)"],
       ["`:inspect <A1>`", "Value, style, cross-sheet precedents & dependents"],
       ["`:explain <A1>`", "Trace cross-sheet eval steps & error origin"],
       ["`:help [cmd]`", "List commands or show usage"]
@@ -412,8 +414,15 @@ const SECTIONS = [
       ["`general`", "Default general display"],
       ["`number` / `number:N`", "Fixed decimals (`number` = `0`, `N` = `0`–`255`)"],
       ["`currency` / `percent`", "Currency / percentage display"],
-      ["`bold`", "Bold text"],
-      ["`align:left|center|right`", "Horizontal alignment (`Auto` right-aligns numeric formulas)"],
+      ["`accounting` / `accounting:N`", "Thousands, `$`, `(negatives)`, zero as `-` (`N` = `0`–`255`, default `2`)"],
+      ["`comma` / `comma:N`", "Thousands, `(negatives)`, zero as `-` (`N` = `0`–`255`, default `2`)"],
+      ["`percent:N`", "Percentage with `N` decimals (`N` = `0`–`255`, e.g. `percent:1` → `12.5%`)"],
+      ["`date:iso|us|my`", "Serial dates: `2026-12-31` / `12/31/2026` / `Dec-26`"],
+      ["`bold` / `italic`", "Bold / italic text"],
+      ["`align:left|center|right|center-across`", "Horizontal alignment (`Auto` right-aligns numeric formulas; center-across spans adjacent empty cells without merging)"],
+      ["`indent:0-4`", "Left indent level (`0`–`4`)"],
+      ["`border:none|top|bottom|subtotal|total`", "Semantic rules: thin top/bottom, subtotal top+bottom, total with double accounting underline"],
+      ["`fg:#RRGGBB`", "Text color (6 hex digits, e.g. `#0000FF` for inputs)"],
       ["`fill:#RRGGBB`", "Background hex color (6 hex digits)"]
     ]
   },
@@ -426,7 +435,7 @@ const SECTIONS = [
       ["`hemo read <f> [--range] [--compact]`", "Read summary or compact range JSON (`--sheet`)"],
       ["`hemo inspect / explain <f> <A1>`", "Cross-sheet precedents, dependents & error origin"],
       ["`hemo mutate <f> --cmd / --stdin / --script`", "Atomic batch edit (revision-checked; `--force`)"],
-      ["`hemo capabilities`", "JSON manifest of all 48 functions & 32 commands"],
+      ["`hemo capabilities`", "JSON manifest of all 49 functions & 34 commands"],
       ["`hemo format <file>`", "Rewrite canonical `.hemo 1` with coalesced formats"]
     ]
   }

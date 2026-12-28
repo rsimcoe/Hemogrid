@@ -1,0 +1,436 @@
+namespace tests.conformance.sec_statement
+
+// Task P18D: Golden SEC Regulation S-X Consolidated Statement of Operations.
+// Inline `.hemo 1` fixture exercises:
+// - 3-line centered header via `align:center-across` (no merged cells),
+// - `date:my` period headers (FY2024-FY2026),
+// - `accounting:0`, `comma:0`, `percent:1` margin rows,
+// - `indent:1` operating expense hierarchy,
+// - `border:subtotal` / `border:total` double accounting underline,
+// - blue inputs (`fg:#0000FF`) and `DIV()` safe margin formulas.
+//
+// Numbers are designed so all three years have a 60.0% gross margin:
+//   FY2024 (B): Revenue 125,000; Cost (50,000); Gross Profit 75,000;
+//               OpEx (35,000); Operating Income 40,000; Interest (7,550);
+//               Net Income 32,450.
+//   FY2025 (C): Revenue 150,000; Cost (60,000); Gross Profit 90,000;
+//               OpEx (37,500); Operating Income 52,500; Interest 0;
+//               Net Income 52,500.
+//   FY2026 (D): Revenue 175,000; Cost (70,000); Gross Profit 105,000;
+//               OpEx (42,000); Operating Income 63,000; Interest (1,250);
+//               Net Income 61,750.
+
+priv fn ss_addr(s: str) -> model.CellAddr {
+    match model.parse_cell_addr(s) {
+        .Ok(a) => a
+        .Err(_) => {
+            assert false
+            model.CellAddr { col: 0, row: 0 }
+        }
+    }
+}
+
+priv fn ss_sheet(index: u32) -> model.SheetId {
+    match model.SheetId.check(index) {
+        .Some(v) => v
+        .None => {
+            assert false
+            let z: model.SheetId = 0
+            z
+        }
+    }
+}
+
+priv fn ss_at(e: engine.Engine, at: str) -> model.Value {
+    let key = model.CellKey { sheet: ss_sheet(0), addr: ss_addr(at) }
+    match e.values.get_cloned(key) {
+        .Some(v) => v
+        .None => model.Value.Empty
+    }
+}
+
+priv fn ss_display(e: engine.Engine, at: str) -> str {
+    engine.cell_display(e, ss_addr(at))
+}
+
+priv fn ss_style(e: engine.Engine, at: str) -> model.Style {
+    engine.resolved_style(e, ss_addr(at))
+}
+
+priv fn ss_parse() -> model.Workbook {
+    match codec.parse_hemo(ss_fixture()) {
+        .Ok(w) => w
+        .Err(ds) => {
+            let i: u64 = 0
+            while i < ds.len() {
+                assert ds[i].code.len() == 0
+                i += 1
+            }
+            assert false
+            model.Workbook.new()
+        }
+    }
+}
+
+priv fn ss_load_engine() -> engine.Engine {
+    let wb = ss_parse()
+    let loaded = engine.Engine.from_workbook(wb)
+    let e = loaded.0
+    assert loaded.1.len() == 0
+    e
+}
+
+priv fn ss_count_div0_errors(e: engine.Engine) -> u64 {
+    let count: u64 = 0
+    for k in e.values.keys_view() {
+        match e.values.get_cloned(k) {
+            .Some(v) => match v {
+                .Error(code) => {
+                    if code == model.ErrorCode.Div0 {
+                        count += 1
+                    }
+                }
+                _ => ()
+            }
+            .None => ()
+        }
+    }
+    count
+}
+
+priv fn ss_fixture() -> str {
+    let out: str = "hemo 1\n"
+    std.text.push(mut out, "sheet \"IncomeStatement\"\n\n")
+
+    // 3-line centered header (Center Across Selection, zero merged cells).
+    std.text.push(mut out, "A1: text \"ACME CORPORATION\"\n")
+    std.text.push(mut out, "A2: text \"Consolidated Statements of Operations\"\n")
+    std.text.push(mut out, "A3: text \"(in thousands, except per share data)\"\n")
+
+    // Period headers row 5 (DATE serials rendered as Dec-24 / Dec-25 / Dec-26).
+    std.text.push(mut out, "A5: text \"Year Ended December 31,\"\n")
+    std.text.push(mut out, "B5: formula \"=DATE(2024,12,31)\"\n")
+    std.text.push(mut out, "C5: formula \"=DATE(2025,12,31)\"\n")
+    std.text.push(mut out, "D5: formula \"=DATE(2026,12,31)\"\n")
+
+    // Revenue and Cost of Revenue.
+    std.text.push(mut out, "A6: text \"Revenue\"\n")
+    std.text.push(mut out, "B6: number 125000\n")
+    std.text.push(mut out, "C6: number 150000\n")
+    std.text.push(mut out, "D6: number 175000\n")
+    std.text.push(mut out, "A7: text \"Cost of Revenue\"\n")
+    std.text.push(mut out, "B7: number -50000\n")
+    std.text.push(mut out, "C7: number -60000\n")
+    std.text.push(mut out, "D7: number -70000\n")
+
+    // Gross Profit and Gross Margin %.
+    std.text.push(mut out, "A8: text \"Gross Profit\"\n")
+    std.text.push(mut out, "B8: formula \"=B6+B7\"\n")
+    std.text.push(mut out, "C8: formula \"=C6+C7\"\n")
+    std.text.push(mut out, "D8: formula \"=D6+D7\"\n")
+    std.text.push(mut out, "A9: text \"Gross Margin %\"\n")
+    std.text.push(mut out, "B9: formula \"=DIV(B8,B6)\"\n")
+    std.text.push(mut out, "C9: formula \"=DIV(C8,C6)\"\n")
+    std.text.push(mut out, "D9: formula \"=DIV(D8,D6)\"\n")
+
+    // Operating Expenses hierarchy.
+    std.text.push(mut out, "A10: text \"Operating Expenses\"\n")
+    std.text.push(mut out, "A11: text \"Research & Development\"\n")
+    std.text.push(mut out, "B11: number -12500\n")
+    std.text.push(mut out, "C11: number -14000\n")
+    std.text.push(mut out, "D11: number -16000\n")
+    std.text.push(mut out, "A12: text \"Sales & Marketing\"\n")
+    std.text.push(mut out, "B12: number -10000\n")
+    std.text.push(mut out, "C12: number -11000\n")
+    std.text.push(mut out, "D12: number -12000\n")
+    std.text.push(mut out, "A13: text \"General & Administrative\"\n")
+    std.text.push(mut out, "B13: number -12500\n")
+    std.text.push(mut out, "C13: number -12500\n")
+    std.text.push(mut out, "D13: number -14000\n")
+    std.text.push(mut out, "A14: text \"Total Operating Expenses\"\n")
+    std.text.push(mut out, "B14: formula \"=SUM(B11:B13)\"\n")
+    std.text.push(mut out, "C14: formula \"=SUM(C11:C13)\"\n")
+    std.text.push(mut out, "D14: formula \"=SUM(D11:D13)\"\n")
+
+    // Operating Income and Operating Margin %.
+    std.text.push(mut out, "A15: text \"Operating Income\"\n")
+    std.text.push(mut out, "B15: formula \"=B8+B14\"\n")
+    std.text.push(mut out, "C15: formula \"=C8+C14\"\n")
+    std.text.push(mut out, "D15: formula \"=D8+D14\"\n")
+    std.text.push(mut out, "A16: text \"Operating Margin %\"\n")
+    std.text.push(mut out, "B16: formula \"=DIV(B15,B6)\"\n")
+    std.text.push(mut out, "C16: formula \"=DIV(C15,C6)\"\n")
+    std.text.push(mut out, "D16: formula \"=DIV(D15,D6)\"\n")
+
+    // Interest & Other (negative in parentheses, zero as dash) and Net Income.
+    std.text.push(mut out, "A17: text \"Interest & Other\"\n")
+    std.text.push(mut out, "B17: number -7550\n")
+    std.text.push(mut out, "C17: number 0\n")
+    std.text.push(mut out, "D17: number -1250\n")
+    std.text.push(mut out, "A18: text \"Net Income\"\n")
+    std.text.push(mut out, "B18: formula \"=B15+B17\"\n")
+    std.text.push(mut out, "C18: formula \"=C15+C17\"\n")
+    std.text.push(mut out, "D18: formula \"=D15+D17\"\n")
+
+    // 3-line centered header via align:center-across.
+    std.text.push(mut out, "format A1:D1 align:center-across\n")
+    std.text.push(mut out, "format A1 bold\n")
+    std.text.push(mut out, "format A2:D2 align:center-across\n")
+    std.text.push(mut out, "format A2 bold\n")
+    std.text.push(mut out, "format A3:D3 align:center-across\n")
+    std.text.push(mut out, "format A3 italic\n")
+
+    // Period headers: date:my + bottom rule + bold.
+    std.text.push(mut out, "format B5:D5 date:my\n")
+    std.text.push(mut out, "format B5:D5 border:bottom\n")
+    std.text.push(mut out, "format B5:D5 bold\n")
+
+    // Number formats and SEC underlines.
+    std.text.push(mut out, "format B6:D6 accounting:0\n")
+    std.text.push(mut out, "format B7:D7 comma:0\n")
+    std.text.push(mut out, "format B8:D8 comma:0\n")
+    std.text.push(mut out, "format B8:D8 bold\n")
+    std.text.push(mut out, "format B8:D8 border:subtotal\n")
+    std.text.push(mut out, "format B9:D9 percent:1\n")
+    std.text.push(mut out, "format B9:D9 italic\n")
+    std.text.push(mut out, "format A11:A13 indent:1\n")
+    std.text.push(mut out, "format B14:D14 comma:0\n")
+    std.text.push(mut out, "format B14:D14 border:subtotal\n")
+    std.text.push(mut out, "format B15:D15 comma:0\n")
+    std.text.push(mut out, "format B15:D15 bold\n")
+    std.text.push(mut out, "format B15:D15 border:subtotal\n")
+    std.text.push(mut out, "format B16:D16 percent:1\n")
+    std.text.push(mut out, "format B16:D16 italic\n")
+    std.text.push(mut out, "format B17:D17 comma:0\n")
+    std.text.push(mut out, "format B18:D18 accounting:0\n")
+    std.text.push(mut out, "format B18:D18 bold\n")
+    std.text.push(mut out, "format B18:D18 border:total\n")
+
+    // Blue input cells (Wall Street input convention).
+    std.text.push(mut out, "format B6:D6 fg:#0000FF\n")
+    std.text.push(mut out, "format B7:D7 fg:#0000FF\n")
+    std.text.push(mut out, "format B11:D13 fg:#0000FF\n")
+    std.text.push(mut out, "format B17:D17 fg:#0000FF\n")
+
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 1. Load, zero diagnostics, SEC formatting and exact display strings
+// ---------------------------------------------------------------------------
+
+test "SEC conformance: golden IncomeStatement loads with zero diagnostics and exact formatted displays" {
+    let wb = ss_parse()
+    let loaded = engine.Engine.from_workbook(wb)
+    let e = loaded.0
+    let diags = loaded.1
+    assert diags.len() == 0
+    assert engine.sheet_names(e).len() == 1
+    assert engine.active_sheet_name(e) == "IncomeStatement"
+
+    // 3-line centered header uses align:center-across; cells remain independent.
+    assert ss_at(e, "A1") == model.Value.Text("ACME CORPORATION")
+    assert ss_at(e, "A2") == model.Value.Text("Consolidated Statements of Operations")
+    assert ss_at(e, "A3") == model.Value.Text("(in thousands, except per share data)")
+    let s_a1 = ss_style(e, "A1")
+    assert s_a1.align == model.Alignment.CenterAcross && s_a1.bold
+    let s_d1 = ss_style(e, "D1")
+    assert s_d1.align == model.Alignment.CenterAcross
+    let s_a2 = ss_style(e, "A2")
+    assert s_a2.align == model.Alignment.CenterAcross && s_a2.bold
+    let s_a3 = ss_style(e, "A3")
+    assert s_a3.align == model.Alignment.CenterAcross && s_a3.italic && !s_a3.bold
+    assert ss_style(e, "C2").align == model.Alignment.CenterAcross
+    assert ss_style(e, "D3").align == model.Alignment.CenterAcross
+    assert ss_at(e, "B1") == model.Value.Empty
+    assert ss_at(e, "B2") == model.Value.Empty
+
+    // Period headers: DATE serials rendered as date:my with bottom border + bold.
+    assert ss_at(e, "D5") == model.Value.Number(46387.0)
+    assert ss_display(e, "B5") == "Dec-24"
+    assert ss_display(e, "C5") == "Dec-25"
+    assert ss_display(e, "D5") == "Dec-26"
+    let s_b5 = ss_style(e, "B5")
+    assert s_b5.num_fmt == model.NumberFormat.DateMy
+    assert s_b5.border == model.BorderPreset.Bottom && s_b5.bold
+    assert ss_style(e, "D5").border == model.BorderPreset.Bottom
+
+    // Revenue, Cost of Revenue, Gross Profit and Gross Margin %.
+    assert ss_display(e, "B6") == "$$125,000"
+    assert ss_display(e, "C6") == "$$150,000"
+    assert ss_display(e, "D6") == "$$175,000"
+    assert ss_style(e, "B6").num_fmt == model.NumberFormat.Accounting(0)
+    assert ss_display(e, "B7") == "(50,000)"
+    assert ss_display(e, "C7") == "(60,000)"
+    assert ss_display(e, "D7") == "(70,000)"
+    assert ss_style(e, "B7").num_fmt == model.NumberFormat.Comma(0)
+    assert ss_display(e, "B8") == "75,000"
+    assert ss_display(e, "C8") == "90,000"
+    assert ss_display(e, "D8") == "105,000"
+    let s_gp = ss_style(e, "B8")
+    assert s_gp.border == model.BorderPreset.Subtotal && s_gp.bold
+    assert s_gp.num_fmt == model.NumberFormat.Comma(0)
+    assert ss_display(e, "B9") == "60.0%"
+    assert ss_display(e, "C9") == "60.0%"
+    assert ss_display(e, "D9") == "60.0%"
+    let s_gm = ss_style(e, "B9")
+    assert s_gm.num_fmt == model.NumberFormat.PercentDec(1) && s_gm.italic && !s_gm.bold
+    assert engine.cell_input(e, ss_addr("B9")) == model.CellInput.Formula("=DIV(B8,B6)")
+
+    // Operating expense hierarchy: indent:1 sub-lines, subtotal Total OpEx.
+    assert ss_style(e, "A11").indent == 1
+    assert ss_style(e, "A12").indent == 1
+    assert ss_style(e, "A13").indent == 1
+    assert ss_style(e, "A14").indent == 0
+    assert ss_display(e, "B14") == "(35,000)"
+    assert ss_display(e, "C14") == "(37,500)"
+    assert ss_display(e, "D14") == "(42,000)"
+    assert ss_style(e, "B14").border == model.BorderPreset.Subtotal
+
+    // Operating Income, Operating Margin %.
+    assert ss_display(e, "B15") == "40,000"
+    assert ss_display(e, "C15") == "52,500"
+    assert ss_display(e, "D15") == "63,000"
+    let s_oi = ss_style(e, "B15")
+    assert s_oi.border == model.BorderPreset.Subtotal && s_oi.bold
+    assert s_oi.num_fmt == model.NumberFormat.Comma(0)
+    assert ss_display(e, "B16") == "32.0%"
+    assert ss_display(e, "C16") == "35.0%"
+    assert ss_display(e, "D16") == "36.0%"
+    assert ss_style(e, "B16").num_fmt == model.NumberFormat.PercentDec(1)
+    assert ss_style(e, "B16").italic
+
+    // Interest & Other: negative in parentheses, zero as dash.
+    assert ss_display(e, "B17") == "(7,550)"
+    assert ss_display(e, "C17") == "-"
+    assert ss_display(e, "D17") == "(1,250)"
+    assert ss_at(e, "C17") == model.Value.Number(0.0)
+
+    // Net Income: border:total double accounting underline, accounting:0.
+    assert ss_display(e, "B18") == "$$32,450"
+    assert ss_display(e, "C18") == "$$52,500"
+    assert ss_display(e, "D18") == "$$61,750"
+    let s_ni = ss_style(e, "B18")
+    assert s_ni.border == model.BorderPreset.Total && s_ni.bold
+    assert s_ni.num_fmt == model.NumberFormat.Accounting(0)
+    assert ss_style(e, "D18").border == model.BorderPreset.Total
+
+    // Blue input cells; formula cells keep default color.
+    match ss_style(e, "B6").fg {
+        .Some(c) => assert c == "#0000FF"
+        .None => assert false
+    }
+    match ss_style(e, "B17").fg {
+        .Some(c) => assert c == "#0000FF"
+        .None => assert false
+    }
+    match ss_style(e, "B8").fg {
+        .Some(_) => assert false
+        .None => ()
+    }
+    match ss_style(e, "B18").fg {
+        .Some(_) => assert false
+        .None => ()
+    }
+
+    // No error values anywhere in the statement.
+    assert ss_count_div0_errors(e) == 0
+}
+
+// ---------------------------------------------------------------------------
+// 2. Zero-revenue stress: DIV margins fall back to 0.0% with zero errors
+// ---------------------------------------------------------------------------
+
+test "SEC conformance: zero-revenue stress makes DIV margins 0.0% with zero #DIV/0! errors" {
+    let e = ss_load_engine()
+    let res = engine.set_input(mut e, ss_addr("B6"), model.CellInput.Number(0.0))
+    assert res.committed
+    assert res.diagnostics.len() == 0
+
+    // Revenue zero displays accounting dash; Gross Profit is now (50,000).
+    assert ss_at(e, "B6") == model.Value.Number(0.0)
+    assert ss_display(e, "B6") == "-"
+    assert ss_display(e, "B8") == "(50,000)"
+
+    // Both margin cells use DIV(): denominator zero yields 0.0, display 0.0%.
+    assert ss_at(e, "B9") == model.Value.Number(0.0)
+    assert ss_display(e, "B9") == "0.0%"
+    assert ss_at(e, "B16") == model.Value.Number(0.0)
+    assert ss_display(e, "B16") == "0.0%"
+
+    // Other year columns are unaffected.
+    assert ss_display(e, "C9") == "60.0%"
+    assert ss_display(e, "D9") == "60.0%"
+
+    // Zero #DIV/0! errors and zero recalculation diagnostics.
+    assert ss_count_div0_errors(e) == 0
+    let fresh = engine.Engine.new(e.workbook.clone())
+    assert ss_count_div0_errors(fresh) == 0
+    assert ss_display(fresh, "B9") == "0.0%"
+}
+
+// ---------------------------------------------------------------------------
+// 3. Canonical save coalesces SEC ranges and round-trips byte-identically
+// ---------------------------------------------------------------------------
+
+test "SEC conformance: canonical save coalesces SEC ranges and round-trips byte-identically" {
+    let wb = ss_parse()
+    let written = codec.write_hemo(wb.clone())
+
+    // Center Across Selection spans the 3-line header as one clean rectangle;
+    // adjacent bold title cells coalesce, while italic stays its own token.
+    assert written.contains("format A1:A2 bold\n")
+    assert written.contains("format A1:D3 align:center-across\n")
+    assert written.contains("format A3 italic\n")
+
+    // Period headers coalesce on B5:D5.
+    assert written.contains("format B5:D5 date:my\n")
+    assert written.contains("format B5:D5 bold\n")
+    assert written.contains("format B5:D5 border:bottom\n")
+
+    // Number formats coalesce across adjacent rows with the same token:
+    // Cost of Revenue (row 7) + Gross Profit (row 8) share comma:0, and
+    // Total Operating Expenses (row 14) + Operating Income (row 15) share comma:0.
+    assert written.contains("format B6:D6 accounting:0\n")
+    assert written.contains("format B7:D8 comma:0\n")
+    assert written.contains("format B14:D15 comma:0\n")
+    assert written.contains("format B17:D17 comma:0\n")
+
+    // Blue inputs coalesce rows 6-7 and the OpEx sub-lines block.
+    assert written.contains("format B6:D7 fg:#0000FF\n")
+    assert written.contains("format B11:D13 fg:#0000FF\n")
+    assert written.contains("format B17:D17 fg:#0000FF\n")
+
+    // Subtotals/totals and margin styles remain their own tokens/ranges.
+    assert written.contains("format B8:D8 bold\n")
+    assert written.contains("format B8:D8 border:subtotal\n")
+    assert written.contains("format B9:D9 percent:1\n")
+    assert written.contains("format B9:D9 italic\n")
+    assert written.contains("format A11:A13 indent:1\n")
+    assert written.contains("format B14:D15 border:subtotal\n")
+    assert written.contains("format B15:D15 bold\n")
+    assert written.contains("format B16:D16 percent:1\n")
+    assert written.contains("format B16:D16 italic\n")
+    assert written.contains("format B18:D18 accounting:0\n")
+    assert written.contains("format B18:D18 bold\n")
+    assert written.contains("format B18:D18 border:total\n")
+
+    // Round trip preserves the workbook and second save is byte-identical.
+    let reparsed = match codec.parse_hemo(written) {
+        .Ok(w) => w
+        .Err(_) => {
+            assert false
+            model.Workbook.new()
+        }
+    }
+    assert reparsed == wb
+    let written_again = codec.write_hemo(reparsed.clone())
+    assert written_again == written
+
+    let loaded1 = engine.Engine.from_workbook(wb)
+    let loaded2 = engine.Engine.from_workbook(reparsed)
+    assert loaded1.1.len() == 0 && loaded2.1.len() == 0
+    assert ss_display(loaded1.0, "B18") == "$$32,450"
+    assert ss_display(loaded2.0, "B18") == "$$32,450"
+    assert ss_count_div0_errors(loaded2.0) == 0
+}

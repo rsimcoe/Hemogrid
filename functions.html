@@ -323,10 +323,11 @@ const SECTIONS = [
   {
     type: "fn",
     title: "Arithmetic",
-    tag: "7 functions",
+    tag: "8 functions",
     accent: "amber",
     rows: [
       ["ABS(n)", "Absolute value", "=ABS(A1-B1)"],
+      ["DIV(num, den, [fallback])", "Safe division: `den=0`, errors or non-numbers → `fallback` (default `0`); lazy fallback", "=DIV(B7,B6)"],
       ["ROUND(n, digits)", "Half away from zero; `digits` clamped `-15..15`", "=ROUND(D2*0.2,2)"],
       ["ROUNDUP(n, digits)", "Round away from zero (supports negative digits)", "=ROUNDUP(3.2,0)"],
       ["ROUNDDOWN(n, digits)", "Round toward zero (supports negative digits)", "=ROUNDDOWN(3.9,0)"],
@@ -525,7 +526,7 @@ function applyFilter() {
     });
     card.classList.toggle("hidden", cardVis === 0);
   });
-  countEl.textContent = q ? `${visible}/${totalRows}` : `48 fns · ${totalRows} items`;
+  countEl.textContent = q ? `${visible}/${totalRows}` : `49 fns · ${totalRows} items`;
   emptyEl.style.display = visible === 0 ? "block" : "none";
 }
 

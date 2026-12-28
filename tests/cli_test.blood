@@ -1898,6 +1898,7 @@ test "cli: capabilities exposes functions, commands, limits and format tokens" {
         assert jlen(fns) == fspecs.len()
         let saw_sum = false
         let saw_vlookup = false
+        let saw_div = false
         let i: u64 = 0
         while i < fspecs.len() {
             let item = jat(fns, i)
@@ -1917,9 +1918,15 @@ test "cli: capabilities exposes functions, commands, limits and format tokens" {
                 assert jget_u64(item, "min_args") == 3
                 assert jget_u64(item, "max_args") == 4
             }
+            if fspecs[i].name == "DIV" {
+                saw_div = true
+                assert jget_u64(item, "min_args") == 2
+                assert jget_u64(item, "max_args") == 3
+            }
             i += 1
         }
-        assert saw_sum && saw_vlookup
+        assert saw_sum && saw_vlookup && saw_div
+        assert jlen(fns) == 49
 
         let cmds = jget(data, "commands")
         let cspecs = commands.command_specs()
@@ -1952,10 +1959,27 @@ test "cli: capabilities exposes functions, commands, limits and format tokens" {
         assert list_has_str(toks, "number:<0-255>")
         assert list_has_str(toks, "currency")
         assert list_has_str(toks, "percent")
+        assert list_has_str(toks, "percent:<0-255>")
+        assert list_has_str(toks, "accounting")
+        assert list_has_str(toks, "accounting:<0-255>")
+        assert list_has_str(toks, "comma")
+        assert list_has_str(toks, "comma:<0-255>")
+        assert list_has_str(toks, "date:iso")
+        assert list_has_str(toks, "date:us")
+        assert list_has_str(toks, "date:my")
         assert list_has_str(toks, "bold")
+        assert list_has_str(toks, "italic")
         assert list_has_str(toks, "align:left")
         assert list_has_str(toks, "align:center")
         assert list_has_str(toks, "align:right")
+        assert list_has_str(toks, "align:center-across")
+        assert list_has_str(toks, "indent:0-4")
+        assert list_has_str(toks, "border:none")
+        assert list_has_str(toks, "border:top")
+        assert list_has_str(toks, "border:bottom")
+        assert list_has_str(toks, "border:subtotal")
+        assert list_has_str(toks, "border:total")
+        assert list_has_str(toks, "fg:#RRGGBB")
         assert list_has_str(toks, "fill:#RRGGBB")
 
         // Pure discovery: no file access happened.
@@ -2085,6 +2109,56 @@ test "cli: mutate --stdin handles comments, blank lines, CRLF and rolls back ato
         assert ct_exit() == 2
         assert diag_has_code(parse_json(ct_stderr_text()), E_CLI_USAGE)
         assert effects.read_text("book.hemo")? == before
+    }
+}
+
+test "cli: mutate --stdin and --script strip UTF-8 BOM prefixes" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        effects.MockFs.seed("book.hemo", "hemo 1\nsheet \"Sheet1\"\n")
+        effects.MockStdio.feed_stdin("\u{FEFF}set A1 42\nset B1 \"=DIV(A1, 0)\"\n")
+        let code = run_cli(["mutate", "book.hemo", "--stdin"])
+        assert code == 0
+        assert ct_exit() == 0
+        assert ct_stderr_text() == ""
+        let env = parse_json(ct_stdout_text())
+        assert_envelope(env, "mutate", true)
+        let data = jget(env, "data")
+        assert jget_u64(data, "commands") == 2
+        assert jget_u64(data, "mutations_applied") == 2
+        assert effects.MockStdio.stdin_left() == 0
+        let saved = effects.read_text("book.hemo")?
+        assert saved.contains("A1: number 42")
+        assert saved.contains("B1: formula \"=DIV(A1, 0)\"")
+        assert !saved.contains("\u{FEFF}")
+        assert effects.MockFs.atomic_write_count() == 1
+
+        // Saved formula evaluates through DIV: B1 == 0.
+        effects.MockStdio.reset()
+        let read_code = run_cli(["read", "book.hemo", "--range", "A1:B1"])
+        assert read_code == 0
+        let cells = jget(jget(parse_json(ct_stdout_text()), "data"), "cells")
+        assert jlen(cells) == 2
+        let b1 = jat(cells, 1)
+        assert jget_str(b1, "addr") == "B1"
+        assert jget_str(b1, "display") == "0"
+        assert instance_ok(jget_f64(jget(b1, "value"), "value"), 0.0)
+
+        // Stray BOM on the first non-empty line (after blank lines) is stripped too.
+        effects.MockStdio.reset()
+        effects.MockFs.seed("stray.hemo", "hemo 1\nsheet \"Sheet1\"\n")
+        effects.MockStdio.feed_stdin("\n\u{FEFF}set A2 7\n")
+        let stray_code = run_cli(["mutate", "stray.hemo", "--stdin"])
+        assert stray_code == 0
+        assert effects.read_text("stray.hemo")?.contains("A2: number 7")
+
+        // --script uses the same BOM-stripping splitter.
+        effects.MockStdio.reset()
+        effects.MockFs.seed("script.hemo", "hemo 1\nsheet \"Sheet1\"\n")
+        effects.MockFs.seed("bom_script.txt", "\u{FEFF}set C3 9\n")
+        let script_code = run_cli(["mutate", "script.hemo", "--script", "bom_script.txt"])
+        assert script_code == 0
+        assert effects.read_text("script.hemo")?.contains("C3: number 9")
     }
 }
 
@@ -2463,15 +2537,15 @@ test "cli: mutate supports structural row/column commands with cross-sheet rewri
         assert diag_has_code(parse_json(bad_err), "E_INVALID_ROW")
         assert effects.read_text("bad_struct.hemo")? == initial
 
-        // capabilities reports 32 commands with all four structural commands mutate-allowed.
+        // capabilities reports 34 commands (including view-preference freeze/unfreeze) with all four structural commands mutate-allowed.
         let (cap_code, cap_out, cap_err) = cli_capture_read(["capabilities"])
         assert cap_code == 0 && cap_err == ""
         let cap_env = parse_json(cap_out)
         assert_envelope(cap_env, "capabilities", true)
         let cap_data = jget(cap_env, "data")
         let cap_cmds = jget(cap_data, "commands")
-        assert jlen(cap_cmds) == 32
-        assert jlen(jget(cap_data, "functions")) == 48
+        assert jlen(cap_cmds) == 34
+        assert jlen(jget(cap_data, "functions")) == 49
         let saw_row_insert = false
         let saw_row_delete = false
         let saw_col_insert = false
@@ -2499,5 +2573,69 @@ test "cli: mutate supports structural row/column commands with cross-sheet rewri
             i += 1
         }
         assert saw_row_insert && saw_row_delete && saw_col_insert && saw_col_delete
+    }
+}
+
+test "cli: SEC formatting tokens persist canonically and render accounting/comma/date displays" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        ct_reset()
+        let initial = "hemo 1\nsheet \"SEC\"\n\nA1: number 1234.5\nA2: number -1234.5\nA3: number 0\nA4: number 46387\nA5: number 1234567.89\nformat A1:A3 accounting:0\nformat A4 date:iso\nformat A5 comma:0\nformat B1 bold\nformat B1 italic\nformat B1 fg:#0000FF\nformat B1 border:total\nformat B1 align:center-across\nformat B1 indent:2\n"
+        effects.MockFs.seed("sec.hemo", initial)
+
+        let (code, out, err) = cli_capture_read(["read", "sec.hemo", "--range", "A1:A5"])
+        assert code == 0 && err == ""
+        let env = parse_json(out)
+        assert_envelope(env, "read", true)
+        let cells = jget(jget(env, "data"), "cells")
+        assert jlen(cells) == 5
+
+        let a1 = jat(cells, 0)
+        assert jget_str(a1, "display") == "$$1,235"
+        let a1_style = jget(a1, "style")
+        assert jget_str(a1_style, "num_fmt") == "accounting:0"
+        assert jget_bool(a1_style, "bold") == false
+        assert jget_bool(a1_style, "italic") == false
+        assert jget(a1_style, "fg") == std.json.Value.Null
+        assert jget_str(a1_style, "align") == "auto"
+        assert jget_str(a1_style, "border") == "none"
+        assert jget_u64(a1_style, "indent") == 0
+
+        assert jget_str(jat(cells, 1), "display") == "($$1,235)"
+        assert jget_str(jat(cells, 2), "display") == "-"
+        assert jget_str(jat(cells, 3), "display") == "2026-12-31"
+        assert jget_str(jat(cells, 4), "display") == "1,234,568"
+
+        let (ins_code, ins_out, ins_err) = cli_capture_read(["inspect", "sec.hemo", "B1"])
+        assert ins_code == 0 && ins_err == ""
+        let ins_data = jget(parse_json(ins_out), "data")
+        let b1_style = jget(ins_data, "style")
+        assert jget_str(b1_style, "num_fmt") == "general"
+        assert jget_bool(b1_style, "bold")
+        assert jget_bool(b1_style, "italic")
+        assert jget_str(b1_style, "fg") == "#0000FF"
+        assert jget(b1_style, "fill") == std.json.Value.Null
+        assert jget_str(b1_style, "align") == "center-across"
+        assert jget_str(b1_style, "border") == "total"
+        assert jget_u64(b1_style, "indent") == 2
+
+        // Mutate with a new token: canonical save and refreshed display.
+        let (mut_code, mut_out, mut_err) = cli_capture_read(["mutate", "sec.hemo", "--cmd", "format A4 date:us"])
+        assert mut_code == 0 && mut_err == ""
+        assert_envelope(parse_json(mut_out), "mutate", true)
+        let saved = effects.read_text("sec.hemo")?
+        assert saved.contains("format A4 date:us")
+        assert saved.contains("format A1:A3 accounting:0")
+        assert saved.contains("format B1 italic")
+        assert saved.contains("format B1 border:total")
+        assert saved.contains("format B1 fg:#0000FF")
+        assert saved.contains("format B1 align:center-across")
+        assert saved.contains("format B1 indent:2")
+
+        let (r_code, r_out, r_err) = cli_capture_read(["read", "sec.hemo", "--range", "A4:A4"])
+        assert r_code == 0 && r_err == ""
+        let r_cells = jget(jget(parse_json(r_out), "data"), "cells")
+        assert jget_str(jat(r_cells, 0), "display") == "12/31/2026"
+        let (ck_code, _, _) = cli_capture_read(["check", "sec.hemo"])
+        assert ck_code == 0
     }
 }

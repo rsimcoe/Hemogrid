@@ -81,6 +81,32 @@ priv fn find_row_header(frame: FrameView, row: model.Row) -> Option<RowHeader> {
     .None
 }
 
+priv fn test_cell_view(a1: str, display: str, align: model.Alignment) -> CellView {
+    let style = model.Style.default()
+    style.align = align
+    CellView {
+        addr: ta(a1)
+        input: .Empty
+        value: .Empty
+        display: display.clone()
+        style: style
+        error: .None
+        active: false
+        selected: false
+    }
+}
+
+priv fn scene_style(w: ui.Scene<AppMsg>, id: ui.Id) -> ui.Style {
+    match w.slab.v.decl.find(id) {
+        .Some(ix) => ui.engine.Decl.style_of(w.slab.v.decl, ix.to_u64())
+        .None => ui.Style.plain()
+    }
+}
+
+priv fn scene_has_node(w: ui.Scene<AppMsg>, id: ui.Id) -> bool {
+    w.slab.v.decl.find(id).is_some()
+}
+
 priv fn press_host(mut st: hemo_ui.state.UiState, ev: HostKeyEvent) -> ShellOutcome needs { effects.FileSystem } {
     dispatch_host_key(mut st, ev)
 }
@@ -2050,6 +2076,127 @@ test "native: resolved cell alignment right-aligns numeric values under Auto onl
     assert resolved_cell_alignment(.Left, model.Value.Number(100.0)) == .Left
     assert resolved_cell_alignment(.Center, model.Value.Number(100.0)) == .Center
     assert resolved_cell_alignment(.Right, model.Value.Text("hi")) == .Right
+}
+
+test "native: center_across_span_end spans empty CenterAcross neighbors and stops otherwise" {
+    let span3: Vec<CellView> = [
+        test_cell_view("A1", "Title", .CenterAcross),
+        test_cell_view("B1", "", .CenterAcross),
+        test_cell_view("C1", "", .CenterAcross),
+        test_cell_view("D1", "Next", .CenterAcross),
+    ]
+    assert center_across_span_end(span3, 0) == 2
+    assert center_across_span_end(span3, 1) == 1
+    assert center_across_span_end(span3, 3) == 3
+    assert center_across_span_end(span3, 9) == 9
+
+    let stop_nonempty: Vec<CellView> = [
+        test_cell_view("A2", "Title", .CenterAcross),
+        test_cell_view("B2", "Stops", .CenterAcross),
+        test_cell_view("C2", "", .CenterAcross),
+    ]
+    assert center_across_span_end(stop_nonempty, 0) == 0
+
+    let stop_align: Vec<CellView> = [
+        test_cell_view("A3", "Title", .CenterAcross),
+        test_cell_view("B3", "", .CenterAcross),
+        test_cell_view("C3", "", .Auto),
+        test_cell_view("D3", "", .CenterAcross),
+    ]
+    assert center_across_span_end(stop_align, 0) == 1
+    assert center_across_span_end(stop_align, 3) == 3
+}
+
+test "native app: SEC formatting renders fg, indent, italic fallback, borders and center-across spans" {
+    provide { effects.MockFs, effects.MockFileDialog } {
+        let e = engine.Engine.empty()
+        put(mut e, "A1", model.CellInput.Text("Total"))
+        style_one(mut e, "A1", engine.FormatOp.Border(model.BorderPreset.Total))
+        style_one(mut e, "A1", engine.FormatOp.Fg("#0000FF"))
+        style_one(mut e, "A1", engine.FormatOp.Indent(2))
+        style_one(mut e, "A1", engine.FormatOp.Italic)
+        put(mut e, "B1", model.CellInput.Formula("=1/0"))
+        style_one(mut e, "B1", engine.FormatOp.Fg("#00FF00"))
+        put(mut e, "C1", model.CellInput.Text("Title"))
+        style_one(mut e, "C1", engine.FormatOp.Align(model.Alignment.CenterAcross))
+        style_one(mut e, "D1", engine.FormatOp.Align(model.Alignment.CenterAcross))
+
+        let state = AppState.from_ui(hemo_ui.state.UiState.with_engine(move e))
+        state.ui.set_viewport_size(4u16, 3u16)
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+
+        let grid = ui.key("root").child("grid")
+        let a1 = grid.child("cell-0")
+        let b1 = grid.child("cell-1")
+        let c1 = grid.child("cell-2")
+        assert scene_has_node(w, a1)
+        assert scene_has_node(w, a1.child("rule-top"))
+        assert scene_has_node(w, a1.child("rule-bottom-1"))
+        assert scene_has_node(w, a1.child("rule-gap"))
+        assert scene_has_node(w, a1.child("rule-bottom-2"))
+        let rule_st = scene_style(w, a1.child("rule-top"))
+        assert rule_st.bg == .Some(color_text())
+        let a1_text_st = scene_style(w, a1.child("body").child("text"))
+        assert a1_text_st.color == .Some(ui.Color.from_rgb(0x0000FFu32, 1.0))
+        assert a1_text_st.pad.left == 28.0
+        assert a1_text_st.pad.right == 4.0
+        assert a1_text_st.pad.top == 2.0
+        assert a1_text_st.pad.bottom == 2.0
+        // Italic fallback uses a regular face because Blood 0.0.19 has no italic face slot.
+        assert a1_text_st.font.face == ui.FACE_REGULAR
+
+        let b1_text_st = scene_style(w, b1.child("text"))
+        assert b1_text_st.color == .Some(ui.Color.from_rgb(0xF87171u32, 1.0))
+        assert b1_text_st.color != .Some(ui.Color.from_rgb(0x00FF00u32, 1.0))
+
+        // Center-across renders one centered span box and reserves the covered grid slot.
+        assert scene_has_node(w, c1)
+        assert scene_has_node(w, grid.child("cell-fill-3"))
+        let c1_text_st = scene_style(w, c1.child("text"))
+        assert c1_text_st.text_align == .Some(.Center)
+        assert decl_text(w).contains("Title")
+        assert decl_text(w).contains("Total")
+    }
+}
+
+test "native app: View menu Freeze Panes and Unfreeze Panes preserve existing indices" {
+    provide { effects.MockFs, effects.MockFileDialog } {
+        assert menu_item_count(.View) == 12
+        assert menu_item_label(.View, 0, true) == "Gridlines [x]"
+        assert menu_item_label(.View, 1, true) == "Go to Cell"
+        assert menu_item_label(.View, 8, true) == "Rename Sheet..."
+        assert menu_item_label(.View, 9, true) == "Delete Sheet"
+        assert menu_item_label(.View, 10, true) == "Freeze Panes"
+        assert menu_item_label(.View, 11, true) == "Unfreeze Panes"
+
+        let state = AppState.from_ui(seed_basic())
+        state.ui.set_viewport_size(4u16, 4u16)
+        goto_cell(mut state.ui, "B2")
+        activate_menu_item(mut state.ui, .View, 10)
+        assert state.ui.freeze_rows == 1 && state.ui.freeze_cols == 1
+        assert state.ui.status_message == "freeze: rows 1, cols 1"
+        assert !state.ui.session.dirty
+        let frame = frame_view(state.ui)
+        assert frame.freeze_rows == 1 && frame.freeze_cols == 1
+
+        activate_menu_item(mut state.ui, .View, 11)
+        assert state.ui.freeze_rows == 0 && state.ui.freeze_cols == 0
+        assert state.ui.status_message == "unfreeze"
+        let frame2 = frame_view(state.ui)
+        assert frame2.freeze_rows == 0 && frame2.freeze_cols == 0
+
+        let sh = ui.Window.headless(.Dark)
+        let w = app_open(state, mut sh)
+        let seq_alt_v = [alt_input('v')]
+        for ev in seq_alt_v {
+            w.input_serial_with(mut state, ev, 0u64, draw, { mut s, move msg, move cmds => { on(mut s, move msg, mut cmds); cmds } })
+        }
+        app_step(mut w, state, mut sh)
+        let vt = decl_text(w)
+        assert vt.contains("Freeze Panes")
+        assert vt.contains("Unfreeze Panes")
+    }
 }
 
 // ---------------------------------------------------------------------------

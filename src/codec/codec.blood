@@ -233,8 +233,18 @@ priv enum FormatOp {
     Number(u8)
     Currency
     Percent
+    PercentDec(u8)
+    Accounting(u8)
+    Comma(u8)
+    DateIso
+    DateUs
+    DateMy
     Bold
+    Italic
+    Fg(str)
     Align(model.Alignment)
+    Border(model.BorderPreset)
+    Indent(u8)
     Fill(str)
 }
 
@@ -558,8 +568,62 @@ priv fn parse_format_op(p: str) -> Result<FormatOp, str> {
     if p == "percent" {
         return .Ok(.Percent)
     }
+    if p.starts_with("percent:") {
+        let tail: str = p[8..p.len()]
+        match parse_decimal_u64(tail) {
+            .Some(n) => {
+                if n > 255 {
+                    return .Err("Percent format decimals must be 0-255")
+                }
+                return .Ok(.PercentDec(n.to_u8()))
+            }
+            .None => return .Err("Invalid percent format decimals")
+        }
+    }
+    if p == "accounting" {
+        return .Ok(.Accounting(2))
+    }
+    if p.starts_with("accounting:") {
+        let tail: str = p[11..p.len()]
+        match parse_decimal_u64(tail) {
+            .Some(n) => {
+                if n > 255 {
+                    return .Err("Accounting format decimals must be 0-255")
+                }
+                return .Ok(.Accounting(n.to_u8()))
+            }
+            .None => return .Err("Invalid accounting format decimals")
+        }
+    }
+    if p == "comma" {
+        return .Ok(.Comma(2))
+    }
+    if p.starts_with("comma:") {
+        let tail: str = p[6..p.len()]
+        match parse_decimal_u64(tail) {
+            .Some(n) => {
+                if n > 255 {
+                    return .Err("Comma format decimals must be 0-255")
+                }
+                return .Ok(.Comma(n.to_u8()))
+            }
+            .None => return .Err("Invalid comma format decimals")
+        }
+    }
+    if p == "date:iso" {
+        return .Ok(.DateIso)
+    }
+    if p == "date:us" {
+        return .Ok(.DateUs)
+    }
+    if p == "date:my" {
+        return .Ok(.DateMy)
+    }
     if p == "bold" {
         return .Ok(.Bold)
+    }
+    if p == "italic" {
+        return .Ok(.Italic)
     }
     if p == "align:left" {
         return .Ok(.Align(model.Alignment.Left))
@@ -569,6 +633,50 @@ priv fn parse_format_op(p: str) -> Result<FormatOp, str> {
     }
     if p == "align:right" {
         return .Ok(.Align(model.Alignment.Right))
+    }
+    if p == "align:center-across" {
+        return .Ok(.Align(model.Alignment.CenterAcross))
+    }
+    if p.starts_with("indent:") {
+        let tail: str = p[7..p.len()]
+        match parse_decimal_u64(tail) {
+            .Some(n) => {
+                if n > 4 {
+                    return .Err("Indent must be 0-4")
+                }
+                return .Ok(.Indent(n.to_u8()))
+            }
+            .None => return .Err("Invalid indent value")
+        }
+    }
+    if p == "border:none" {
+        return .Ok(.Border(model.BorderPreset.None))
+    }
+    if p == "border:top" {
+        return .Ok(.Border(model.BorderPreset.Top))
+    }
+    if p == "border:bottom" {
+        return .Ok(.Border(model.BorderPreset.Bottom))
+    }
+    if p == "border:subtotal" {
+        return .Ok(.Border(model.BorderPreset.Subtotal))
+    }
+    if p == "border:total" {
+        return .Ok(.Border(model.BorderPreset.Total))
+    }
+    if p.starts_with("fg:") {
+        let color: str = p[3..p.len()]
+        if color.len() != 7 || color.byte(0) != '#' {
+            return .Err("Foreground color must be #RRGGBB")
+        }
+        let i: u64 = 1
+        while i < 7 {
+            if !is_hex_digit(color.byte(i)) {
+                return .Err("Foreground color must be #RRGGBB")
+            }
+            i += 1
+        }
+        return .Ok(.Fg(own_str(color)))
     }
     if p.starts_with("fill:") {
         let color: str = p[5..p.len()]
@@ -593,8 +701,18 @@ priv fn apply_format_op(mut style: model.Style, op: FormatOp) {
         .Number(d) => style.num_fmt = model.NumberFormat.Number(d)
         .Currency => style.num_fmt = model.NumberFormat.Currency
         .Percent => style.num_fmt = model.NumberFormat.Percent
+        .PercentDec(d) => style.num_fmt = model.NumberFormat.PercentDec(d)
+        .Accounting(d) => style.num_fmt = model.NumberFormat.Accounting(d)
+        .Comma(d) => style.num_fmt = model.NumberFormat.Comma(d)
+        .DateIso => style.num_fmt = model.NumberFormat.DateIso
+        .DateUs => style.num_fmt = model.NumberFormat.DateUs
+        .DateMy => style.num_fmt = model.NumberFormat.DateMy
         .Bold => style.bold = true
+        .Italic => style.italic = true
+        .Fg(color) => style.fg = .Some(own_str(color))
         .Align(a) => style.align = a
+        .Border(b) => style.border = b
+        .Indent(n) => style.indent = n
         .Fill(color) => style.fill = .Some(own_str(color))
     }
 }
@@ -949,16 +1067,28 @@ priv fn str_order(a: str, b: str) -> std.Ordering {
     }
 }
 
-// Fixed property order: number format -> bold -> align -> fill.
+// Fixed property order: number format -> bold -> italic -> align -> indent -> border -> fg -> fill.
 priv fn token_category(token: str) -> u32 {
     if token == "bold" {
         return 1
     }
-    if token.starts_with("align:") {
+    if token == "italic" {
         return 2
     }
-    if token.starts_with("fill:") {
+    if token.starts_with("align:") {
         return 3
+    }
+    if token.starts_with("indent:") {
+        return 4
+    }
+    if token.starts_with("border:") {
+        return 5
+    }
+    if token.starts_with("fg:") {
+        return 6
+    }
+    if token.starts_with("fill:") {
+        return 7
     }
     0
 }
@@ -982,15 +1112,65 @@ priv fn style_tokens(style: model.Style) -> Vec<str> {
         }
         .Currency => out.push("currency")
         .Percent => out.push("percent")
+        .PercentDec(d) => {
+            let tok: str = "percent:"
+            std.text.push_u64(mut tok, d.to_u64())
+            out.push(tok)
+        }
+        .Accounting(d) => {
+            if d == 2 {
+                out.push("accounting")
+            } else {
+                let tok: str = "accounting:"
+                std.text.push_u64(mut tok, d.to_u64())
+                out.push(tok)
+            }
+        }
+        .Comma(d) => {
+            if d == 2 {
+                out.push("comma")
+            } else {
+                let tok: str = "comma:"
+                std.text.push_u64(mut tok, d.to_u64())
+                out.push(tok)
+            }
+        }
+        .DateIso => out.push("date:iso")
+        .DateUs => out.push("date:us")
+        .DateMy => out.push("date:my")
     }
     if style.bold {
         out.push("bold")
+    }
+    if style.italic {
+        out.push("italic")
     }
     match style.align {
         .Auto => ()
         .Left => out.push("align:left")
         .Center => out.push("align:center")
         .Right => out.push("align:right")
+        .CenterAcross => out.push("align:center-across")
+    }
+    if style.indent > 0 {
+        let tok: str = "indent:"
+        std.text.push_u64(mut tok, style.indent.to_u64())
+        out.push(tok)
+    }
+    match style.border {
+        .None => ()
+        .Top => out.push("border:top")
+        .Bottom => out.push("border:bottom")
+        .Subtotal => out.push("border:subtotal")
+        .Total => out.push("border:total")
+    }
+    match style.fg {
+        .None => ()
+        .Some(color) => {
+            let tok: str = "fg:"
+            std.text.push(mut tok, color)
+            out.push(tok)
+        }
     }
     match style.fill {
         .None => ()

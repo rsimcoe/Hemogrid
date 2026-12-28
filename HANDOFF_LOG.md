@@ -1726,3 +1726,122 @@ Each agent MUST append an entry here before ending its session.
   - COM worker runs in an isolated PowerShell child; Windows PowerShell can linger ~60 s on COM teardown, so the worker closes/releases all COM objects and then calls `[Environment]::Exit(0)` after emitting JSON. COM wall time is activation through workbook close (excluding driver teardown); CPU = driver+COM host CPU; peak RAM = max(driver, host) peak WS. One cold COM run's host process lingered past the 5 s grace and was terminated by the per-run cleanup (recorded; 0 remaining at exit).
   - Deep-cycle test injects the cycle by text-editing a W4 temp copy (`A1: formula "=A5001"`) because `hemo mutate` itself rejects a circular edit with `E_CIRCULAR_REF`; recovery is verified through `hemo mutate --cmd "set A1 1"`.
   - W3 `.xlsx` generation uses openpyxl write-only mode; metadata diff still loads/saves the workbook via openpyxl (codegen ~6.6 s total). LibreOffice (`soffice`) is absent on this host and recorded as `skipped_not_installed`.
+
+## [Plan-P18] - Phase 18 Task Specs (P18A-P18D: SEC/Wall Street Formatting, Freeze Panes & DIV())
+- **Date / Agent:** 2026-12-27 / Antigravity
+- **Task ID & Module:** Planning - 	asks/P18A_div_and_bom_fix.md, 	asks/P18B_sec_formatting_core.md, 	asks/P18C_sec_formatting_ui_freeze.md, 	asks/P18D_sec_conformance_winapp_docs.md
+- **Files Created / Modified:**
+  - 	asks/P18A_div_and_bom_fix.md (DIV(num, den, [fallback]) returning 0 on zero/errors + UTF-8 BOM strip in hemo mutate --stdin/--script; 48 -> 49 functions)
+  - 	asks/P18B_sec_formatting_core.md (SEC & Wall Street NumberFormat/BorderPreset/Alignment.CenterAcross/Style model, engine display formatter with commas/parens/zero-dash/dates, coalesced .hemo 1 codec, commands & CLI)
+  - 	asks/P18C_sec_formatting_ui_freeze.md (native UI rendering for double accounting underlines, Center Across Selection, indentation, text color, italic + :freeze/:unfreeze panes; 32 -> 34 commands)
+  - 	asks/P18D_sec_conformance_winapp_docs.md (golden SEC 10-K Income Statement conformance test, 	ests/winapp/10_sec_formatting.ps1 with screenshot, README.md / shortcuts.html / unctions.html updates)
+  - docs/FINANCIAL_FEATURE_GUIDE.md (SEC formatting audit & Include/Exclude product scope guide)
+  - HANDOFF_LOG.md
+- **Tests Run & Pass/Fail Count:** Planning/documentation only (no src/ or 	ests/ modified).
+- **Assumptions or Contract Questions:** P18B keeps existing Currency/Number(u8)/Percent display behavior untouched so zero existing tests break, adding Accounting(u8), Comma(u8), PercentDec(u8), DateIso/DateUs/DateMy, BorderPreset, Alignment.CenterAcross, italic, g, and indent. After Phase 18, Phase 20 (one-way .hemo -> .xlsx export) is prioritized ahead of Phase 19 (DuckDB) per user preference.
+
+## [P18A] - Safe Division `DIV(numerator, denominator, [fallback])` & UTF-8 BOM Strip for `hemo mutate`
+- **Date / Agent:** 2026-12-27 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P18A - `src/eval/`, `src/cli/`, `tests/`, `HANDOFF_LOG.md`
+- **Files Created / Modified:**
+  - `src/eval/functions.blood`: added `FunctionId.Div`; registered `FunctionSpec { id: .Div, name: "DIV", min_args: 2, max_args: .Some(3) }` (48 -> 49 functions); added shared `div_quotient` (error/non-numeric/range/zero/non-finite -> fallback, `-0.0` normalized to `0.0`) and `fn_div`; dispatch `.Div => fn_div`.
+  - `src/eval/eval.blood`: lazy `DIV` special-case in `eval_func_call` (like `IFERROR`) so operand errors fall back and the 3rd fallback expression is only evaluated when needed (`DIV(10, 2, 1/0) == 5`).
+  - `src/cli/main.blood`: `split_command_lines` strips leading UTF-8 BOM bytes (`0xEF 0xBB 0xBF`) from input and stray BOM from trimmed lines before splitting, covering both `--stdin` and `--script`.
+  - `tests/conformance/functions_test.blood`: 48 -> 49 registry assertions + `DIV` spec assertions; full `conformance DIV` suite (2.5 quotient, zero/zero, custom/string fallback, error operands, coercion failure, lazy fallback, arity, non-finite quotient, range operands, direct `call_function(.Div, ...)`).
+  - `tests/eval_test.blood`: 48 -> 49 registry assertion + `DIV safe division and lazy fallback` unit test with direct `call_function`.
+  - `tests/cli_test.blood`: 48 -> 49 capabilities assertion + explicit DIV capability (min 2/max 3); new `MockStdio`/`MockFs` BOM tests for `--stdin` (`DIV(A1, 0)` yields B1 display `0`), stray BOM after blank line, and `--script`.
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check`
+  - `blood.exe lint` -> `ok: 0 lint findings`
+  - `blood.exe test` -> `picked=373 passed=373 failed=0 skipped=0 refused=0`
+  - `powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Release` -> exit 0 (`hemo.exe` release built)
+  - `hemo.exe capabilities` -> `ok: true`, **49 functions**, `DIV {min_args: 2, max_args: 3}`, 32 commands
+  - Windows PowerShell 5.1 BOM smoke (UTF-8 BOM command file bytes `EF BB BF` piped via `cmd /c type` into `hemo.exe mutate <temp.hemo> --stdin`) -> exit 0, `A1=42`, `B1 =DIV(A1, 0)` displays `0`; `hemo.exe read` exit 0 / `hemo.exe check` exit 0 (temp files under `C:\Users\rober\AppData\Local\Temp\opencode`).
+- **Assumptions or Contract Questions:**
+  - The task's example script line `set B1 =DIV(A1, 0)` is unquoted; the existing command lexer splits whitespace outside quotes, so the tests/smoke use `set B1 "=DIV(A1, 0)"` (existing command grammar requires quoting values containing spaces). No command-parser change was made (out of lane).
+  - `DIV` direct `call_function` uses eager fallback (`EvalArg.Scalar`) while `eval_expr` uses lazy fallback; both share `div_quotient`, and error-valued fallback args are only returned when division fails.
+  - Out-of-lane docs `shortcuts.html` still say "48 functions"; untouched per task lane (P18D docs lane). `tests/e2e/parity_test.blood` derives the count dynamically (`eval.function_count()`), so no change needed.
+  - During release build, a stale `Hemogrid.exe` + `hemo.exe ui` pair running since 2:04 PM was locking `hemo.exe` (link errno 13); terminated those two stale processes to complete the required release build. No source/worktree work was reverted.
+
+## [P18B] - SEC & Wall Street Formatting Core (Model, Engine Display, Coalesced Codec, Commands/CLI)
+- **Date / Agent:** 2026-12-27 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P18B - `src/model/`, `src/engine/`, `src/codec/`, `src/commands/`, `src/cli/`, `docs/CONTRACTS.md`, tests, `HANDOFF_LOG.md`
+- **Files Created / Modified:**
+  - `src/model/core.blood`: added `NumberFormat` variants `PercentDec(u8)`, `Accounting(u8)`, `Comma(u8)`, `DateIso`, `DateUs`, `DateMy`; `Alignment.CenterAcross`; new `BorderPreset` (`None|Top|Bottom|Subtotal|Total`); `Style` fields `italic`, `fg`, `border`, `indent` (new fields have defaults `false`/`.None`/`.None`/`0` so existing out-of-lane struct literals stay valid); `Style.default()` updated.
+  - `src/engine/engine.blood`: extended `FormatOp`; `insert_thousands_commas`; `format_value` for accounting/comma/percent-dec/date formats with rounded-zero/`-0.0` dash normalization, `$`/parens/commas, #NUM! out-of-range dates, unchanged Currency/Number/Percent/General; `apply_format_op` for new style ops.
+  - `src/codec/codec.blood`: parse/emit all new tokens (`accounting[:<u8>]`, `comma[:<u8>]`, `percent:<u8>`, `date:iso|us|my`, `italic`, `fg:#RRGGBB`, `border:none|top|bottom|subtotal|total`, `align:center-across`, `indent:0-4`), strict validation, canonical property order num_fmt -> bold -> italic -> align -> indent -> border -> fg -> fill through existing 2D coalescer.
+  - `src/commands/commands.blood`: `:format` parsing/completion for all new tokens; additive `style_json` keys `italic`, `fg`, `border`, `indent` and new `num_fmt`/`align` token strings; command help/arg_spec updated.
+  - `src/cli/main.blood`: `capabilities.format_tokens` updated (27 tokens: general, number, number:<0-255>, currency, percent, percent:<0-255>, accounting, accounting:<0-255>, comma, comma:<0-255>, date:iso, date:us, date:my, bold, italic, align:left, align:center, align:right, align:center-across, indent:0-4, border:none, border:top, border:bottom, border:subtotal, border:total, fg:#RRGGBB, fill:#RRGGBB).
+  - `src/ui/native/app.blood`: minimal compile-only `text_align_for` arm `.CenterAcross => .Left`.
+  - `src/ui/state/state.blood` (OUT OF LISTED LANE, required to compile): minimal compile-only match arms in `number_format_text`/`align_text` for new enum variants, preserving all existing token strings and golden fixtures; full UI rendering remains P18C.
+  - `docs/CONTRACTS.md`: updated §1 model types/display semantics, §2 format grammar + canonical property order, §3 `style_json`, §4 `format_tokens`.
+  - Tests: `tests/model_test.blood`, `tests/engine_test.blood`, `tests/codec_test.blood`, `tests/conformance/hemo_roundtrip_test.blood`, `tests/commands_test.blood`, `tests/cli_test.blood`, `tests/property/codec_fuzz_test.blood` (new format/property/fuzz coverage; existing completion expectations updated for new border/align candidates).
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check`
+  - `blood.exe lint` -> `ok: 0 lint findings`
+  - `blood.exe test` -> `picked=384 passed=384 failed=0 skipped=0 refused=0` (all 6 golden fixtures unchanged/passing)
+  - `powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Release` -> exit 0
+  - `hemo.exe capabilities` -> `ok: true`, **49 functions**, **32 commands**, **27 format_tokens**
+  - Smoke temp workbooks under `C:\Users\rober\AppData\Local\Temp\opencode\p18b_smoke*.hemo`: read displays `$1,235`, `($1,235)`, `-`, `2026-12-31`, `1,234,568`, `$1,234.50`, `(1,234.50)`, `12.5%`, `Dec-26`; mutate `format A4 date:us` -> `12/31/2026`; canonical format lines round-trip and `hemo check` exits 0.
+- **Assumptions or Contract Questions:**
+  - `src/ui/state/state.blood` is not in P18B's Allowed Files, but Blood requires exhaustive enum matches, so two minimal compile-only arms were required for `blood.exe check`/`test`/release build to pass. Only new-variant token strings were added; existing strings and golden output are unchanged. No other out-of-lane edits were made (P18A eval/test changes predate this task).
+  - New `Style` fields carry struct-literal defaults (`italic=false`, `fg=.None`, `border=.None`, `indent=0`) so existing out-of-lane literals (e.g. `tests/property/undo_redo_test.blood`) compile unchanged; `Style.default()` sets the same values explicitly.
+  - Canonical emission mirrors existing `number:0` -> `number` shorthand: `Accounting(2)` emits `accounting`, `Comma(2)` emits `comma`; `PercentDec(d)` always emits `percent:<d>` because bare `percent` stays the distinct 2-decimal `Percent` variant. `indent:0`/`border:none` are default values and collapse to explicit-default style canonicalization (`general`) when no other property is set.
+  - `style_json` reports `num_fmt` as `accounting:<d>`/`comma:<d>`/`percent:<d>`/`date:*` (consistent with existing `number:<d>` explicit-decimal reporting), plus `italic`, `fg` (string or null), `border`, `indent`.
+  - `capabilities.format_tokens` uses `indent:0-4` and individual `border:*` names, matching existing `align:*` individual-token style and the contract update.
+
+## [P18C] - Native UI SEC Formatting, Center Across Selection & Freeze Panes
+- **Date / Agent:** 2026-12-27 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P18C - `src/ui/native/`, `src/ui/state/`, `src/commands/`, `docs/CONTRACTS.md`, tests, `HANDOFF_LOG.md`
+- **Files Created / Modified:**
+  - `src/commands/commands.blood`: added view-preference commands `freeze [A1]` (freezes rows < addr.row / cols < addr.col; defaults to `session.active`) and `unfreeze` (clears to `(0, 0)`), both `mutate_allowed: false` and rejected in `hemo mutate` with `E_COMMAND_REJECTED`; added `UiHints.freeze: Option<(u32, u32)>`; payload `{"rows", "cols"}`; invalid/extra args fail with `E_INVALID_ARG`/`E_USAGE`. Registry count 32 -> 34.
+  - `src/ui/state/state.blood`: added `UiState.freeze_rows`/`freeze_cols` and `ViewportSnapshot.freeze_rows`/`freeze_cols` (default 0); applies `hints.freeze` in `apply_command_result`; freeze-aware `ensure_addr_visible`, snapshot visible-cell generation, and `snapshot_contains`; pinned frozen rows `0..freeze_rows` at top and frozen cols `0..freeze_cols` at left followed by scrolled window (with frozen counts capped to leave one scrolled row/col); help entries for `:freeze [A1]` / `:unfreeze`. `render_text()`/`build_status_line()` are byte-identical when freeze is 0.
+  - `src/ui/native/view.blood`: `FrameView.freeze_rows`/`freeze_cols` propagation and frozen-aware header ordering (frozen headers followed by scrolled headers); `CellView` style propagates the full `model.Style` (italic/fg/border/indent).
+  - `src/ui/native/app.blood`: renders `style.fg` via fixed `parse_fill` hex parsing (errors still `color_error()`); renders `style.italic` with clean fallback; applies left indent padding `4.0 + indent*12.0` with right 4.0 / vertical 2.0; renders `BorderPreset.Top/Bottom/Subtotal/Total` with crisp 1pt horizontal rule strips (Total = 1pt top + double bottom 1pt rules separated by a 2pt gap); added `pub fn center_across_span_end(row_cells: Vec<CellView>, start_idx: u64) -> u64` and span rendering (one visual centered box spanning summed column widths, internal gridlines suppressed, span border highlight if any covered cell active/selected, placeholders keep trailing grid slots and cells independently addressable); fixed `parse_fill` RRGGBB nibble pairing (previously mis-paired high/low nibbles).
+  - `src/ui/native/menubar.blood`: appended `Freeze Panes` (index 10) -> `freeze` and `Unfreeze Panes` (index 11) -> `unfreeze` to View menu (`menu_item_count(.View)` 10 -> 12; existing indices 0-9 preserved).
+  - `docs/CONTRACTS.md`: documented §3 `UiHints.freeze` and `freeze`/`unfreeze` view-preference commands.
+  - Tests: `tests/commands_test.blood` (counts 32 -> 34, expected command names, freeze/unfreeze hint + payload + argument validation + registry/completion tests), `tests/ui_state_test.blood` (frozen pinned rows/cols while scrolling to row 50 / col M, unfreeze restores normal scrolling, help entries), `tests/ui_native_test.blood` (`center_across_span_end` unit cases, Scene rendering of fg/indent/italic fallback/Total border rules/center-across span, View menu labels/actions), `tests/e2e/parity_test.blood` (count 32 -> 34, capabilities freeze/unfreeze `mutate_allowed: false`, headless mutate rejection parity), and one-line count update in `tests/cli_test.blood` (capabilities 32 -> 34; out-of-lane but required for suite pass).
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check`
+  - `blood.exe lint` -> `ok: 0 lint findings`
+  - `blood.exe test` -> `ok listed=0 picked=390 executed=154 passed=390 failed=0 skipped=0 refused=0 cached=236` (all 6 golden fixtures unchanged/passing)
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> exit 0
+  - Release `hemo.exe capabilities` -> `ok: true`, **49 functions**, **34 commands**, **27 format_tokens**; `freeze {usage: "freeze [A1]", mutate_allowed: false}` and `unfreeze {usage: "unfreeze", mutate_allowed: false}`.
+  - Smoke: `hemo.exe mutate <temp> --cmd "freeze B2"` and `--cmd "unfreeze"` exit 1 with `E_COMMAND_REJECTED` and file unchanged; `hemo.exe check` exit 0; `hemo.exe read --range A1:B2` ok with 2 cells.
+- **Assumptions or Contract Questions:**
+  - **Italic face fallback:** Blood 0.0.19 `ui` exposes `FACE_REGULAR/MEDIUM/SEMIBOLD/BOLD/MONO/LIGHT/TABULAR_MONO/USER` but no `FACE_ITALIC`/`FACE_BOLD_ITALIC`. `style.italic` remains preserved in `model.Style`/`CellView`/file/JSON; rendering falls back to `FACE_BOLD` when bold and `FACE_REGULAR` otherwise (noted in code and here).
+  - `tests/cli_test.blood` was not in P18C Allowed Files, but its existing capabilities assertion expected 32 commands and would fail after the required 32 -> 34 registry addition; applied only the minimal count/comment update (32 -> 34) and no other changes to that file.
+  - `parse_fill` in `src/ui/native/app.blood` previously paired RRGGBB nibbles incorrectly; fixed as part of correctly rendering `fg:#RRGGBB` (also corrects fill colors). No material change to layout/style plumbing.
+  - Freeze counts are capped for display/scroll arithmetic to leave at least one scrolled row/column in the current viewport; stored `freeze_rows`/`freeze_cols` remain the full requested counts.
+  - `:freeze` invalid address arguments report `E_INVALID_ARG` (per task gridlines-style validation) rather than `E_INVALID_ADDRESS`; headless `hemo mutate` allowed-command message in `src/cli/main.blood` was not modified (out of lane) and remains the existing static list, while actual rejection uses `command_mutate_allowed`.
+
+## [P18D] - SEC 10-K Income Statement Conformance, WinApp Visual E2E & Docs Update
+- **Date / Agent:** 2026-12-27 / DeepSeek V4.1 Flash 1214
+- **Task ID & Module:** P18D - `tests/conformance/sec_statement_test.blood`, `tests/winapp/10_sec_formatting.ps1`, `README.md`, `shortcuts.html`, `functions.html`, `HANDOFF_LOG.md`
+- **Files Created / Modified:**
+  - `tests/conformance/sec_statement_test.blood` (new, 3 tests): golden SEC Regulation S-X Consolidated Statement of Operations (`IncomeStatement`, FY2024-FY2026) with 3-line `align:center-across` header A1:D3, `date:my` period headers B5:D5 (`Dec-24`/`Dec-25`/`Dec-26`), `accounting:0` revenue/net income, `comma:0` costs/opex/subtotals, `percent:1` italic margins using `DIV()`, `indent:1` OpEx sub-lines, `border:subtotal`/`border:total`, and `fg:#0000FF` blue inputs.
+  - `tests/winapp/10_sec_formatting.ps1` (new, keyboard-only WinApp E2E): seeds SEC Income Statement, runs `:freeze B6`, scrolls down 30 rows, returns to A6, runs `:format B15 border:total` and `:format A1:D1 align:center-across`, captures `10-sec-income-statement.png` under `-CaptureScreenshots`, saves `:w`, quits `:q`, verifies canonical LF file and `hemo.exe check`/`read` (A1 title, D5 `Dec-26`, B6 `$125,000`, B9 `60.0%`, B15 `$40,000`), isolated temp workspace and `Stop-HemoSession` in `finally`.
+  - `README.md`: documented `DIV(numerator, denominator, [fallback])`, all SEC/accounting format tokens (`accounting`, `comma`, `percent:N`, `date:*`, `italic`, `fg`, border presets, `align:center-across`, `indent:0-4`), `:freeze`/`:unfreeze` view-only semantics, and updated formatting limitations.
+  - `shortcuts.html`: command count 32 -> 34, added `:freeze [A1]`/`:unfreeze`, expanded Format Tokens card (accounting/comma/percent:N/date/italic/borders/fg/center-across/indent), updated capabilities line to 49 functions & 34 commands, View menu note.
+  - `functions.html`: function count 48 -> 49, Arithmetic 7 -> 8 functions, added `DIV(num, den, [fallback])`.
+  - `HANDOFF_LOG.md`: this entry.
+  - No files under `src/`, `docs/CONTRACTS.md`, other tests or `AGENTS.md` were modified. Hygiene scan of new files: 0 legacy spreadsheet-name or pointer/mouse matches.
+- **Tests Run & Pass/Fail Count:**
+  - `blood.exe check` -> `ok: check`
+  - `blood.exe lint` -> `ok: 0 lint findings`
+  - Targeted new tests (`blood.exe test -k "SEC conformance" --show-output`, verdict cache disabled) -> picked=3, executed=3, passed=3, failed=0, skipped=0
+  - `blood.exe test` (verdict cache disabled) -> `ok listed=0 picked=393 executed=393 passed=393 failed=0 skipped=0 refused=0` (390 prior + 3 new; all golden fixtures pass)
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release` -> exit 0 (`hemo.exe` + `Hemogrid.exe`)
+  - Release `hemo.exe capabilities` -> `ok: true`, **49 functions**, **34 commands**, **27 format_tokens**; `DIV {min_args: 2, max_args: 3}`; `freeze`/`unfreeze` `mutate_allowed: false`
+  - Filtered WinApp run (`run_winapp_tests.ps1 -Filter 10_sec_formatting -CaptureScreenshots` via visible PowerShell host) -> `Summary: 1 passed, 0 failed, 1 total` (`SecIncomeStatementFormatting`); screenshot `tests/winapp/artifacts/20261227-233533/10-sec-income-statement.png`
+  - Full WinApp regression (`run_winapp_tests.ps1` via visible PowerShell host) -> `Summary: 10 passed, 0 failed, 10 total` (293.3s: 01 1, 02 5, 03 5, 04 6, 05 1, 06 1, 07 4, 08 1, 09 2, 10 1 cases), 0 orphan `hemo.exe`/`Hemogrid.exe` processes
+- **SEC Conformance Display Assertions Summary:**
+  - `parse_hemo` + `Engine.from_workbook` -> 0 diagnostics, single `IncomeStatement` sheet; zero `#DIV/0!` errors.
+  - Exact displays: `"$$125,000"`, `"$$150,000"`, `"$$175,000"`; `"(50,000)"`/`"(60,000)"`/`"(70,000)"`; `"75,000"`/`"90,000"`/`"105,000"`; `"60.0%"` (all 3 years); `"40,000"`/`"52,500"`/`"63,000"`; operating margins `"32.0%"`/`"35.0%"`/`"36.0%"`; interest `"(7,550)"`, zero as `"-"`, `"(1,250)"`; net income `"$$32,450"`/`"$$52,500"`/`"$$61,750"`; dates `"Dec-24"`/`"Dec-25"`/`"Dec-26"`.
+  - Styles verified: `align:center-across` + bold headers, `indent:1` sub-lines, `border:subtotal` on Gross Profit/Total OpEx/Operating Income, `border:total` on Net Income, `fg:#0000FF` inputs only, italic margins.
+  - Zero-revenue stress: set B6=0 -> B9/B16 evaluate to `Number(0.0)` displaying `"0.0%"` with 0 `#DIV/0!` errors; fresh full recalc matches.
+  - Canonical save coalescing verified (`format A1:D3 align:center-across`, `format B6:D7 fg:#0000FF`, `format B7:D8 comma:0`, `format B14:D15 comma:0`, `format B14:D15 border:subtotal`, etc.); `parse_hemo(write_hemo(wb)) == Ok(wb)` and second save byte-identical.
+- **Assumptions or Contract Questions:**
+  - Task row references (`=DIV(B7, B6)`, `=DIV(B13, B6)`, Net Income/B15) are inconsistent with the full listed line-item set (13 body rows cannot fit rows 6-15). Implemented a coherent SEC statement spanning rows 6-18: Revenue 6, Cost of Revenue 7, Gross Profit 8, Gross Margin % 9, Operating Expenses header 10, R&D/S&M/G&A 11-13 (indent:1), Total Operating Expenses 14, Operating Income 15, Operating Margin % 16, Interest & Other 17, Net Income 18. Margin formulas use `DIV` with actual row references (`=DIV(B8,B6)` and `=DIV(B15,B6)`); every requested feature/display string is asserted. WinApp seed uses a compact 15-row statement with Net Income at B15 so `:format B15 border:total` targets the total row.
+  - WinApp inspect at default depth exposes only the grid container (not cell text), and `:freeze` is view-only/not persisted; the test verifies the freeze command executes, window tree remains valid after scrolling 30 rows, canonical file assertions, and CLI reads, while the screenshot visually confirms frozen headers/col A. Filtered/full WinApp runs needed a visible PowerShell host (`Start-Process powershell.exe -WindowStyle Normal`) because the hidden agent shell did not retain foreground focus (one transient foreground refusal before the passing visible-host run); the test script itself contains no focus or pointer logic.
+  - Per P18B coalescing, independent tokens merge into rectangles when adjacent: align across the 3 header rows canonicalizes to `format A1:D3 align:center-across` in the WinApp seed (rows 2-3 pre-seeded centered; row 1 applied by `:format A1:D1 align:center-across`), and docs counts were checked against `hemo capabilities` (49/34/27).

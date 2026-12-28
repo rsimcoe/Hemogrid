@@ -1129,7 +1129,7 @@ test "e2e parity: external disk change causes UI :w and CLI mutate conflicts; fo
 test "e2e audit: every registered command has help, completion, lookup and test coverage" {
     provide { effects.MockFs, effects.MockClock, effects.MockStdio, std.sys.Host } {
         let specs = commands.registry()
-        assert specs.len() == 32
+        assert specs.len() == 34
 
         let all_names = commands.complete("")
         let all_names_colon = commands.complete(":")
@@ -1697,6 +1697,25 @@ test "e2e parity: capabilities command and function manifests stay synced with r
         }
         assert jget_bool(jat(cmds, 0), "mutate_allowed") == commands.command_mutate_allowed(specs[0].name)
 
+        // View-preference freeze commands are present and never mutate-allowed.
+        let saw_freeze = false
+        let saw_unfreeze = false
+        let ci: u64 = 0
+        while ci < specs.len() {
+            let c = jat(cmds, ci)
+            let cname = jget_str(c, "name")
+            if cname == "freeze" {
+                saw_freeze = true
+                assert jget_bool(c, "mutate_allowed") == false
+            }
+            if cname == "unfreeze" {
+                saw_unfreeze = true
+                assert jget_bool(c, "mutate_allowed") == false
+            }
+            ci += 1
+        }
+        assert saw_freeze && saw_unfreeze
+
         // Every built-in formula function comes from eval.function_specs().
         let fspecs = eval.function_specs()
         let fns = jget(data, "functions")
@@ -1718,6 +1737,30 @@ test "e2e parity: capabilities command and function manifests stay synced with r
             j += 1
         }
         assert saw_sum && saw_vlookup
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 11b: freeze/unfreeze view-preferences stay UI-only (rejected in mutate)
+// ---------------------------------------------------------------------------
+
+test "e2e parity: freeze and unfreeze view commands are rejected in headless mutate" {
+    provide { effects.MockFs, effects.MockClock, effects.MockStdio } {
+        e2e_reset()
+        let base = "hemo 1\nsheet \"Sheet1\"\n\nA1: number 1\n"
+        effects.MockFs.seed("freeze_view.hemo", base)
+        let cap = cli_capture(["mutate", "freeze_view.hemo", "--cmd", "freeze B2"])
+        assert cap.0 == 1
+        assert diag_has_code(parse_json(cap.2), "E_COMMAND_REJECTED")
+        assert effects.read_text("freeze_view.hemo")? == base
+
+        let cap2 = cli_capture(["mutate", "freeze_view.hemo", "--cmd", "unfreeze"])
+        assert cap2.0 == 1
+        assert diag_has_code(parse_json(cap2.2), "E_COMMAND_REJECTED")
+        assert effects.read_text("freeze_view.hemo")? == base
+
+        let cap3 = cli_capture(["check", "freeze_view.hemo"])
+        assert cap3.0 == 0
     }
 }
 

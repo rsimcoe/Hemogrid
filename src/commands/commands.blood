@@ -54,6 +54,8 @@ pub enum CommandKind {
     Explain
     Help
     Gridlines
+    Freeze
+    Unfreeze
     SheetSelect
     SheetNew
     SheetRename
@@ -104,6 +106,8 @@ pub struct UiHints {
     pub dirty: bool
     pub gridlines: Option<bool>
     pub toggle_gridlines: bool
+    /// Frozen pane counts as `(rows, cols)`; `.Some((0, 0))` clears frozen panes.
+    pub freeze: Option<(u32, u32)>
     pub sheet_changed: bool
 }
 
@@ -303,6 +307,24 @@ priv fn num_fmt_str(f: model.NumberFormat) -> str {
         }
         .Currency => "currency"
         .Percent => "percent"
+        .PercentDec(d) => {
+            let s: str = "percent:"
+            std.text.push_u64(mut s, d.to_u64())
+            s
+        }
+        .Accounting(d) => {
+            let s: str = "accounting:"
+            std.text.push_u64(mut s, d.to_u64())
+            s
+        }
+        .Comma(d) => {
+            let s: str = "comma:"
+            std.text.push_u64(mut s, d.to_u64())
+            s
+        }
+        .DateIso => "date:iso"
+        .DateUs => "date:us"
+        .DateMy => "date:my"
     }
 }
 
@@ -312,6 +334,17 @@ priv fn align_str(a: model.Alignment) -> str {
         .Left => "left"
         .Center => "center"
         .Right => "right"
+        .CenterAcross => "center-across"
+    }
+}
+
+priv fn border_str(b: model.BorderPreset) -> str {
+    match b {
+        .None => "none"
+        .Top => "top"
+        .Bottom => "bottom"
+        .Subtotal => "subtotal"
+        .Total => "total"
     }
 }
 
@@ -319,11 +352,18 @@ pub fn style_json(style: model.Style) -> std.json.Value {
     let o = std.json.object()
     o.push("num_fmt", jstr(num_fmt_str(style.num_fmt)))
     o.push("bold", jbool(style.bold))
+    o.push("italic", jbool(style.italic))
+    match style.fg.clone() {
+        .Some(color) => o.push("fg", jstr(color))
+        .None => o.push("fg", std.json.Value.Null)
+    }
     match style.fill.clone() {
         .Some(color) => o.push("fill", jstr(color))
         .None => o.push("fill", std.json.Value.Null)
     }
     o.push("align", jstr(align_str(style.align)))
+    o.push("border", jstr(border_str(style.border)))
+    o.push("indent", ju64(style.indent.to_u64()))
     o.finish()
 }
 
@@ -565,8 +605,47 @@ priv fn parse_format_token(tok: str) -> Result<engine.FormatOp, str> {
     if tok == "percent" {
         return .Ok(engine.FormatOp.Percent)
     }
+    if tok.starts_with("percent:") {
+        let tail: str = tok[8..tok.len()]
+        match parse_u8_decimal(tail) {
+            .Some(d) => return .Ok(engine.FormatOp.PercentDec(d))
+            .None => return .Err("percent decimals must be an integer 0-255")
+        }
+    }
+    if tok == "accounting" {
+        return .Ok(engine.FormatOp.Accounting(2))
+    }
+    if tok.starts_with("accounting:") {
+        let tail: str = tok[11..tok.len()]
+        match parse_u8_decimal(tail) {
+            .Some(d) => return .Ok(engine.FormatOp.Accounting(d))
+            .None => return .Err("accounting decimals must be an integer 0-255")
+        }
+    }
+    if tok == "comma" {
+        return .Ok(engine.FormatOp.Comma(2))
+    }
+    if tok.starts_with("comma:") {
+        let tail: str = tok[6..tok.len()]
+        match parse_u8_decimal(tail) {
+            .Some(d) => return .Ok(engine.FormatOp.Comma(d))
+            .None => return .Err("comma decimals must be an integer 0-255")
+        }
+    }
+    if tok == "date:iso" {
+        return .Ok(engine.FormatOp.DateIso)
+    }
+    if tok == "date:us" {
+        return .Ok(engine.FormatOp.DateUs)
+    }
+    if tok == "date:my" {
+        return .Ok(engine.FormatOp.DateMy)
+    }
     if tok == "bold" {
         return .Ok(engine.FormatOp.Bold)
+    }
+    if tok == "italic" {
+        return .Ok(engine.FormatOp.Italic)
     }
     if tok == "align:left" {
         return .Ok(engine.FormatOp.Align(model.Alignment.Left))
@@ -577,6 +656,43 @@ priv fn parse_format_token(tok: str) -> Result<engine.FormatOp, str> {
     if tok == "align:right" {
         return .Ok(engine.FormatOp.Align(model.Alignment.Right))
     }
+    if tok == "align:center-across" {
+        return .Ok(engine.FormatOp.Align(model.Alignment.CenterAcross))
+    }
+    if tok.starts_with("indent:") {
+        let tail: str = tok[7..tok.len()]
+        match parse_u8_decimal(tail) {
+            .Some(d) => {
+                if d > 4 {
+                    return .Err("indent must be an integer 0-4")
+                }
+                return .Ok(engine.FormatOp.Indent(d))
+            }
+            .None => return .Err("indent must be an integer 0-4")
+        }
+    }
+    if tok == "border:none" {
+        return .Ok(engine.FormatOp.Border(model.BorderPreset.None))
+    }
+    if tok == "border:top" {
+        return .Ok(engine.FormatOp.Border(model.BorderPreset.Top))
+    }
+    if tok == "border:bottom" {
+        return .Ok(engine.FormatOp.Border(model.BorderPreset.Bottom))
+    }
+    if tok == "border:subtotal" {
+        return .Ok(engine.FormatOp.Border(model.BorderPreset.Subtotal))
+    }
+    if tok == "border:total" {
+        return .Ok(engine.FormatOp.Border(model.BorderPreset.Total))
+    }
+    if tok.starts_with("fg:") {
+        let color: str = tok[3..tok.len()]
+        if valid_fill_color(color) {
+            return .Ok(engine.FormatOp.Fg(color.clone()))
+        }
+        return .Err("fg must be #RRGGBB (7 characters: # plus 6 hex digits)")
+    }
     if tok.starts_with("fill:") {
         let color: str = tok[5..tok.len()]
         if valid_fill_color(color) {
@@ -584,7 +700,7 @@ priv fn parse_format_token(tok: str) -> Result<engine.FormatOp, str> {
         }
         return .Err("fill must be #RRGGBB (7 characters: # plus 6 hex digits)")
     }
-    .Err("Unknown format token; expected general, number[:decimals], currency, percent, bold, align:left|center|right, or fill:#RRGGBB")
+    .Err("Unknown format token; expected general, number[:decimals], currency, percent[:decimals], accounting[:decimals], comma[:decimals], date:iso|us|my, bold, italic, align:left|center|right|center-across, indent:0-4, border:none|top|bottom|subtotal|total, fg:#RRGGBB, or fill:#RRGGBB")
 }
 
 priv fn parse_number_literal(s: str) -> Option<f64> {
@@ -876,8 +992,8 @@ pub fn registry() -> Vec<CommandSpec> {
     specs.push(CommandSpec {
         name: "format"
         usage: "format <A1|Range> <token>"
-        help: "Apply one formatting property to a target range of at most 100000 cells. Tokens: general, number[:decimals 0-255], currency, percent, bold, align:left|center|right, fill:#RRGGBB."
-        arg_spec: "<A1|A1:B2> <general|number[:decimals]|currency|percent|bold|align:left|align:center|align:right|fill:#RRGGBB>"
+        help: "Apply one formatting property to a target range of at most 100000 cells. Tokens: general, number[:decimals 0-255], currency, percent[:decimals 0-255], accounting[:decimals 0-255], comma[:decimals 0-255], date:iso|us|my, bold, italic, align:left|center|right|center-across, indent:0-4, border:none|top|bottom|subtotal|total, fg:#RRGGBB, fill:#RRGGBB."
+        arg_spec: "<A1|A1:B2> <general|number[:decimals]|currency|percent[:decimals]|accounting[:decimals]|comma[:decimals]|date:iso|date:us|date:my|bold|italic|align:left|align:center|align:right|align:center-across|indent:0-4|border:none|border:top|border:bottom|border:subtotal|border:total|fg:#RRGGBB|fill:#RRGGBB>"
         kind: .Format
     })
     specs.push(CommandSpec {
@@ -921,6 +1037,20 @@ pub fn registry() -> Vec<CommandSpec> {
         help: "Toggle cell gridlines, or turn them on or off explicitly. This is a view preference, not a persisted workbook edit."
         arg_spec: "[on|off]"
         kind: .Gridlines
+    })
+    specs.push(CommandSpec {
+        name: "freeze"
+        usage: "freeze [A1]"
+        help: "Freeze rows above and columns left of a cell (defaults to the active cell). This is a view preference, not a persisted workbook edit."
+        arg_spec: "[A1]"
+        kind: .Freeze
+    })
+    specs.push(CommandSpec {
+        name: "unfreeze"
+        usage: "unfreeze"
+        help: "Clear frozen rows and columns. This is a view preference, not a persisted workbook edit."
+        arg_spec: "none"
+        kind: .Unfreeze
     })
     specs.push(CommandSpec {
         name: "sheet"
@@ -1084,10 +1214,52 @@ priv fn format_candidates() -> Vec<str> {
     }
     xs.push("currency")
     xs.push("percent")
+    let pc: u64 = 0
+    while pc <= 255 {
+        let tok: str = "percent:"
+        std.text.push_u64(mut tok, pc)
+        xs.push(tok)
+        pc += 1
+    }
+    xs.push("accounting")
+    let ac: u64 = 0
+    while ac <= 255 {
+        let tok: str = "accounting:"
+        std.text.push_u64(mut tok, ac)
+        xs.push(tok)
+        ac += 1
+    }
+    xs.push("comma")
+    let cm: u64 = 0
+    while cm <= 255 {
+        let tok: str = "comma:"
+        std.text.push_u64(mut tok, cm)
+        xs.push(tok)
+        cm += 1
+    }
+    xs.push("date:iso")
+    xs.push("date:us")
+    xs.push("date:my")
     xs.push("bold")
+    xs.push("italic")
     xs.push("align:left")
     xs.push("align:center")
     xs.push("align:right")
+    xs.push("align:center-across")
+    let ind: u64 = 0
+    while ind <= 4 {
+        let tok: str = "indent:"
+        std.text.push_u64(mut tok, ind)
+        xs.push(tok)
+        ind += 1
+    }
+    xs.push("border:none")
+    xs.push("border:top")
+    xs.push("border:bottom")
+    xs.push("border:subtotal")
+    xs.push("border:total")
+    xs.push("fg:#000000")
+    xs.push("fg:#FFFFFF")
     xs.push("fill:#000000")
     xs.push("fill:#FFFFFF")
     xs
@@ -1378,6 +1550,7 @@ priv fn make_result(session: CommandSession, mutations: u64, move diags: Vec<mod
             dirty: session.dirty
             gridlines: .None
             toggle_gridlines: false
+            freeze: .None
             sheet_changed: false
         }
     }
@@ -2108,6 +2281,42 @@ priv fn cmd_gridlines(session: CommandSession, args: Vec<str>, spec: CommandSpec
     r
 }
 
+priv fn cmd_freeze(session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 0, 1) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let addr: model.CellAddr = if args.len() == 1 {
+        match parse_addr_arg(args[0]) {
+            .Ok(a) => a
+            .Err(_) => return fail_one(session, diag(E_INVALID_ARG, "Freeze argument must be an A1 reference such as B2"))
+        }
+    } else {
+        session.active
+    }
+    let rows: u32 = addr.row.to_u64().to_u32()
+    let cols: u32 = addr.col.to_u64().to_u32()
+    let o = std.json.object()
+    o.push("rows", ju64(rows.to_u64()))
+    o.push("cols", ju64(cols.to_u64()))
+    let r = make_result(session, 0, [], o.finish())
+    r.hints.freeze = .Some((rows, cols))
+    r
+}
+
+priv fn cmd_unfreeze(session: CommandSession, args: Vec<str>, spec: CommandSpec) -> CommandResult {
+    match check_argc(spec.name, spec.usage, args, 0, 0) {
+        .Some(d) => return fail_one(session, d)
+        .None => ()
+    }
+    let o = std.json.object()
+    o.push("rows", ju64(0u64))
+    o.push("cols", ju64(0u64))
+    let r = make_result(session, 0, [], o.finish())
+    r.hints.freeze = .Some((0u32, 0u32))
+    r
+}
+
 priv fn spec_info_json(spec: CommandSpec) -> std.json.Value {
     let o = std.json.object()
     o.push("name", jstr(spec.name))
@@ -2326,6 +2535,8 @@ priv fn dispatch(mut session: CommandSession, parsed: ParsedCommand) -> CommandR
         .Explain => cmd_explain(session, args, spec)
         .Help => cmd_help(session, args, spec)
         .Gridlines => cmd_gridlines(session, args, spec)
+        .Freeze => cmd_freeze(session, args, spec)
+        .Unfreeze => cmd_unfreeze(session, args, spec)
         .SheetSelect => cmd_sheet(mut session, args, spec)
         .SheetNew => cmd_sheet_new(mut session, args, spec)
         .SheetRename => cmd_sheet_rename(mut session, args, spec)

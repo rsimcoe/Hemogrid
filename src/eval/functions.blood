@@ -54,6 +54,7 @@ pub enum FunctionId {
     Day
     Edate
     Eomonth
+    Div
 }
 
 pub struct FunctionSpec {
@@ -63,7 +64,7 @@ pub struct FunctionSpec {
     pub max_args: Option<u64>
 }
 
-// One central registry of the 48 implemented functions.
+// One central registry of the 49 implemented functions.
 pub fn function_specs() -> Vec<FunctionSpec> {
     let specs: Vec<FunctionSpec> = []
     specs.push(FunctionSpec { id: .Sum, name: "SUM", min_args: 1, max_args: .None })
@@ -114,6 +115,7 @@ pub fn function_specs() -> Vec<FunctionSpec> {
     specs.push(FunctionSpec { id: .Day, name: "DAY", min_args: 1, max_args: .Some(1) })
     specs.push(FunctionSpec { id: .Edate, name: "EDATE", min_args: 2, max_args: .Some(2) })
     specs.push(FunctionSpec { id: .Eomonth, name: "EOMONTH", min_args: 2, max_args: .Some(2) })
+    specs.push(FunctionSpec { id: .Div, name: "DIV", min_args: 2, max_args: .Some(3) })
     specs
 }
 
@@ -1599,6 +1601,62 @@ priv fn fn_mod<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> 
         model.Value.Number(0.0)
     } else {
         model.Value.Number(out)
+    }
+}
+
+// Safe division quotient shared by lazy evaluation and direct function calls.
+// Any error/non-numeric/non-scalar operand, division by zero, or non-finite
+// quotient returns None so the caller can substitute its fallback value.
+priv fn div_quotient(num_val: model.Value, den_val: model.Value) -> Option<f64> {
+    let num = match to_number(num_val) {
+        .Ok(x) => x
+        .Err(_) => return .None
+    }
+    let den = match to_number(den_val) {
+        .Ok(x) => x
+        .Err(_) => return .None
+    }
+    if den == 0.0 {
+        return .None
+    }
+    let q = num / den
+    if !std.f64.is_finite(q) {
+        return .None
+    }
+    if q == 0.0 {
+        .Some(0.0)
+    } else {
+        .Some(q)
+    }
+}
+
+// DIV(numerator, denominator, [fallback]). Direct-call path; evaluation order
+// errors in the operands never propagate. eval_expr handles the lazy fallback
+// form so an error in the fallback expression is only seen when needed.
+priv fn fn_div<L: ValueLookup>(move args: Vec<EvalArg>, ctx: EvalContext<L>) -> model.Value {
+    let n_args = args.len()
+    if n_args < 2 || n_args > 3 {
+        return value_error_value()
+    }
+    let fallback: model.Value = if n_args == 3 {
+        match arg_scalar(args, 2) {
+            .Ok(v) => v
+            .Err(e) => model.Value.Error(e)
+        }
+    } else {
+        model.Value.Number(0.0)
+    }
+    let num_val = match arg_scalar(args, 0) {
+        .Ok(v) => v
+        .Err(e) => model.Value.Error(e)
+    }
+    let den_val = match arg_scalar(args, 1) {
+        .Ok(v) => v
+        .Err(e) => model.Value.Error(e)
+    }
+    match div_quotient(num_val, den_val) {
+        .Some(q) => model.Value.Number(q)
+        .None => fallback
     }
 }
 
@@ -3161,6 +3219,7 @@ priv fn invoke_function<L: ValueLookup>(
         .Day => fn_day(move args, ctx)
         .Edate => fn_edate(move args, ctx)
         .Eomonth => fn_eomonth(move args, ctx)
+        .Div => fn_div(move args, ctx)
     }
 }
 

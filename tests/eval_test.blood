@@ -336,8 +336,51 @@ test "IF and IFERROR are lazy and catch errors" {
     assert t_eval_empty(t_call("IFERROR", [t_call("RAND", []), t_text("fallback")])) == model.Value.Text("fallback")
 }
 
+test "DIV safe division and lazy fallback" {
+    assert t_eval_empty(t_parse("=DIV(10, 4)")) == model.Value.Number(2.5)
+    assert t_eval_empty(t_parse("=DIV(10, 0)")) == model.Value.Number(0.0)
+    assert t_eval_empty(t_parse("=DIV(0, 0)")) == model.Value.Number(0.0)
+    assert t_eval_empty(t_parse("=DIV(0, -5)")) == model.Value.Number(0.0)
+    assert t_eval_empty(t_parse("=DIV(10, 0, -1)")) == model.Value.Number(-1.0)
+    assert t_eval_empty(t_parse("=DIV(10, 0, \"N/A\")")) == model.Value.Text("N/A")
+    assert t_eval_empty(t_parse("=DIV(1/0, 5)")) == model.Value.Number(0.0)
+    assert t_eval_empty(t_parse("=DIV(5, 1/0)")) == model.Value.Number(0.0)
+    assert t_eval_empty(t_parse("=DIV(\"bad\", 2)")) == model.Value.Number(0.0)
+    assert t_eval_empty(t_parse("=DIV(10, 2, 1/0)")) == model.Value.Number(5.0)
+    assert t_err(t_eval_empty(t_parse("=DIV(10)")), model.ErrorCode.Value)
+    assert t_err(t_eval_empty(t_parse("=DIV(10, 2, 0, 1)")), model.ErrorCode.Value)
+
+    // Non-finite quotient and range operands fall back instead of erroring.
+    assert t_eval_empty(t_call("DIV", [t_num(1.0e308), t_num(1.0e-308)])) == model.Value.Number(0.0)
+    assert t_eval_empty(t_call("DIV", [t_num(1.0e308), t_num(1.0e-308), t_num(-7.0)])) == model.Value.Number(-7.0)
+    assert t_eval_empty(t_call("DIV", [t_range(0, 0, 0, 1), t_num(2.0)])) == model.Value.Number(0.0)
+    assert t_eval_empty(t_call("DIV", [t_num(2.0), t_range(0, 0, 0, 1)])) == model.Value.Number(0.0)
+
+    // Direct call_function(.Div, ...) outside eval_expr matches evaluation.
+    let div_id: FunctionId = match lookup_function("div") {
+        .Some(id) => id
+        .None => .Div
+    }
+    let basic: Vec<EvalArg> = [
+        EvalArg.Scalar(model.Value.Number(10.0)),
+        EvalArg.Scalar(model.Value.Number(4.0)),
+    ]
+    assert call_function(div_id, basic, EvalContext.new(MapLookup { cells: Map.new() })) == model.Value.Number(2.5)
+    let fallback: Vec<EvalArg> = [
+        EvalArg.Scalar(model.Value.Number(10.0)),
+        EvalArg.Scalar(model.Value.Number(0.0)),
+        EvalArg.Scalar(model.Value.Text("N/A")),
+    ]
+    assert call_function(div_id, fallback, EvalContext.new(MapLookup { cells: Map.new() })) == model.Value.Text("N/A")
+    let range_args: Vec<EvalArg> = [
+        EvalArg.Range(model.Range.normalize(t_addr(0, 0), t_addr(0, 1))),
+        EvalArg.Scalar(model.Value.Number(2.0)),
+    ]
+    assert call_function(div_id, range_args, EvalContext.new(MapLookup { cells: Map.new() })) == model.Value.Number(0.0)
+}
+
 test "function registry is case-insensitive and table-driven" {
-    assert function_count() == 48
+    assert function_count() == 49
     assert lookup_function("SUM") == .Some(.Sum)
     assert lookup_function("sum") == .Some(.Sum)
     assert lookup_function("SuM") == .Some(.Sum)

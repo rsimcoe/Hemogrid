@@ -60,6 +60,18 @@ priv fn ct_expect_input(wb: model.Workbook, a1: str, want: model.CellInput) {
     assert ct_input(wb, a1) == want
 }
 
+priv fn ct_style_at(wb: model.Workbook, a1: str) -> model.Style {
+    let sid: model.StyleId = match wb.sheets[0].styles.lookup(ct_addr(a1)) {
+        .Some(s) => s
+        .None => {
+            assert false
+            let z: model.StyleId = 0
+            z
+        }
+    }
+    wb.style_table[sid.to_u64()].clone()
+}
+
 priv fn ct_expect_line(ds: Vec<model.Diagnostic>, code: str, line: u64) {
     assert ds.len() > 0
     assert ds[0].code == code
@@ -154,6 +166,75 @@ test "codec: number format decimals and all number formats round-trip" {
     assert parsed.style_table.len() == 3
     assert parsed.sheets[0].styles.lookup(ct_addr("A1")) == .Some(id1)
     assert parsed.sheets[0].styles.lookup(ct_addr("B1")) == .Some(id2)
+}
+
+test "codec: SEC formatting tokens parse, order canonically and round-trip" {
+    let src = "hemo 1\nsheet \"Sec\"\nformat B1 fill:#FF0000\nformat B1 fg:#0000FF\nformat B1 border:subtotal\nformat B1 indent:2\nformat B1 align:center-across\nformat B1 italic\nformat B1 bold\nformat B1 accounting:0\nformat A1 percent:1\nformat A2 comma:0\nformat A3 date:iso\nformat A4 date:us\nformat A5 date:my\nformat C1 comma\nformat C2 accounting\nformat C3 percent\n"
+    let expected = "hemo 1\nsheet \"Sec\"\n\nformat A1 percent:1\nformat B1 accounting:0\nformat B1 bold\nformat B1 italic\nformat B1 align:center-across\nformat B1 indent:2\nformat B1 border:subtotal\nformat B1 fg:#0000FF\nformat B1 fill:#FF0000\nformat C1 comma\nformat A2 comma:0\nformat C2 accounting\nformat A3 date:iso\nformat C3 percent\nformat A4 date:us\nformat A5 date:my\n"
+    let wb = ct_parse_ok(src)
+    assert write_hemo(wb) == expected
+    assert ct_parse_ok(expected) == wb
+    assert write_hemo(ct_parse_ok(expected)) == expected
+
+    assert ct_style_at(wb, "A1").num_fmt == model.NumberFormat.PercentDec(1)
+    let b1 = ct_style_at(wb, "B1")
+    assert b1.num_fmt == model.NumberFormat.Accounting(0)
+    assert b1.bold && b1.italic
+    assert b1.align == model.Alignment.CenterAcross
+    assert b1.indent == 2
+    assert b1.border == model.BorderPreset.Subtotal
+    assert b1.fg == .Some("#0000FF")
+    assert b1.fill == .Some("#FF0000")
+    assert ct_style_at(wb, "C1").num_fmt == model.NumberFormat.Comma(2)
+    assert ct_style_at(wb, "C2").num_fmt == model.NumberFormat.Accounting(2)
+    assert ct_style_at(wb, "C3").num_fmt == model.NumberFormat.Percent
+    assert ct_style_at(wb, "A2").num_fmt == model.NumberFormat.Comma(0)
+    assert ct_style_at(wb, "A3").num_fmt == model.NumberFormat.DateIso
+    assert ct_style_at(wb, "A4").num_fmt == model.NumberFormat.DateUs
+    assert ct_style_at(wb, "A5").num_fmt == model.NumberFormat.DateMy
+}
+
+test "codec: SEC range formats coalesce into maximal rectangles" {
+    let src = "hemo 1\nsheet \"Coalesce\"\nformat A1:F1 align:center-across\nformat B12:F12 border:total\nformat B2:F11 comma:0\n"
+    let expected = "hemo 1\nsheet \"Coalesce\"\n\nformat A1:F1 align:center-across\nformat B2:F11 comma:0\nformat B12:F12 border:total\n"
+    let wb = ct_parse_ok(src)
+    assert write_hemo(wb) == expected
+    assert ct_parse_ok(expected) == wb
+    assert write_hemo(ct_parse_ok(expected)) == expected
+    assert wb.sheets[0].styles.len() == 61
+    assert ct_style_at(wb, "A1").align == model.Alignment.CenterAcross
+    assert ct_style_at(wb, "F1").align == model.Alignment.CenterAcross
+    assert ct_style_at(wb, "B2").num_fmt == model.NumberFormat.Comma(0)
+    assert ct_style_at(wb, "F11").num_fmt == model.NumberFormat.Comma(0)
+    assert ct_style_at(wb, "B12").border == model.BorderPreset.Total
+    assert ct_style_at(wb, "F12").border == model.BorderPreset.Total
+}
+
+test "codec: scattered SEC cell formats coalesce per property token" {
+    let src = "hemo 1\nsheet \"S\"\nformat A1 italic\nformat B1 italic\nformat A2 italic\nformat B2 italic\nformat B2 border:total\nformat A2 indent:1\n"
+    let expected = "hemo 1\nsheet \"S\"\n\nformat A1:B2 italic\nformat A2 indent:1\nformat B2 border:total\n"
+    let wb = ct_parse_ok(src)
+    assert write_hemo(wb) == expected
+    assert ct_parse_ok(expected) == wb
+    assert write_hemo(ct_parse_ok(expected)) == expected
+}
+
+test "codec: invalid SEC format tokens fail with E_SYNTAX" {
+    let bad: Vec<str> = [
+        "format A1 indent:5", "format A1 indent:", "format A1 indent:-1", "format A1 indent:x",
+        "format A1 fg:#FFF", "format A1 fg:#GGGGGG", "format A1 fg:#1234567", "format A1 fg:FF0000", "format A1 fg:",
+        "format A1 accounting:", "format A1 accounting:256", "format A1 accounting:-1", "format A1 accounting:1.5",
+        "format A1 comma:", "format A1 comma:256", "format A1 comma:abc",
+        "format A1 percent:", "format A1 percent:256", "format A1 percent:-1",
+        "format A1 date:xx", "format A1 date:", "format A1 date:ISO",
+        "format A1 border:double", "format A1 border:", "format A1 border:TOP",
+        "format A1 align:middle", "format A1 italic:1",
+    ]
+    for line in bad {
+        let doc = std.text.concat("hemo 1\nsheet \"S\"\n", std.text.concat(line, "\n"))
+        let ds = ct_parse_err(doc)
+        ct_expect_line(ds, "E_SYNTAX", 3)
+    }
 }
 
 test "codec: explicit default style entry round-trips" {

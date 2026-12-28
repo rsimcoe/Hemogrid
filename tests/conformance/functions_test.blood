@@ -423,6 +423,66 @@ test "conformance MOD" {
     assert f_err(f_eval(f_call("MOD", [f_call("RAND", []), f_num(2.0)])), model.ErrorCode.Name)
 }
 
+test "conformance DIV safe division and fallback" {
+    assert f_eval(f_parse("=DIV(10, 4)")) == model.Value.Number(2.5)
+    assert f_eval(f_parse("=DIV(10, 0)")) == model.Value.Number(0.0)
+    assert f_eval(f_parse("=DIV(0, 0)")) == model.Value.Number(0.0)
+    assert f_eval(f_parse("=DIV(0, -5)")) == model.Value.Number(0.0)
+    assert f_eval(f_parse("=DIV(10, 0, -1)")) == model.Value.Number(-1.0)
+    assert f_eval(f_parse("=DIV(10, 0, \"N/A\")")) == model.Value.Text("N/A")
+    assert f_eval(f_parse("=DIV(1/0, 5)")) == model.Value.Number(0.0)
+    assert f_eval(f_parse("=DIV(5, 1/0)")) == model.Value.Number(0.0)
+    assert f_eval(f_parse("=DIV(\"bad\", 2)")) == model.Value.Number(0.0)
+    assert f_eval(f_parse("=DIV(10, 2, 1/0)")) == model.Value.Number(5.0)
+    assert f_eval(f_parse("=DIV(\"20\", \"4\")")) == model.Value.Number(5.0)
+    assert f_err(f_eval(f_parse("=DIV(10)")), model.ErrorCode.Value)
+    assert f_err(f_eval(f_parse("=DIV(10, 2, 0, 1)")), model.ErrorCode.Value)
+
+    // Non-finite quotient and range operands fall back instead of erroring.
+    assert f_eval(f_call("DIV", [f_num(1.0e308), f_num(1.0e-308)])) == model.Value.Number(0.0)
+    assert f_eval(f_call("DIV", [f_num(1.0e308), f_num(1.0e-308), f_num(-7.0)])) == model.Value.Number(-7.0)
+    assert f_eval(f_call("DIV", [f_range(0, 0, 0, 1), f_num(2.0)])) == model.Value.Number(0.0)
+    assert f_eval(f_call("DIV", [f_num(2.0), f_range(0, 0, 0, 1)])) == model.Value.Number(0.0)
+
+    // Direct call_function outside eval_expr behaves identically.
+    let div_id: FunctionId = match lookup_function("div") {
+        .Some(id) => id
+        .None => .Div
+    }
+    let ctx = EvalContext.new(MapLookup { cells: Map.new() })
+    let basic: Vec<EvalArg> = [
+        EvalArg.Scalar(model.Value.Number(10.0)),
+        EvalArg.Scalar(model.Value.Number(4.0)),
+    ]
+    assert call_function(div_id, basic, ctx) == model.Value.Number(2.5)
+    let fallback_num: Vec<EvalArg> = [
+        EvalArg.Scalar(model.Value.Number(10.0)),
+        EvalArg.Scalar(model.Value.Number(0.0)),
+        EvalArg.Scalar(model.Value.Number(-1.0)),
+    ]
+    assert call_function(div_id, fallback_num, ctx) == model.Value.Number(-1.0)
+    let fallback_text: Vec<EvalArg> = [
+        EvalArg.Scalar(model.Value.Text("bad")),
+        EvalArg.Scalar(model.Value.Number(2.0)),
+        EvalArg.Scalar(model.Value.Text("N/A")),
+    ]
+    assert call_function(div_id, fallback_text, ctx) == model.Value.Text("N/A")
+    let range_args: Vec<EvalArg> = [
+        EvalArg.Range(model.Range.normalize(f_addr(0, 0), f_addr(0, 1))),
+        EvalArg.Scalar(model.Value.Number(2.0)),
+    ]
+    assert call_function(div_id, range_args, ctx) == model.Value.Number(0.0)
+    let too_few: Vec<EvalArg> = [EvalArg.Scalar(model.Value.Number(10.0))]
+    assert f_err(call_function(div_id, too_few, ctx), model.ErrorCode.Value)
+    let too_many: Vec<EvalArg> = [
+        EvalArg.Scalar(model.Value.Number(10.0)),
+        EvalArg.Scalar(model.Value.Number(2.0)),
+        EvalArg.Scalar(model.Value.Number(0.0)),
+        EvalArg.Scalar(model.Value.Number(1.0)),
+    ]
+    assert f_err(call_function(div_id, too_many, ctx), model.ErrorCode.Value)
+}
+
 // ---------------------------------------------------------------------------
 // Text (8)
 // ---------------------------------------------------------------------------
@@ -1640,8 +1700,21 @@ test "conformance EDATE and EOMONTH month shifts and clamping" {
     assert f_err(f_eval(f_call("EOMONTH", [f_num(45351.0), f_num(1.0), f_num(1.0)])), model.ErrorCode.Value)
 }
 
-test "conformance registry reports 48 functions including date arities" {
-    assert function_count() == 48
+test "conformance registry reports 49 functions including date arities" {
+    assert function_count() == 49
+    assert lookup_function("DIV") == .Some(.Div)
+    assert lookup_function("div") == .Some(.Div)
+    match find_function("div") {
+        .Some(spec) => {
+            assert spec.name == "DIV"
+            assert spec.min_args == 2
+            match spec.max_args {
+                .Some(m) => assert m == 3
+                .None => assert false
+            }
+        }
+        .None => assert false
+    }
     assert lookup_function("DATE") == .Some(.Date)
     assert lookup_function("date") == .Some(.Date)
     assert lookup_function("YEAR") == .Some(.Year)

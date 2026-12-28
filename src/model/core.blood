@@ -176,6 +176,12 @@ pub enum NumberFormat {
     Number(u8)
     Currency
     Percent
+    PercentDec(u8)
+    Accounting(u8)
+    Comma(u8)
+    DateIso
+    DateUs
+    DateMy
 }
 
 @derive(Copy, Eq, Hash)
@@ -184,18 +190,41 @@ pub enum Alignment {
     Left
     Center
     Right
+    CenterAcross
+}
+
+@derive(Copy, Eq, Hash)
+pub enum BorderPreset {
+    None
+    Top
+    Bottom
+    Subtotal
+    Total
 }
 
 @derive(Eq, Hash)
 pub struct Style {
     pub num_fmt: NumberFormat
     pub bold: bool
+    pub italic: bool = false
+    pub fg: Option<str> = .None
     pub fill: Option<str>
     pub align: Alignment
+    pub border: BorderPreset = .None
+    pub indent: u8 = 0
 }
 
 pub fn Style.default() -> Style {
-    Style { num_fmt: .General, bold: false, fill: .None, align: .Auto }
+    Style {
+        num_fmt: .General
+        bold: false
+        italic: false
+        fg: .None
+        fill: .None
+        align: .Auto
+        border: .None
+        indent: 0
+    }
 }
 
 // ---------------------------------------------------------------------------

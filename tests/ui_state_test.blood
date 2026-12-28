@@ -1321,6 +1321,99 @@ test "ui: gridlines default on and :gridlines toggles or sets the snapshot prefe
 }
 
 // ---------------------------------------------------------------------------
+// Freeze panes view preference
+// ---------------------------------------------------------------------------
+
+test "ui: frozen rows and columns stay pinned in snapshot while scrolling; unfreeze restores normal scrolling" {
+    provide { effects.MockFs } {
+        let st = UiState.empty()
+        assert st.freeze_rows == 0 && st.freeze_cols == 0
+        assert render_snapshot(st).freeze_rows == 0
+        assert render_snapshot(st).freeze_cols == 0
+
+        let has_freeze_help = false
+        let has_unfreeze_help = false
+        for e in key_help_entries() {
+            if e.keys == ":freeze [A1]" {
+                has_freeze_help = true
+            }
+            if e.keys == ":unfreeze" {
+                has_unfreeze_help = true
+            }
+        }
+        assert has_freeze_help && has_unfreeze_help
+
+        run_cmd(mut st, "set A1 1")
+        run_cmd(mut st, "set M1 2")
+        run_cmd(mut st, "set A50 3")
+        run_cmd(mut st, "set M50 4")
+        set_viewport_size(mut st, 4, 3)
+
+        let dirty_before = st.session.dirty
+        let wb_before = st.session.engine.workbook.clone()
+        goto_cell(mut st, "B2")
+        run_cmd(mut st, "freeze")
+        assert st.freeze_rows == 1 && st.freeze_cols == 1
+        assert st.status_message == "freeze: rows 1, cols 1"
+        assert st.session.dirty == dirty_before
+        assert st.session.engine.workbook == wb_before
+        let pinned_snap = render_snapshot(st)
+        assert pinned_snap.freeze_rows == 1 && pinned_snap.freeze_cols == 1
+
+        goto_cell(mut st, "M50")
+        assert st.active == ta("M50")
+        let snap = render_snapshot(st)
+        assert snap.freeze_rows == 1 && snap.freeze_cols == 1
+        // Display order: frozen row 1 then rows 49..50; frozen col A then cols K..M.
+        assert snap.viewport_origin == ta("K49")
+        assert snapshot_contains(snap, ta("A1"))
+        assert snapshot_contains(snap, ta("M1"))
+        assert snapshot_contains(snap, ta("A50"))
+        assert snapshot_contains(snap, ta("M50"))
+        assert !snapshot_contains(snap, ta("B1"))
+        assert !snapshot_contains(snap, ta("A2"))
+        assert snapshot_contains(snap, ta("A1"))
+        assert visible_cell(snap, ta("A1")).is_some()
+        assert visible_cell(snap, ta("M1")).is_some()
+        assert visible_cell(snap, ta("A50")).is_some()
+        assert visible_cell(snap, ta("M50")).is_some()
+        let text = render_text(snap)
+        assert text.contains("freeze: rows 1 cols 1\n")
+        assert text.contains("A1 | input=number 1")
+        assert text.contains("M50 | input=number 4")
+
+        // Unfreeze clears the pins and normal scroll windows resume.
+        run_cmd(mut st, "unfreeze")
+        assert st.freeze_rows == 0 && st.freeze_cols == 0
+        assert st.status_message == "unfreeze"
+        let free_snap = render_snapshot(st)
+        assert free_snap.freeze_rows == 0 && free_snap.freeze_cols == 0
+        assert snapshot_contains(free_snap, ta("M50"))
+        assert !snapshot_contains(free_snap, ta("A1"))
+        assert !snapshot_contains(free_snap, ta("M1"))
+        assert !snapshot_contains(free_snap, ta("A50"))
+        assert visible_cell(free_snap, ta("M50")).is_some()
+        assert visible_cell(free_snap, ta("A1")).is_none()
+
+        // With panes unfrozen, scrolling follows the normal origin arithmetic.
+        goto_cell(mut st, "A1")
+        goto_cell(mut st, "M50")
+        let normal = render_snapshot(st)
+        assert normal.viewport_origin.col.to_u64() == 9
+        assert normal.viewport_origin.row.to_u64() == 47
+        assert snapshot_contains(normal, ta("M50"))
+        assert !snapshot_contains(normal, ta("M1"))
+
+        // Explicit freeze cell sets rows/cols from the address; freeze A1 clears.
+        run_cmd(mut st, "freeze B3")
+        assert st.freeze_rows == 2 && st.freeze_cols == 1
+        run_cmd(mut st, "freeze A1")
+        assert st.freeze_rows == 0 && st.freeze_cols == 0
+        assert st.status_message == "unfreeze"
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Multi-sheet UI state: tabs, status line, per-sheet cursors, gt/gT, completion
 // ---------------------------------------------------------------------------
 

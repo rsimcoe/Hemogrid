@@ -188,9 +188,9 @@ test "commands: parser handles colon, quotes, escapes and rejects malformed synt
 
 test "commands: registry metadata is complete, unique and has every MVP command" {
     let all = registry()
-    assert all.len() == 32
+    assert all.len() == 34
     let names = command_names()
-    assert names.len() == 32
+    assert names.len() == 34
 
     // No duplicate names.
     for i in 0..names.len() {
@@ -214,6 +214,7 @@ test "commands: registry metadata is complete, unique and has every MVP command"
     let expected: Vec<str> = [
         "w", "w!", "e", "e!", "q", "q!", "import", "export", "goto", "set", "clear", "copy", "paste",
         "undo", "redo", "format", "width", "height", "inspect", "explain", "help", "gridlines",
+        "freeze", "unfreeze",
         "sheet", "sheet-new", "sheet-rename", "sheet-delete", "sheet-next", "sheet-prev",
         "row-insert", "row-delete", "col-insert", "col-delete",
     ]
@@ -225,7 +226,7 @@ test "commands: registry metadata is complete, unique and has every MVP command"
 
 test "commands: help and help_text return structured command documentation" {
     let all = help(.None)?
-    assert all.len() == 32
+    assert all.len() == 34
 
     let one = help(.Some("format"))?
     assert one.len() == 1
@@ -250,7 +251,7 @@ test "commands: help and help_text return structured command documentation" {
 
 test "commands: complete offers command names and argument tokens" {
     let all = complete("")
-    assert all.len() == 32
+    assert all.len() == 34
     assert cs_has(all, "format")
     assert cs_has(all, "w!")
     assert cs_has(all, "sheet")
@@ -279,16 +280,23 @@ test "commands: complete offers command names and argument tokens" {
     assert !cs_has(help_go, "format")
 
     let help_all = complete("help ")
-    assert help_all.len() == 32
+    assert help_all.len() == 34
 
-    let bold = complete("format A1 b")
-    assert bold.len() == 1 && bold[0] == "bold"
+    let bold_or_border = complete("format A1 b")
+    assert bold_or_border.len() == 6
+    assert cs_has(bold_or_border, "bold")
+    assert cs_has(bold_or_border, "border:none")
+    assert cs_has(bold_or_border, "border:top")
+    assert cs_has(bold_or_border, "border:bottom")
+    assert cs_has(bold_or_border, "border:subtotal")
+    assert cs_has(bold_or_border, "border:total")
 
     let align = complete("format A1 align:")
-    assert align.len() == 3
+    assert align.len() == 4
     assert cs_has(align, "align:left")
     assert cs_has(align, "align:center")
     assert cs_has(align, "align:right")
+    assert cs_has(align, "align:center-across")
 
     let cur = complete("format A1 cur")
     assert cur.len() == 1 && cur[0] == "currency"
@@ -299,8 +307,40 @@ test "commands: complete offers command names and argument tokens" {
 
     let afmt = complete("format A1 ")
     assert cs_has(afmt, "currency")
+    assert cs_has(afmt, "percent:255")
+    assert cs_has(afmt, "accounting")
+    assert cs_has(afmt, "accounting:255")
+    assert cs_has(afmt, "comma")
+    assert cs_has(afmt, "comma:0")
+    assert cs_has(afmt, "date:iso")
+    assert cs_has(afmt, "date:us")
+    assert cs_has(afmt, "date:my")
     assert cs_has(afmt, "bold")
+    assert cs_has(afmt, "italic")
+    assert cs_has(afmt, "align:center-across")
+    assert cs_has(afmt, "indent:0")
+    assert cs_has(afmt, "indent:4")
+    assert cs_has(afmt, "border:total")
+    assert cs_has(afmt, "fg:#000000")
     assert cs_has(afmt, "fill:#000000")
+
+    let dates = complete("format A1 date:")
+    assert dates.len() == 3
+    assert cs_has(dates, "date:iso") && cs_has(dates, "date:us") && cs_has(dates, "date:my")
+    let borders = complete("format A1 border:")
+    assert borders.len() == 5
+    assert cs_has(borders, "border:none") && cs_has(borders, "border:top")
+    assert cs_has(borders, "border:bottom") && cs_has(borders, "border:subtotal")
+    assert cs_has(borders, "border:total")
+    let indents = complete("format A1 indent:")
+    assert indents.len() == 5
+    assert cs_has(indents, "indent:0") && cs_has(indents, "indent:4")
+    assert !cs_has(indents, "indent:5")
+    assert cs_has(complete("format A1 fg:"), "fg:#FFFFFF")
+    assert cs_has(complete("format A1 accounting:"), "accounting:255")
+    assert cs_has(complete("format A1 comma:"), "comma:0")
+    assert cs_has(complete("format A1 percent:"), "percent:255")
+    assert cs_has(complete("format A1 ital"), "italic")
 
     assert complete("format ").len() == 0
     assert complete("goto ").len() == 0
@@ -314,7 +354,7 @@ test "commands: help command payload lists commands and single command details" 
         let res = execute(mut s, "help")
         assert res.diagnostics.len() == 0
         assert res.mutations_applied == 0
-        assert std.json.Value.len(jget(res.payload, "commands")) == 32
+        assert std.json.Value.len(jget(res.payload, "commands")) == 34
         assert jget_str(res.payload, "text").contains("format <A1|Range> <token>")
 
         let res2 = execute(mut s, "help set")
@@ -390,6 +430,75 @@ test "commands: gridlines toggles or sets the view preference through hints" {
         let ons = complete("gridlines on")
         assert ons.len() == 1 && ons[0] == "on"
         assert complete("gridlines on ").len() == 0
+    }
+}
+
+test "commands: freeze and unfreeze emit view-preference hints without mutating the workbook" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+        let wb_before = s.engine.workbook.clone()
+
+        // Default freeze uses active cell B2 -> row 1 and column A frozen.
+        let mv = execute(mut s, "goto B2")
+        assert mv.diagnostics.len() == 0
+        let implicit = execute(mut s, "freeze")
+        assert implicit.diagnostics.len() == 0
+        assert implicit.mutations_applied == 0
+        assert implicit.hints.freeze == .Some((1u32, 1u32))
+        assert jget_u64(implicit.payload, "rows") == 1
+        assert jget_u64(implicit.payload, "cols") == 1
+        assert !s.dirty
+
+        let explicit = execute(mut s, "freeze B3")
+        assert explicit.diagnostics.len() == 0
+        assert explicit.mutations_applied == 0
+        assert explicit.hints.freeze == .Some((2u32, 1u32))
+        assert jget_u64(explicit.payload, "rows") == 2
+        assert jget_u64(explicit.payload, "cols") == 1
+
+        let a1 = execute(mut s, "freeze A1")
+        assert a1.diagnostics.len() == 0
+        assert a1.hints.freeze == .Some((0u32, 0u32))
+
+        let clear = execute(mut s, "unfreeze")
+        assert clear.diagnostics.len() == 0
+        assert clear.mutations_applied == 0
+        assert clear.hints.freeze == .Some((0u32, 0u32))
+        assert jget_u64(clear.payload, "rows") == 0
+        assert jget_u64(clear.payload, "cols") == 0
+
+        let bad = execute(mut s, "freeze nope")
+        cs_check_diag_code(bad, E_INVALID_ARG)
+        let extra = execute(mut s, "freeze B2 extra")
+        cs_check_diag_code(extra, E_USAGE)
+        let extra2 = execute(mut s, "unfreeze extra")
+        cs_check_diag_code(extra2, E_USAGE)
+
+        assert !command_mutate_allowed("freeze")
+        assert !command_mutate_allowed("unfreeze")
+        assert s.engine.workbook == wb_before
+        assert !s.dirty
+
+        match find("freeze") {
+            .Some(spec) => {
+                assert spec.usage == "freeze [A1]"
+                assert spec.arg_spec == "[A1]"
+                assert spec.kind == .Freeze
+            }
+            .None => assert false
+        }
+        match find("unfreeze") {
+            .Some(spec) => {
+                assert spec.usage == "unfreeze"
+                assert spec.arg_spec == "none"
+                assert spec.kind == .Unfreeze
+            }
+            .None => assert false
+        }
+        assert help_text(.Some("freeze"))?.contains("freeze [A1]")
+        assert help_text(.Some("unfreeze"))?.contains("unfreeze")
+        assert cs_has(complete("free"), "freeze")
+        assert cs_has(complete("unf"), "unfreeze")
     }
 }
 
@@ -706,6 +815,88 @@ test "commands: format validates tokens and fill colors, rejects oversized range
 
         let bad_target = execute(mut s, "format nope bold")
         assert bad_target.diagnostics[0].code == "E_INVALID_ADDRESS"
+    }
+}
+
+test "commands: SEC format tokens apply, validate and expose additive style_json fields" {
+    provide { effects.MockFs } {
+        let s = CommandSession.empty()
+        assert execute(mut s, "set A1 1234.5").diagnostics.len() == 0
+        assert execute(mut s, "set A2 -1234.5").diagnostics.len() == 0
+        assert execute(mut s, "set A3 0").diagnostics.len() == 0
+        assert execute(mut s, "set A4 46387").diagnostics.len() == 0
+        assert execute(mut s, "set A5 0.125").diagnostics.len() == 0
+
+        assert execute(mut s, "format A1 accounting:0").diagnostics.len() == 0
+        assert engine.cell_display(s.engine, cs_addr("A1")) == "$$1,235"
+        assert jget_str(style_json(engine.resolved_style(s.engine, cs_addr("A1"))), "num_fmt") == "accounting:0"
+
+        assert execute(mut s, "format A2 accounting:0").diagnostics.len() == 0
+        assert engine.cell_display(s.engine, cs_addr("A2")) == "($$1,235)"
+        assert execute(mut s, "format A3 comma").diagnostics.len() == 0
+        assert engine.cell_display(s.engine, cs_addr("A3")) == "-"
+        assert engine.resolved_style(s.engine, cs_addr("A3")).num_fmt == model.NumberFormat.Comma(2)
+        assert execute(mut s, "format A4 date:iso").diagnostics.len() == 0
+        assert engine.cell_display(s.engine, cs_addr("A4")) == "2026-12-31"
+        assert execute(mut s, "format A5 percent:1").diagnostics.len() == 0
+        assert engine.cell_display(s.engine, cs_addr("A5")) == "12.5%"
+        assert engine.resolved_style(s.engine, cs_addr("A5")).num_fmt == model.NumberFormat.PercentDec(1)
+
+        assert execute(mut s, "format B1 accounting").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("B1")).num_fmt == model.NumberFormat.Accounting(2)
+        assert execute(mut s, "format B2 comma:0").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("B2")).num_fmt == model.NumberFormat.Comma(0)
+        assert execute(mut s, "format B3 date:us").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("B3")).num_fmt == model.NumberFormat.DateUs
+        assert execute(mut s, "format B4 date:my").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("B4")).num_fmt == model.NumberFormat.DateMy
+        assert execute(mut s, "format B5 percent").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("B5")).num_fmt == model.NumberFormat.Percent
+
+        assert execute(mut s, "format C1 bold").diagnostics.len() == 0
+        assert execute(mut s, "format C1 italic").diagnostics.len() == 0
+        assert execute(mut s, "format C1 fg:#0000FF").diagnostics.len() == 0
+        assert execute(mut s, "format C1 border:total").diagnostics.len() == 0
+        assert execute(mut s, "format C1 align:center-across").diagnostics.len() == 0
+        assert execute(mut s, "format C1 indent:4").diagnostics.len() == 0
+        let c1 = engine.resolved_style(s.engine, cs_addr("C1"))
+        assert c1.bold && c1.italic
+        assert c1.fg == .Some("#0000FF")
+        assert c1.border == model.BorderPreset.Total
+        assert c1.align == model.Alignment.CenterAcross
+        assert c1.indent == 4
+        let sj = style_json(c1)
+        assert jget_str(sj, "num_fmt") == "general"
+        assert jget_bool(sj, "bold")
+        assert jget_bool(sj, "italic")
+        assert jget_str(sj, "fg") == "#0000FF"
+        assert jget(sj, "fill") == std.json.Value.Null
+        assert jget_str(sj, "align") == "center-across"
+        assert jget_str(sj, "border") == "total"
+        assert jget_u64(sj, "indent") == 4
+
+        assert execute(mut s, "format C2 border:top").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("C2")).border == model.BorderPreset.Top
+        assert execute(mut s, "format C2 border:bottom").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("C2")).border == model.BorderPreset.Bottom
+        assert execute(mut s, "format C2 border:subtotal").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("C2")).border == model.BorderPreset.Subtotal
+        assert execute(mut s, "format C2 border:none").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("C2")).border == model.BorderPreset.None
+        assert execute(mut s, "format C3 indent:0").diagnostics.len() == 0
+        assert engine.resolved_style(s.engine, cs_addr("C3")).indent == 0
+
+        let bad_tokens: Vec<str> = [
+            "indent:5", "indent:-1", "indent:x", "fg:#GGGGGG", "fg:#FFF", "fg:0000FF",
+            "border:double", "date:xx", "accounting:256", "comma:256", "percent:256",
+        ]
+        for tok in bad_tokens {
+            let line: str = std.text.concat("format D1 ", tok)
+            let bad = execute(mut s, line)
+            assert bad.diagnostics.len() == 1
+            assert bad.diagnostics[0].code == E_INVALID_FORMAT
+            assert bad.mutations_applied == 0
+        }
     }
 }
 
