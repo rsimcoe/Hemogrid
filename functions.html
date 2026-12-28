@@ -288,7 +288,7 @@ const SECTIONS = [
   {
     type: "fn",
     title: "Aggregation",
-    tag: "8 functions",
+    tag: "13 functions",
     accent: "red",
     rows: [
       ["SUM(n1, ...)", "Sum numbers; ranges ignore text/bool/blank", "=SUM(A1:A10)"],
@@ -298,7 +298,12 @@ const SECTIONS = [
       ["COUNT(v1, ...)", "Count numbers (scalars also count bool/numeric text)", "=COUNT(A1:A10)"],
       ["COUNTA(v1, ...)", "Count non-empty cells (includes `\"\"`)", "=COUNTA(A1:A10)"],
       ["SUMIF(rng, crit, [sum_rng])", "Sum cells matching criteria (`= <> > >= < <=`, `* ?`)", "=SUMIF(C2:C9,\"North\",D2:D9)"],
-      ["COUNTIF(rng, crit)", "Count cells matching criteria", "=COUNTIF(B2:B9,\">=2\")"]
+      ["COUNTIF(rng, crit)", "Count cells matching criteria", "=COUNTIF(B2:B9,\">=2\")"],
+      ["SUMIFS(sum_rng, cr1, c1, ...)", "Sum cells matching all criteria pairs (equal dims)", "=SUMIFS(D2:D9,A2:A9,\"US\",B2:B9,\">0\")"],
+      ["COUNTIFS(cr1, c1, ...)", "Count rows matching all criteria pairs (equal dims)", "=COUNTIFS(A2:A9,\"US\",B2:B9,\">=10\")"],
+      ["AVERAGEIF(rng, crit, [avg_rng])", "Mean of numeric cells matching criteria; 0 → `#DIV/0!`", "=AVERAGEIF(A2:A9,\"US\",C2:C9)"],
+      ["AVERAGEIFS(avg_rng, cr1, c1, ...)", "Mean matching all criteria pairs; 0 → `#DIV/0!`", "=AVERAGEIFS(C2:C9,A2:A9,\"US\",B2:B9,\">0\")"],
+      ["SUMPRODUCT(arr1, [arr2, ...])", "Sum of element-wise products; non-numbers as `0`", "=SUMPRODUCT(B2:B9,C2:C9)"]
     ],
     note: "Errors anywhere in a range propagate. Cross-sheet ranges work: `=SUM(Sheet1!A1:A10)`."
   },
@@ -318,14 +323,58 @@ const SECTIONS = [
   {
     type: "fn",
     title: "Arithmetic",
-    tag: "4 functions",
+    tag: "7 functions",
     accent: "amber",
     rows: [
       ["ABS(n)", "Absolute value", "=ABS(A1-B1)"],
       ["ROUND(n, digits)", "Half away from zero; `digits` clamped `-15..15`", "=ROUND(D2*0.2,2)"],
+      ["ROUNDUP(n, digits)", "Round away from zero (supports negative digits)", "=ROUNDUP(3.2,0)"],
+      ["ROUNDDOWN(n, digits)", "Round toward zero (supports negative digits)", "=ROUNDDOWN(3.9,0)"],
       ["INT(n)", "Floor toward −∞ (`INT(-3.1)` → `-4`)", "=INT(A1)"],
-      ["MOD(n, div)", "Remainder with divisor's sign; `div=0` → `#DIV/0!`", "=MOD(5,3)"]
+      ["MOD(n, div)", "Remainder with divisor's sign; `div=0` → `#DIV/0!`", "=MOD(5,3)"],
+      ["POWER(base, exp)", "Exponentiation (same rules as `^`)", "=POWER(1+B1,5)"]
     ]
+  },
+  {
+    type: "fn",
+    title: "Financial",
+    tag: "5 functions",
+    accent: "red",
+    rows: [
+      ["NPV(rate, v1, [v2, ...])", "Net present value of `t=1..n` cash flows (`r≤-1` → err)", "=B1+NPV(0.1,B2:B6)"],
+      ["IRR(values, [guess])", "Internal rate of return (Newton + bisection; default `0.1`)", "=IRR(B1:G1)"],
+      ["PMT(rate, nper, pv, [fv], [type])", "Periodic payment (`type`: `0` end, `1` beginning)", "=PMT(0.06/12,360,-300000)"],
+      ["PV(rate, nper, pmt, [fv], [type])", "Present value of periodic payments / future value", "=PV(0.06,6,-10000)"],
+      ["FV(rate, nper, pmt, [pv], [type])", "Future value of periodic payments / present value", "=FV(0.06,10,-1000,-5000)"]
+    ]
+  },
+  {
+    type: "fn",
+    title: "Lookup",
+    tag: "4 functions",
+    accent: "green",
+    rows: [
+      ["INDEX(arr, row, [col])", "Return cell at 1-based `(row, col)` (1-row omits `col`)", "=INDEX(B2:E9,MATCH(\"EBITDA\",A2:A9,0),2)"],
+      ["MATCH(val, arr, [type])", "1-based pos in 1D range (`0` exact, `1` ≤ asc, `-1` ≥ desc)", "=MATCH(\"2027\",B1:F1,0)"],
+      ["XLOOKUP(val, lk, ret, [nf], [mm], [sm])", "1D lookup (`mm`: `0` exact, `-1`/`1` next, `2` wildcard; `sm`: `1`/`-1`)", "=XLOOKUP(\"EV\",A14:A19,B14:B19,\"N/A\")"],
+      ["VLOOKUP(val, tbl, col, FALSE)", "Exact match only (`FALSE`/`0` required; wildcards `* ?`)", "=VLOOKUP(A2,A2:C9,2,FALSE)"]
+    ],
+    note: "`VLOOKUP` requires `FALSE`; `XLOOKUP` supports unsorted nearest match (`-1`/`1`) and reverse search (`-1`)."
+  },
+  {
+    type: "fn",
+    title: "Date Serials",
+    tag: "6 functions",
+    accent: "cyan",
+    rows: [
+      ["DATE(y, m, d)", "1900-epoch serial (`1900-01-01 = 1`; rolls over `m`/`d`)", "=DATE(2026,12,31)"],
+      ["YEAR(serial)", "Gregorian year from date serial", "=YEAR(A1)"],
+      ["MONTH(serial)", "Month `1..12` from date serial", "=MONTH(A1)"],
+      ["DAY(serial)", "Day of month `1..31` from date serial", "=DAY(A1)"],
+      ["EDATE(start, months)", "Shift by `months`, clamping day to target month-end", "=EDATE(A1,12)"],
+      ["EOMONTH(start, months)", "Last day of month shifted by `months`", "=EOMONTH(A1,12)"]
+    ],
+    note: "Standard 1900 epoch (`2000-01-01 = 36526`, `2026-12-31 = 46387`). Negative serials → `#NUM!`."
   },
   {
     type: "fn",
@@ -344,16 +393,6 @@ const SECTIONS = [
     ]
   },
   {
-    type: "fn",
-    title: "Lookup",
-    tag: "1 function",
-    accent: "green",
-    rows: [
-      ["VLOOKUP(val, tbl, col, FALSE)", "Exact match only (`FALSE`/`0` required; wildcards `* ?`; miss → `#N/A`)", "=VLOOKUP(A2,A2:C9,2,FALSE)"]
-    ],
-    note: "Omitting `FALSE` or passing `TRUE` returns `#VALUE!`. `col` > table width returns `#REF!`."
-  },
-  {
     type: "kv",
     title: "Syntax & Operators",
     tag: "tight → loose",
@@ -361,11 +400,12 @@ const SECTIONS = [
     rows: [
       ["Basics", "Start with `=`. Names & refs are case-insensitive. Escape quote as `\"\"`."],
       ["References", "`A1`, `$A$1`, `A1:B10` (row-major). Cross-sheet: `Sheet2!A1`, `'Q1 Budget'!B2:B10`."],
-      ["1. Unary", "`+` `-` (e.g. `=-A1`, `--5`)"],
-      ["2. Mul / Div", "`*` `/`"],
-      ["3. Add / Sub", "`+` `-`"],
-      ["4. Concat", "`&` (coerces to text: `=\"Total: \"&42`)"],
-      ["5. Compare", "`=` `<>` `<` `<=` `>` `>=` (`Number < Text < Bool`, ASCII CI)"]
+      ["1. Unary", "`+` `-` (binds tighter than `^`: `=-2^2` → `4`, `=2^-3` → `0.125`)"],
+      ["2. Power", "`^` (left-associative: `=2^3^2` → `64`, `=(1+r)^5`)"],
+      ["3. Mul / Div", "`*` `/`"],
+      ["4. Add / Sub", "`+` `-` (`=0-2^2` → `-4`)"],
+      ["5. Concat", "`&` (coerces to text: `=\"Total: \"&42`)"],
+      ["6. Compare", "`=` `<>` `<` `<=` `>` `>=` (`Number < Text < Bool`, ASCII CI)"]
     ],
     note: "Limits: AST depth `64`, eval depth `256`."
   },
@@ -377,7 +417,7 @@ const SECTIONS = [
       ["Empty", "Numeric `0` · Text `\"\"` · Bool `FALSE`"],
       ["Bool", "Numeric `1`/`0` · Text `\"TRUE\"`/`\"FALSE\"`"],
       ["Text", "Numeric trims & parses (invalid → `#VALUE!`); Bool parses `TRUE`/`FALSE`"],
-      ["Criteria", "Optional `= <> >= <= > <`; `*` matches any chars, `?` matches 1 char (text `=`/`<>`)"],
+      ["Criteria", "Optional `= <> >= <= > <`; `*` any chars, `?` 1 char, `~` escapes `* ? ~`"],
       ["Ranges", "Bare range in scalar slot → `#VALUE!`. Errors in ranges propagate."]
     ]
   },
@@ -387,12 +427,12 @@ const SECTIONS = [
     tag: "7 literals",
     accent: "amber",
     rows: [
-      ["`#DIV/0!`", "Divide by 0, `MOD(...,0)`, or `AVERAGE` with no numbers"],
-      ["`#VALUE!`", "Wrong arg count, bad coercion, scalar/range mismatch, `VLOOKUP` non-exact"],
-      ["`#REF!`", "Unknown sheet, `VLOOKUP` col out of bounds, OOB translated ref"],
+      ["`#DIV/0!`", "Divide by 0, `0^-1`, `MOD(...,0)`, or `AVERAGE`/`AVERAGEIF` with no numbers"],
+      ["`#VALUE!`", "Wrong arg count, bad coercion, scalar/range mismatch, mismatched range dims"],
+      ["`#REF!`", "Unknown sheet, `INDEX`/`VLOOKUP` out of bounds, deleted/OOB ref"],
       ["`#NAME?`", "Unknown function name"],
-      ["`#NUM!`", "Overflow or non-finite result"],
-      ["`#N/A`", "`VLOOKUP` found no match"],
+      ["`#NUM!`", "Overflow, `(-2)^0.5`, non-convergent `IRR`, or negative date serial"],
+      ["`#N/A`", "`VLOOKUP`/`MATCH`/`XLOOKUP` found no match"],
       ["`#CIRC!`", "Circular dependency (Hemogrid extension)"]
     ]
   },
@@ -401,8 +441,8 @@ const SECTIONS = [
     title: "Not Yet Supported",
     accent: "cyan",
     rows: [
-      ["Functions", "`RAND`, `NOW`, `TODAY`, `INDIRECT`, `OFFSET`, `HLOOKUP`, `INDEX`, `MATCH`"],
-      ["Syntax", "`^` (power), `%` (percent), exponent literals (`1e5`), array formulas"]
+      ["Functions", "`XIRR`, `XNPV`, `RATE`, `NPER`, `MAXIFS`, `MINIFS`, `RAND`, `NOW`, `INDIRECT`, `OFFSET`"],
+      ["Syntax", "`%` postfix operator, exponent literals (`1e5`), array formulas"]
     ]
   }
 ];
@@ -485,7 +525,7 @@ function applyFilter() {
     });
     card.classList.toggle("hidden", cardVis === 0);
   });
-  countEl.textContent = q ? `${visible}/${totalRows}` : `26 fns · ${totalRows} items`;
+  countEl.textContent = q ? `${visible}/${totalRows}` : `48 fns · ${totalRows} items`;
   emptyEl.style.display = visible === 0 ? "block" : "none";
 }
 

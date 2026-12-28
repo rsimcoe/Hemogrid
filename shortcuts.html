@@ -359,13 +359,14 @@ const SECTIONS = [
       ["[j][k] / [↑][↓]", "Move item highlight (wraps)"],
       ["[Enter] / [Esc]", "Run or prefill `:` / close (keeps Visual)"]
     ],
-    note: "`Alt+f/e/v/s/h` also works where delivered. View menu includes Gridlines + all Sheet actions."
+    note: "`Alt+f/e/v/s/h` also works. Edit includes Insert/Delete Row & Column; View includes Gridlines + all Sheet actions."
   },
   {
     title: "Commands — Files & Sheets",
     tag: ":Tab completes",
     accent: "amber",
     rows: [
+      ["[Ctrl]+[b]", "Browse Windows Explorer (on `:w`, `:e`, `:import`, `:export`)"],
       ["`:w [path]` / `:w!`", "Save (revision-checked) / force overwrite"],
       ["`:e [path]` / `:e!`", "Open or reload / force discard edits"],
       ["`:q` / `:q!`", "Quit / force quit"],
@@ -380,8 +381,8 @@ const SECTIONS = [
     note: "External disk change prompts `:e!` (reload) or `:w!` (overwrite)."
   },
   {
-    title: "Commands — Edit, Format & View",
-    tag: "28 total",
+    title: "Commands — Edit, Rows/Cols & View",
+    tag: "32 total",
     accent: "amber",
     rows: [
       ["`:goto <A1>`", "Jump active cell to `A1`"],
@@ -389,13 +390,17 @@ const SECTIONS = [
       ["`:clear [rng]`", "Clear cell or range"],
       ["`:copy [rng]`", "Copy cell or range to clipboard"],
       ["`:paste [A1]`", "Paste top-left at `A1` (default active)"],
-      ["`:undo` / `:redo`", "Undo / redo last transaction"],
-      ["`:format <rng> <tok>`", "Format range (max 100k cells)"],
+      ["`:row-insert [r] [n]`", "Insert `n` rows at `r` (rewrites refs across sheets)"],
+      ["`:row-delete [r] [n]`", "Delete `n` rows at `r` (deleted refs → `#REF!`)"],
+      ["`:col-insert [C] [n]`", "Insert `n` cols at `C` (rewrites refs across sheets)"],
+      ["`:col-delete [C] [n]`", "Delete `n` cols at `C` (deleted refs → `#REF!`)"],
+      ["`:undo` / `:redo`", "Undo / redo last transaction (incl. rows/cols/sheets)"],
+      ["`:format <rng> <tok>`", "Format range (max 100k cells; coalesced on save)"],
       ["`:width <Col> <u16>`", "Set column width (`A`–`XFD`)"],
       ["`:height <Row> <u16>`", "Set row height (`1`–`1048576`)"],
       ["`:gridlines [on|off]`", "Toggle or set gridlines (view only)"],
-      ["`:inspect <A1>`", "Show value, style, precedents, dependents"],
-      ["`:explain <A1>`", "Trace eval dependencies & error origin"],
+      ["`:inspect <A1>`", "Value, style, cross-sheet precedents & dependents"],
+      ["`:explain <A1>`", "Trace cross-sheet eval steps & error origin"],
       ["`:help [cmd]`", "List commands or show usage"]
     ]
   },
@@ -408,8 +413,21 @@ const SECTIONS = [
       ["`number` / `number:N`", "Fixed decimals (`number` = `0`, `N` = `0`–`255`)"],
       ["`currency` / `percent`", "Currency / percentage display"],
       ["`bold`", "Bold text"],
-      ["`align:left|center|right`", "Horizontal alignment"],
+      ["`align:left|center|right`", "Horizontal alignment (`Auto` right-aligns numeric formulas)"],
       ["`fill:#RRGGBB`", "Background hex color (6 hex digits)"]
+    ]
+  },
+  {
+    title: "Headless CLI (hemo)",
+    tag: "JSON stdout",
+    accent: "cyan",
+    rows: [
+      ["`hemo check <file>`", "Validate & recalc all sheets (`0` ok, `1` err, `3` I/O)"],
+      ["`hemo read <f> [--range] [--compact]`", "Read summary or compact range JSON (`--sheet`)"],
+      ["`hemo inspect / explain <f> <A1>`", "Cross-sheet precedents, dependents & error origin"],
+      ["`hemo mutate <f> --cmd / --stdin / --script`", "Atomic batch edit (revision-checked; `--force`)"],
+      ["`hemo capabilities`", "JSON manifest of all 48 functions & 32 commands"],
+      ["`hemo format <file>`", "Rewrite canonical `.hemo 1` with coalesced formats"]
     ]
   }
 ];
