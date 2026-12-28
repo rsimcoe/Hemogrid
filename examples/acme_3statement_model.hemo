@@ -1,0 +1,909 @@
+hemo 1
+sheet "Assumptions"
+
+A1: text "ACME CORPORATION"
+A2: text "Model Assumptions & Drivers"
+A3: text "(in thousands, except per share data)"
+A5: text "FORECAST OPERATING DRIVERS"
+A6: text "FY26E Revenue Growth"
+B6: number 0.18
+A7: text "FY27E Revenue Growth"
+B7: number 0.16
+A8: text "FY28E Revenue Growth"
+B8: number 0.14
+A9: text "FY29E Revenue Growth"
+B9: number 0.12
+A10: text "FY30E Revenue Growth"
+B10: number 0.1
+A12: text "MARGIN & COST DRIVERS"
+A13: text "Cost of Revenue % of Revenue"
+B13: number 0.28
+A14: text "R&D % of Revenue"
+B14: number 0.18
+A15: text "S&M % of Revenue"
+B15: number 0.22
+A16: text "G&A % of Revenue"
+B16: number 0.1
+A17: text "D&A % of Revenue"
+B17: number 0.05
+A18: text "CapEx % of Revenue"
+B18: number 0.06
+A20: text "WORKING CAPITAL DRIVERS"
+A21: text "Accounts Receivable % of Revenue"
+B21: number 0.14
+A22: text "Prepaid & Other % of Revenue"
+B22: number 0.03
+A23: text "Accounts Payable % of COGS"
+B23: number 0.15
+A24: text "Accrued Expenses % of OpEx"
+B24: number 0.12
+A26: text "TAX, DEBT & SHARE DATA"
+A27: text "Effective Tax Rate"
+B27: number 0.24
+A28: text "Interest Rate on Debt"
+B28: number 0.06
+A29: text "Annual Mandatory Debt Repayment"
+B29: number 5000
+A30: text "Diluted Shares Outstanding (000s)"
+B30: number 10000
+A31: text "FY24A Beginning Debt Balance"
+B31: number 65000
+A33: text "VALUATION DRIVERS"
+A34: text "WACC"
+B34: number 0.1
+A35: text "Terminal Growth Rate"
+B35: number 0.03
+A36: text "Base Period End Date"
+B36: formula "=DATE(2024,12,31)"
+A38: text "COLOR LEGEND"
+A39: text "Blue text = hardcoded input"
+A40: text "Green text = cross-sheet link"
+A41: text "Default text = same-sheet formula"
+A42: text "All figures in $ thousands unless noted"
+format A1:A2 bold
+format A1:D3 align:center-across
+format A3 italic
+format A5:B5 bold
+format A5:B5 border:bottom
+format A6:A10 indent:1
+format B6:B10 percent:1
+format B6:B10 fg:#60A5FA
+format A12:B12 bold
+format A12:B12 border:bottom
+format A13:A18 indent:1
+format B13:B18 percent:1
+format B13:B18 fg:#60A5FA
+format A20:B20 bold
+format A20:B20 border:bottom
+format A21:A24 indent:1
+format B21:B24 percent:1
+format B21:B24 fg:#60A5FA
+format A26:B26 bold
+format A26:B26 border:bottom
+format A27:A31 indent:1
+format B27:B28 percent:1
+format B27:B31 fg:#60A5FA
+format B29:B31 comma:0
+format A33:B33 bold
+format A33:B33 border:bottom
+format A34:A36 indent:1
+format B34:B35 percent:1
+format B34:B35 fg:#60A5FA
+format B36 date:iso
+format A38:B38 bold
+format A38:B38 border:bottom
+format A39 fg:#60A5FA
+format A39:A42 italic
+format A40 fg:#34D399
+width A 38
+width B 16
+width C 4
+width D 4
+
+sheet "IncomeStatement"
+
+A1: text "ACME CORPORATION"
+A2: text "Consolidated Statements of Operations"
+A3: text "(in thousands, except per share data)"
+B4: text "Actuals"
+D4: text "Forecast"
+A5: text "Year Ended December 31,"
+B5: formula "=DATE(2024,12,31)"
+C5: formula "=EOMONTH(B5,12)"
+D5: formula "=EOMONTH(C5,12)"
+E5: formula "=EOMONTH(D5,12)"
+F5: formula "=EOMONTH(E5,12)"
+G5: formula "=EOMONTH(F5,12)"
+H5: formula "=EOMONTH(G5,12)"
+A6: text "Revenue"
+B6: number 300000
+C6: number 350000
+D6: formula "=C6*(1+Assumptions!$B$6)"
+E6: formula "=D6*(1+Assumptions!$B$7)"
+F6: formula "=E6*(1+Assumptions!$B$8)"
+G6: formula "=F6*(1+Assumptions!$B$9)"
+H6: formula "=G6*(1+Assumptions!$B$10)"
+A7: text "YoY Growth %"
+C7: formula "=DIV(C6-B6,B6)"
+D7: formula "=DIV(D6-C6,C6)"
+E7: formula "=DIV(E6-D6,D6)"
+F7: formula "=DIV(F6-E6,E6)"
+G7: formula "=DIV(G6-F6,F6)"
+H7: formula "=DIV(H6-G6,G6)"
+A8: text "Cost of Revenue"
+B8: number 88000
+C8: number 100000
+D8: formula "=D6*Assumptions!$B$13"
+E8: formula "=E6*Assumptions!$B$13"
+F8: formula "=F6*Assumptions!$B$13"
+G8: formula "=G6*Assumptions!$B$13"
+H8: formula "=H6*Assumptions!$B$13"
+A9: text "Gross Profit"
+B9: formula "=B6-B8"
+C9: formula "=C6-C8"
+D9: formula "=D6-D8"
+E9: formula "=E6-E8"
+F9: formula "=F6-F8"
+G9: formula "=G6-G8"
+H9: formula "=H6-H8"
+A10: text "Gross Margin %"
+B10: formula "=DIV(B9,B6)"
+C10: formula "=DIV(C9,C6)"
+D10: formula "=DIV(D9,D6)"
+E10: formula "=DIV(E9,E6)"
+F10: formula "=DIV(F9,F6)"
+G10: formula "=DIV(G9,G6)"
+H10: formula "=DIV(H9,H6)"
+A11: text "Operating Expenses:"
+A12: text "Research & Development"
+B12: number 54000
+C12: number 63000
+D12: formula "=D6*Assumptions!$B$14"
+E12: formula "=E6*Assumptions!$B$14"
+F12: formula "=F6*Assumptions!$B$14"
+G12: formula "=G6*Assumptions!$B$14"
+H12: formula "=H6*Assumptions!$B$14"
+A13: text "Sales & Marketing"
+B13: number 66000
+C13: number 77000
+D13: formula "=D6*Assumptions!$B$15"
+E13: formula "=E6*Assumptions!$B$15"
+F13: formula "=F6*Assumptions!$B$15"
+G13: formula "=G6*Assumptions!$B$15"
+H13: formula "=H6*Assumptions!$B$15"
+A14: text "General & Administrative"
+B14: number 30000
+C14: number 35000
+D14: formula "=D6*Assumptions!$B$16"
+E14: formula "=E6*Assumptions!$B$16"
+F14: formula "=F6*Assumptions!$B$16"
+G14: formula "=G6*Assumptions!$B$16"
+H14: formula "=H6*Assumptions!$B$16"
+A15: text "Total Operating Expenses"
+B15: formula "=SUM(B12:B14)"
+C15: formula "=SUM(C12:C14)"
+D15: formula "=SUM(D12:D14)"
+E15: formula "=SUM(E12:E14)"
+F15: formula "=SUM(F12:F14)"
+G15: formula "=SUM(G12:G14)"
+H15: formula "=SUM(H12:H14)"
+A16: text "EBITDA"
+B16: formula "=B9-B15"
+C16: formula "=C9-C15"
+D16: formula "=D9-D15"
+E16: formula "=E9-E15"
+F16: formula "=F9-F15"
+G16: formula "=G9-G15"
+H16: formula "=H9-H15"
+A17: text "EBITDA Margin %"
+B17: formula "=DIV(B16,B6)"
+C17: formula "=DIV(C16,C6)"
+D17: formula "=DIV(D16,D6)"
+E17: formula "=DIV(E16,E6)"
+F17: formula "=DIV(F16,F6)"
+G17: formula "=DIV(G16,G6)"
+H17: formula "=DIV(H16,H6)"
+A18: text "Depreciation & Amortization"
+B18: number 15000
+C18: number 17500
+D18: formula "=D6*Assumptions!$B$17"
+E18: formula "=E6*Assumptions!$B$17"
+F18: formula "=F6*Assumptions!$B$17"
+G18: formula "=G6*Assumptions!$B$17"
+H18: formula "=H6*Assumptions!$B$17"
+A19: text "Operating Income (EBIT)"
+B19: formula "=B16-B18"
+C19: formula "=C16-C18"
+D19: formula "=D16-D18"
+E19: formula "=E16-E18"
+F19: formula "=F16-F18"
+G19: formula "=G16-G18"
+H19: formula "=H16-H18"
+A20: text "Operating Margin %"
+B20: formula "=DIV(B19,B6)"
+C20: formula "=DIV(C19,C6)"
+D20: formula "=DIV(D19,D6)"
+E20: formula "=DIV(E19,E6)"
+F20: formula "=DIV(F19,F6)"
+G20: formula "=DIV(G19,G6)"
+H20: formula "=DIV(H19,H6)"
+A21: text "Interest Expense"
+B21: formula "=Assumptions!$B$31*Assumptions!$B$28"
+C21: formula "=BalanceSheet!B20*Assumptions!$B$28"
+D21: formula "=BalanceSheet!C20*Assumptions!$B$28"
+E21: formula "=BalanceSheet!D20*Assumptions!$B$28"
+F21: formula "=BalanceSheet!E20*Assumptions!$B$28"
+G21: formula "=BalanceSheet!F20*Assumptions!$B$28"
+H21: formula "=BalanceSheet!G20*Assumptions!$B$28"
+A22: text "Income Before Taxes (EBT)"
+B22: formula "=B19-B21"
+C22: formula "=C19-C21"
+D22: formula "=D19-D21"
+E22: formula "=E19-E21"
+F22: formula "=F19-F21"
+G22: formula "=G19-G21"
+H22: formula "=H19-H21"
+A23: text "Income Tax Provision"
+B23: formula "=B22*Assumptions!$B$27"
+C23: formula "=C22*Assumptions!$B$27"
+D23: formula "=D22*Assumptions!$B$27"
+E23: formula "=E22*Assumptions!$B$27"
+F23: formula "=F22*Assumptions!$B$27"
+G23: formula "=G22*Assumptions!$B$27"
+H23: formula "=H22*Assumptions!$B$27"
+A24: text "Net Income"
+B24: formula "=B22-B23"
+C24: formula "=C22-C23"
+D24: formula "=D22-D23"
+E24: formula "=E22-E23"
+F24: formula "=F22-F23"
+G24: formula "=G22-G23"
+H24: formula "=H22-H23"
+A25: text "Net Margin %"
+B25: formula "=DIV(B24,B6)"
+C25: formula "=DIV(C24,C6)"
+D25: formula "=DIV(D24,D6)"
+E25: formula "=DIV(E24,E6)"
+F25: formula "=DIV(F24,F6)"
+G25: formula "=DIV(G24,G6)"
+H25: formula "=DIV(H24,H6)"
+A26: text "Diluted EPS ($)"
+B26: formula "=DIV(B24,Assumptions!$B$30)"
+C26: formula "=DIV(C24,Assumptions!$B$30)"
+D26: formula "=DIV(D24,Assumptions!$B$30)"
+E26: formula "=DIV(E24,Assumptions!$B$30)"
+F26: formula "=DIV(F24,Assumptions!$B$30)"
+G26: formula "=DIV(G24,Assumptions!$B$30)"
+H26: formula "=DIV(H24,Assumptions!$B$30)"
+format A1:A2 bold
+format A1:H3 align:center-across
+format A3 italic
+format B4:H4 align:center-across
+format B4:H5 bold
+format B4:H5 border:bottom
+format A5 bold
+format A5 border:bottom
+format B5:H5 date:my
+format B6:C6 fg:#60A5FA
+format B6:H6 accounting:0
+format D6:H6 fg:#34D399
+format C7:H7 percent:1
+format C7:H7 italic
+format B8:C8 fg:#60A5FA
+format B8:H9 comma:0
+format D8:H8 fg:#34D399
+format B9:H9 bold
+format B9:H9 border:subtotal
+format B10:H10 percent:1
+format B10:H10 italic
+format A12:A14 indent:1
+format B12:C14 fg:#60A5FA
+format B12:H16 comma:0
+format D12:H14 fg:#34D399
+format B15:H16 border:subtotal
+format B16:H16 bold
+format B17:H17 percent:1
+format B17:H17 italic
+format A18 indent:1
+format B18:C18 fg:#60A5FA
+format B18:H19 comma:0
+format D18:H18 fg:#34D399
+format B19:H19 bold
+format B19:H19 border:subtotal
+format B20:H20 percent:1
+format B20:H20 italic
+format B21:H21 fg:#34D399
+format B21:H23 comma:0
+format B22:H22 border:subtotal
+format B23:H23 fg:#34D399
+format B24:H24 accounting:0
+format B24:H24 bold
+format B24:H24 border:total
+format B25:H25 percent:1
+format B25:H25 italic
+format B26:H26 accounting
+format B26:H26 fg:#34D399
+width A 38
+width B 13
+width C 13
+width D 13
+width E 13
+width F 13
+width G 13
+width H 13
+
+sheet "BalanceSheet"
+
+A1: text "ACME CORPORATION"
+A2: text "Consolidated Balance Sheets"
+A3: text "(in thousands)"
+B4: text "Actuals"
+D4: text "Forecast"
+A5: text "As of December 31,"
+B5: formula "=IncomeStatement!B5"
+C5: formula "=IncomeStatement!C5"
+D5: formula "=IncomeStatement!D5"
+E5: formula "=IncomeStatement!E5"
+F5: formula "=IncomeStatement!F5"
+G5: formula "=IncomeStatement!G5"
+H5: formula "=IncomeStatement!H5"
+A6: text "ASSETS"
+A7: text "Current Assets:"
+A8: text "Cash & Cash Equivalents"
+B8: number 80000
+C8: formula "=CashFlow!C25"
+D8: formula "=CashFlow!D25"
+E8: formula "=CashFlow!E25"
+F8: formula "=CashFlow!F25"
+G8: formula "=CashFlow!G25"
+H8: formula "=CashFlow!H25"
+A9: text "Accounts Receivable"
+B9: number 42000
+C9: number 49000
+D9: formula "=IncomeStatement!D6*Assumptions!$B$21"
+E9: formula "=IncomeStatement!E6*Assumptions!$B$21"
+F9: formula "=IncomeStatement!F6*Assumptions!$B$21"
+G9: formula "=IncomeStatement!G6*Assumptions!$B$21"
+H9: formula "=IncomeStatement!H6*Assumptions!$B$21"
+A10: text "Prepaid & Other Current Assets"
+B10: number 9000
+C10: number 10500
+D10: formula "=IncomeStatement!D6*Assumptions!$B$22"
+E10: formula "=IncomeStatement!E6*Assumptions!$B$22"
+F10: formula "=IncomeStatement!F6*Assumptions!$B$22"
+G10: formula "=IncomeStatement!G6*Assumptions!$B$22"
+H10: formula "=IncomeStatement!H6*Assumptions!$B$22"
+A11: text "Total Current Assets"
+B11: formula "=SUM(B8:B10)"
+C11: formula "=SUM(C8:C10)"
+D11: formula "=SUM(D8:D10)"
+E11: formula "=SUM(E8:E10)"
+F11: formula "=SUM(F8:F10)"
+G11: formula "=SUM(G8:G10)"
+H11: formula "=SUM(H8:H10)"
+A12: text "Property, Plant & Equipment, net"
+B12: number 60000
+C12: formula "=B12-CashFlow!C16-IncomeStatement!C18"
+D12: formula "=C12-CashFlow!D16-IncomeStatement!D18"
+E12: formula "=D12-CashFlow!E16-IncomeStatement!E18"
+F12: formula "=E12-CashFlow!F16-IncomeStatement!F18"
+G12: formula "=F12-CashFlow!G16-IncomeStatement!G18"
+H12: formula "=G12-CashFlow!H16-IncomeStatement!H18"
+A13: text "Total Assets"
+B13: formula "=B11+B12"
+C13: formula "=C11+C12"
+D13: formula "=D11+D12"
+E13: formula "=E11+E12"
+F13: formula "=F11+F12"
+G13: formula "=G11+G12"
+H13: formula "=H11+H12"
+A15: text "LIABILITIES & STOCKHOLDERS' EQUITY"
+A16: text "Current Liabilities:"
+A17: text "Accounts Payable"
+B17: number 13200
+C17: number 15000
+D17: formula "=IncomeStatement!D8*Assumptions!$B$23"
+E17: formula "=IncomeStatement!E8*Assumptions!$B$23"
+F17: formula "=IncomeStatement!F8*Assumptions!$B$23"
+G17: formula "=IncomeStatement!G8*Assumptions!$B$23"
+H17: formula "=IncomeStatement!H8*Assumptions!$B$23"
+A18: text "Accrued Expenses"
+B18: number 18000
+C18: number 21000
+D18: formula "=IncomeStatement!D15*Assumptions!$B$24"
+E18: formula "=IncomeStatement!E15*Assumptions!$B$24"
+F18: formula "=IncomeStatement!F15*Assumptions!$B$24"
+G18: formula "=IncomeStatement!G15*Assumptions!$B$24"
+H18: formula "=IncomeStatement!H15*Assumptions!$B$24"
+A19: text "Total Current Liabilities"
+B19: formula "=SUM(B17:B18)"
+C19: formula "=SUM(C17:C18)"
+D19: formula "=SUM(D17:D18)"
+E19: formula "=SUM(E17:E18)"
+F19: formula "=SUM(F17:F18)"
+G19: formula "=SUM(G17:G18)"
+H19: formula "=SUM(H17:H18)"
+A20: text "Long-Term Debt"
+B20: number 60000
+C20: formula "=B20+CashFlow!C20"
+D20: formula "=C20+CashFlow!D20"
+E20: formula "=D20+CashFlow!E20"
+F20: formula "=E20+CashFlow!F20"
+G20: formula "=F20+CashFlow!G20"
+H20: formula "=G20+CashFlow!H20"
+A21: text "Total Liabilities"
+B21: formula "=B19+B20"
+C21: formula "=C19+C20"
+D21: formula "=D19+D20"
+E21: formula "=E19+E20"
+F21: formula "=F19+F20"
+G21: formula "=G19+G20"
+H21: formula "=H19+H20"
+A22: text "Stockholders' Equity:"
+A23: text "Common Stock & APIC"
+B23: number 50000
+C23: formula "=$B$23"
+D23: formula "=$B$23"
+E23: formula "=$B$23"
+F23: formula "=$B$23"
+G23: formula "=$B$23"
+H23: formula "=$B$23"
+A24: text "Retained Earnings"
+B24: number 49800
+C24: formula "=B24+IncomeStatement!C24"
+D24: formula "=C24+IncomeStatement!D24"
+E24: formula "=D24+IncomeStatement!E24"
+F24: formula "=E24+IncomeStatement!F24"
+G24: formula "=F24+IncomeStatement!G24"
+H24: formula "=G24+IncomeStatement!H24"
+A25: text "Total Stockholders' Equity"
+B25: formula "=B23+B24"
+C25: formula "=C23+C24"
+D25: formula "=D23+D24"
+E25: formula "=E23+E24"
+F25: formula "=F23+F24"
+G25: formula "=G23+G24"
+H25: formula "=H23+H24"
+A26: text "Total Liabilities & Equity"
+B26: formula "=B21+B25"
+C26: formula "=C21+C25"
+D26: formula "=D21+D25"
+E26: formula "=E21+E25"
+F26: formula "=F21+F25"
+G26: formula "=G21+G25"
+H26: formula "=H21+H25"
+A28: text "Balance Sheet Check"
+B28: formula "=ROUND(B13-B26,4)"
+C28: formula "=ROUND(C13-C26,4)"
+D28: formula "=ROUND(D13-D26,4)"
+E28: formula "=ROUND(E13-E26,4)"
+F28: formula "=ROUND(F13-F26,4)"
+G28: formula "=ROUND(G13-G26,4)"
+H28: formula "=ROUND(H13-H26,4)"
+format A1:A2 bold
+format A1:H3 align:center-across
+format A3 italic
+format B4:H4 align:center-across
+format B4:H5 bold
+format B4:H5 border:bottom
+format A5 border:bottom
+format A5:A6 bold
+format B5:H5 date:my
+format B5:H5 fg:#34D399
+format B8:B10 fg:#60A5FA
+format B8:H12 comma:0
+format C8:H8 fg:#34D399
+format C9:C10 fg:#60A5FA
+format D9:H10 fg:#34D399
+format B11:H11 bold
+format B11:H11 border:subtotal
+format B12 fg:#60A5FA
+format C12:H12 fg:#34D399
+format B13:H13 accounting:0
+format B13:H13 bold
+format B13:H13 border:total
+format A15 bold
+format B17:C18 fg:#60A5FA
+format B17:H21 comma:0
+format D17:H18 fg:#34D399
+format B19:H19 bold
+format B19:H19 border:subtotal
+format B20 fg:#60A5FA
+format C20:H20 fg:#34D399
+format B21:H21 bold
+format B21:H21 border:subtotal
+format B23:B24 fg:#60A5FA
+format B23:H25 comma:0
+format C24:H24 fg:#34D399
+format B25:H25 border:subtotal
+format B25:H26 bold
+format B26:H26 accounting:0
+format B26:H26 border:total
+format A28:H28 bold
+format B28:H28 accounting:0
+width A 40
+width B 13
+width C 13
+width D 13
+width E 13
+width F 13
+width G 13
+width H 13
+
+sheet "CashFlow"
+
+A1: text "ACME CORPORATION"
+A2: text "Consolidated Statements of Cash Flows"
+A3: text "(in thousands)"
+C4: text "Actuals"
+D4: text "Forecast"
+A5: text "Year Ended December 31,"
+C5: formula "=IncomeStatement!C5"
+D5: formula "=IncomeStatement!D5"
+E5: formula "=IncomeStatement!E5"
+F5: formula "=IncomeStatement!F5"
+G5: formula "=IncomeStatement!G5"
+H5: formula "=IncomeStatement!H5"
+A6: text "Cash Flows from Operating Activities:"
+A7: text "Net Income"
+C7: formula "=IncomeStatement!C24"
+D7: formula "=IncomeStatement!D24"
+E7: formula "=IncomeStatement!E24"
+F7: formula "=IncomeStatement!F24"
+G7: formula "=IncomeStatement!G24"
+H7: formula "=IncomeStatement!H24"
+A8: text "Depreciation & Amortization"
+C8: formula "=IncomeStatement!C18"
+D8: formula "=IncomeStatement!D18"
+E8: formula "=IncomeStatement!E18"
+F8: formula "=IncomeStatement!F18"
+G8: formula "=IncomeStatement!G18"
+H8: formula "=IncomeStatement!H18"
+A9: text "Change in Accounts Receivable"
+C9: formula "=-(BalanceSheet!C9-BalanceSheet!B9)"
+D9: formula "=-(BalanceSheet!D9-BalanceSheet!C9)"
+E9: formula "=-(BalanceSheet!E9-BalanceSheet!D9)"
+F9: formula "=-(BalanceSheet!F9-BalanceSheet!E9)"
+G9: formula "=-(BalanceSheet!G9-BalanceSheet!F9)"
+H9: formula "=-(BalanceSheet!H9-BalanceSheet!G9)"
+A10: text "Change in Prepaid & Other"
+C10: formula "=-(BalanceSheet!C10-BalanceSheet!B10)"
+D10: formula "=-(BalanceSheet!D10-BalanceSheet!C10)"
+E10: formula "=-(BalanceSheet!E10-BalanceSheet!D10)"
+F10: formula "=-(BalanceSheet!F10-BalanceSheet!E10)"
+G10: formula "=-(BalanceSheet!G10-BalanceSheet!F10)"
+H10: formula "=-(BalanceSheet!H10-BalanceSheet!G10)"
+A11: text "Change in Accounts Payable"
+C11: formula "=BalanceSheet!C17-BalanceSheet!B17"
+D11: formula "=BalanceSheet!D17-BalanceSheet!C17"
+E11: formula "=BalanceSheet!E17-BalanceSheet!D17"
+F11: formula "=BalanceSheet!F17-BalanceSheet!E17"
+G11: formula "=BalanceSheet!G17-BalanceSheet!F17"
+H11: formula "=BalanceSheet!H17-BalanceSheet!G17"
+A12: text "Change in Accrued Expenses"
+C12: formula "=BalanceSheet!C18-BalanceSheet!B18"
+D12: formula "=BalanceSheet!D18-BalanceSheet!C18"
+E12: formula "=BalanceSheet!E18-BalanceSheet!D18"
+F12: formula "=BalanceSheet!F18-BalanceSheet!E18"
+G12: formula "=BalanceSheet!G18-BalanceSheet!F18"
+H12: formula "=BalanceSheet!H18-BalanceSheet!G18"
+A13: text "Cash Flow from Operations (CFO)"
+C13: formula "=SUM(C7:C12)"
+D13: formula "=SUM(D7:D12)"
+E13: formula "=SUM(E7:E12)"
+F13: formula "=SUM(F7:F12)"
+G13: formula "=SUM(G7:G12)"
+H13: formula "=SUM(H7:H12)"
+A15: text "Cash Flows from Investing Activities:"
+A16: text "Capital Expenditures"
+C16: formula "=-(IncomeStatement!C6*Assumptions!$B$18)"
+D16: formula "=-(IncomeStatement!D6*Assumptions!$B$18)"
+E16: formula "=-(IncomeStatement!E6*Assumptions!$B$18)"
+F16: formula "=-(IncomeStatement!F6*Assumptions!$B$18)"
+G16: formula "=-(IncomeStatement!G6*Assumptions!$B$18)"
+H16: formula "=-(IncomeStatement!H6*Assumptions!$B$18)"
+A17: text "Cash Flow from Investing (CFI)"
+C17: formula "=C16"
+D17: formula "=D16"
+E17: formula "=E16"
+F17: formula "=F16"
+G17: formula "=G16"
+H17: formula "=H16"
+A19: text "Cash Flows from Financing Activities:"
+A20: text "Debt Issuance / (Repayment)"
+C20: formula "=-Assumptions!$B$29"
+D20: formula "=-Assumptions!$B$29"
+E20: formula "=-Assumptions!$B$29"
+F20: formula "=-Assumptions!$B$29"
+G20: formula "=-Assumptions!$B$29"
+H20: formula "=-Assumptions!$B$29"
+A21: text "Cash Flow from Financing (CFF)"
+C21: formula "=C20"
+D21: formula "=D20"
+E21: formula "=E20"
+F21: formula "=F20"
+G21: formula "=G20"
+H21: formula "=H20"
+A23: text "Net Change in Cash"
+C23: formula "=C13+C17+C21"
+D23: formula "=D13+D17+D21"
+E23: formula "=E13+E17+E21"
+F23: formula "=F13+F17+F21"
+G23: formula "=G13+G17+G21"
+H23: formula "=H13+H17+H21"
+A24: text "Beginning Cash"
+C24: formula "=BalanceSheet!B8"
+D24: formula "=C25"
+E24: formula "=D25"
+F24: formula "=E25"
+G24: formula "=F25"
+H24: formula "=G25"
+A25: text "Ending Cash"
+C25: formula "=C24+C23"
+D25: formula "=D24+D23"
+E25: formula "=E24+E23"
+F25: formula "=F24+F23"
+G25: formula "=G24+G23"
+H25: formula "=H24+H23"
+format A1:A2 bold
+format A1:H3 align:center-across
+format A3 italic
+format C4:H4 align:center-across
+format C4:H5 bold
+format C4:H5 border:bottom
+format A5:B5 border:bottom
+format A5:A6 bold
+format C5:H5 date:my
+format C5:H5 fg:#34D399
+format C7:H12 fg:#34D399
+format C7:H13 comma:0
+format C13:H13 bold
+format C13:H13 border:subtotal
+format A15 bold
+format C16:H16 fg:#34D399
+format C16:H17 comma:0
+format C17:H17 bold
+format C17:H17 border:subtotal
+format A19 bold
+format C20:H20 fg:#34D399
+format C20:H21 comma:0
+format C21:H21 bold
+format C21:H21 border:subtotal
+format C23:H24 comma:0
+format C24 fg:#34D399
+format C25:H25 accounting:0
+format C25:H25 bold
+format C25:H25 border:total
+width A 40
+width B 4
+width C 14
+width D 14
+width E 14
+width F 14
+width G 14
+width H 14
+
+sheet "DCF"
+
+A1: text "ACME CORPORATION"
+A2: text "Discounted Cash Flow Valuation & Sensitivity"
+A3: text "(in thousands, except per share data)"
+D4: text "Forecast"
+A5: text "Fiscal Year Ended December 31,"
+D5: formula "=IncomeStatement!D5"
+E5: formula "=IncomeStatement!E5"
+F5: formula "=IncomeStatement!F5"
+G5: formula "=IncomeStatement!G5"
+H5: formula "=IncomeStatement!H5"
+A6: text "Unlevered Free Cash Flow:"
+A7: text "EBIT"
+D7: formula "=IncomeStatement!D19"
+E7: formula "=IncomeStatement!E19"
+F7: formula "=IncomeStatement!F19"
+G7: formula "=IncomeStatement!G19"
+H7: formula "=IncomeStatement!H19"
+A8: text "Less: Cash Taxes"
+D8: formula "=-D7*Assumptions!$B$27"
+E8: formula "=-E7*Assumptions!$B$27"
+F8: formula "=-F7*Assumptions!$B$27"
+G8: formula "=-G7*Assumptions!$B$27"
+H8: formula "=-H7*Assumptions!$B$27"
+A9: text "NOPAT"
+D9: formula "=D7+D8"
+E9: formula "=E7+E8"
+F9: formula "=F7+F8"
+G9: formula "=G7+G8"
+H9: formula "=H7+H8"
+A10: text "Plus: Depreciation & Amortization"
+D10: formula "=IncomeStatement!D18"
+E10: formula "=IncomeStatement!E18"
+F10: formula "=IncomeStatement!F18"
+G10: formula "=IncomeStatement!G18"
+H10: formula "=IncomeStatement!H18"
+A11: text "Less: Capital Expenditures"
+D11: formula "=CashFlow!D16"
+E11: formula "=CashFlow!E16"
+F11: formula "=CashFlow!F16"
+G11: formula "=CashFlow!G16"
+H11: formula "=CashFlow!H16"
+A12: text "Less: Change in Net Working Capital"
+D12: formula "=-((BalanceSheet!D9+BalanceSheet!D10-BalanceSheet!D17-BalanceSheet!D18)-(BalanceSheet!C9+BalanceSheet!C10-BalanceSheet!C17-BalanceSheet!C18))"
+E12: formula "=-((BalanceSheet!E9+BalanceSheet!E10-BalanceSheet!E17-BalanceSheet!E18)-(BalanceSheet!D9+BalanceSheet!D10-BalanceSheet!D17-BalanceSheet!D18))"
+F12: formula "=-((BalanceSheet!F9+BalanceSheet!F10-BalanceSheet!F17-BalanceSheet!F18)-(BalanceSheet!E9+BalanceSheet!E10-BalanceSheet!E17-BalanceSheet!E18))"
+G12: formula "=-((BalanceSheet!G9+BalanceSheet!G10-BalanceSheet!G17-BalanceSheet!G18)-(BalanceSheet!F9+BalanceSheet!F10-BalanceSheet!F17-BalanceSheet!F18))"
+H12: formula "=-((BalanceSheet!H9+BalanceSheet!H10-BalanceSheet!H17-BalanceSheet!H18)-(BalanceSheet!G9+BalanceSheet!G10-BalanceSheet!G17-BalanceSheet!G18))"
+A13: text "Unlevered Free Cash Flow (UFCF)"
+D13: formula "=D9+D10+D11+D12"
+E13: formula "=E9+E10+E11+E12"
+F13: formula "=F9+F10+F11+F12"
+G13: formula "=G9+G10+G11+G12"
+H13: formula "=H9+H10+H11+H12"
+A14: text "Discount Factor"
+D14: formula "=1/(1+Assumptions!$B$34)^1"
+E14: formula "=1/(1+Assumptions!$B$34)^2"
+F14: formula "=1/(1+Assumptions!$B$34)^3"
+G14: formula "=1/(1+Assumptions!$B$34)^4"
+H14: formula "=1/(1+Assumptions!$B$34)^5"
+A15: text "PV of UFCF"
+D15: formula "=D13*D14"
+E15: formula "=E13*E14"
+F15: formula "=F13*F14"
+G15: formula "=G13*G14"
+H15: formula "=H13*H14"
+A17: text "Valuation Bridge"
+A18: text "Sum of PV of UFCF"
+B18: formula "=NPV(Assumptions!$B$34,D13:H13)"
+A19: text "Terminal Value (Gordon Growth)"
+B19: formula "=H13*(1+Assumptions!$B$35)/(Assumptions!$B$34-Assumptions!$B$35)"
+A20: text "PV of Terminal Value"
+B20: formula "=B19/(1+Assumptions!$B$34)^5"
+A21: text "Implied Enterprise Value"
+B21: formula "=B18+B20"
+A22: text "Less: Total Debt (FY25A)"
+B22: formula "=-BalanceSheet!C20"
+A23: text "Plus: Cash & Equivalents (FY25A)"
+B23: formula "=BalanceSheet!C8"
+A24: text "Implied Equity Value"
+B24: formula "=B21+B22+B23"
+A25: text "Diluted Shares Outstanding (000s)"
+B25: formula "=Assumptions!$B$30"
+A26: text "Implied Share Price ($)"
+B26: formula "=DIV(B24,B25)"
+A28: text "Sensitivity: Implied Share Price ($)"
+B29: text "TGR / WACC"
+C29: number 0.08
+D29: number 0.09
+E29: number 0.1
+F29: number 0.11
+G29: number 0.12
+B30: number 0.02
+C30: formula "=DIV(NPV(C$29,$D$13:$H$13)+DIV($H$13*(1+$B30),C$29-$B30,0)/(1+C$29)^5+$B$22+$B$23,$B$25)"
+D30: formula "=DIV(NPV(D$29,$D$13:$H$13)+DIV($H$13*(1+$B30),D$29-$B30,0)/(1+D$29)^5+$B$22+$B$23,$B$25)"
+E30: formula "=DIV(NPV(E$29,$D$13:$H$13)+DIV($H$13*(1+$B30),E$29-$B30,0)/(1+E$29)^5+$B$22+$B$23,$B$25)"
+F30: formula "=DIV(NPV(F$29,$D$13:$H$13)+DIV($H$13*(1+$B30),F$29-$B30,0)/(1+F$29)^5+$B$22+$B$23,$B$25)"
+G30: formula "=DIV(NPV(G$29,$D$13:$H$13)+DIV($H$13*(1+$B30),G$29-$B30,0)/(1+G$29)^5+$B$22+$B$23,$B$25)"
+B31: number 0.025
+C31: formula "=DIV(NPV(C$29,$D$13:$H$13)+DIV($H$13*(1+$B31),C$29-$B31,0)/(1+C$29)^5+$B$22+$B$23,$B$25)"
+D31: formula "=DIV(NPV(D$29,$D$13:$H$13)+DIV($H$13*(1+$B31),D$29-$B31,0)/(1+D$29)^5+$B$22+$B$23,$B$25)"
+E31: formula "=DIV(NPV(E$29,$D$13:$H$13)+DIV($H$13*(1+$B31),E$29-$B31,0)/(1+E$29)^5+$B$22+$B$23,$B$25)"
+F31: formula "=DIV(NPV(F$29,$D$13:$H$13)+DIV($H$13*(1+$B31),F$29-$B31,0)/(1+F$29)^5+$B$22+$B$23,$B$25)"
+G31: formula "=DIV(NPV(G$29,$D$13:$H$13)+DIV($H$13*(1+$B31),G$29-$B31,0)/(1+G$29)^5+$B$22+$B$23,$B$25)"
+B32: number 0.03
+C32: formula "=DIV(NPV(C$29,$D$13:$H$13)+DIV($H$13*(1+$B32),C$29-$B32,0)/(1+C$29)^5+$B$22+$B$23,$B$25)"
+D32: formula "=DIV(NPV(D$29,$D$13:$H$13)+DIV($H$13*(1+$B32),D$29-$B32,0)/(1+D$29)^5+$B$22+$B$23,$B$25)"
+E32: formula "=DIV(NPV(E$29,$D$13:$H$13)+DIV($H$13*(1+$B32),E$29-$B32,0)/(1+E$29)^5+$B$22+$B$23,$B$25)"
+F32: formula "=DIV(NPV(F$29,$D$13:$H$13)+DIV($H$13*(1+$B32),F$29-$B32,0)/(1+F$29)^5+$B$22+$B$23,$B$25)"
+G32: formula "=DIV(NPV(G$29,$D$13:$H$13)+DIV($H$13*(1+$B32),G$29-$B32,0)/(1+G$29)^5+$B$22+$B$23,$B$25)"
+B33: number 0.035
+C33: formula "=DIV(NPV(C$29,$D$13:$H$13)+DIV($H$13*(1+$B33),C$29-$B33,0)/(1+C$29)^5+$B$22+$B$23,$B$25)"
+D33: formula "=DIV(NPV(D$29,$D$13:$H$13)+DIV($H$13*(1+$B33),D$29-$B33,0)/(1+D$29)^5+$B$22+$B$23,$B$25)"
+E33: formula "=DIV(NPV(E$29,$D$13:$H$13)+DIV($H$13*(1+$B33),E$29-$B33,0)/(1+E$29)^5+$B$22+$B$23,$B$25)"
+F33: formula "=DIV(NPV(F$29,$D$13:$H$13)+DIV($H$13*(1+$B33),F$29-$B33,0)/(1+F$29)^5+$B$22+$B$23,$B$25)"
+G33: formula "=DIV(NPV(G$29,$D$13:$H$13)+DIV($H$13*(1+$B33),G$29-$B33,0)/(1+G$29)^5+$B$22+$B$23,$B$25)"
+B34: number 0.04
+C34: formula "=DIV(NPV(C$29,$D$13:$H$13)+DIV($H$13*(1+$B34),C$29-$B34,0)/(1+C$29)^5+$B$22+$B$23,$B$25)"
+D34: formula "=DIV(NPV(D$29,$D$13:$H$13)+DIV($H$13*(1+$B34),D$29-$B34,0)/(1+D$29)^5+$B$22+$B$23,$B$25)"
+E34: formula "=DIV(NPV(E$29,$D$13:$H$13)+DIV($H$13*(1+$B34),E$29-$B34,0)/(1+E$29)^5+$B$22+$B$23,$B$25)"
+F34: formula "=DIV(NPV(F$29,$D$13:$H$13)+DIV($H$13*(1+$B34),F$29-$B34,0)/(1+F$29)^5+$B$22+$B$23,$B$25)"
+G34: formula "=DIV(NPV(G$29,$D$13:$H$13)+DIV($H$13*(1+$B34),G$29-$B34,0)/(1+G$29)^5+$B$22+$B$23,$B$25)"
+A37: text "KPI"
+B37: formula "=IncomeStatement!C5"
+C37: formula "=IncomeStatement!D5"
+D37: formula "=IncomeStatement!E5"
+E37: formula "=IncomeStatement!F5"
+F37: formula "=IncomeStatement!G5"
+G37: formula "=IncomeStatement!H5"
+A38: text "Revenue"
+B38: formula "=IncomeStatement!C6"
+C38: formula "=XLOOKUP(C$37,IncomeStatement!$D$5:$H$5,IncomeStatement!$D$6:$H$6)"
+D38: formula "=XLOOKUP(D$37,IncomeStatement!$D$5:$H$5,IncomeStatement!$D$6:$H$6)"
+E38: formula "=XLOOKUP(E$37,IncomeStatement!$D$5:$H$5,IncomeStatement!$D$6:$H$6)"
+F38: formula "=XLOOKUP(F$37,IncomeStatement!$D$5:$H$5,IncomeStatement!$D$6:$H$6)"
+G38: formula "=XLOOKUP(G$37,IncomeStatement!$D$5:$H$5,IncomeStatement!$D$6:$H$6)"
+A39: text "EBITDA"
+B39: formula "=IncomeStatement!C16"
+C39: formula "=INDEX(IncomeStatement!$D$16:$H$16,MATCH(C$37,IncomeStatement!$D$5:$H$5,0))"
+D39: formula "=INDEX(IncomeStatement!$D$16:$H$16,MATCH(D$37,IncomeStatement!$D$5:$H$5,0))"
+E39: formula "=INDEX(IncomeStatement!$D$16:$H$16,MATCH(E$37,IncomeStatement!$D$5:$H$5,0))"
+F39: formula "=INDEX(IncomeStatement!$D$16:$H$16,MATCH(F$37,IncomeStatement!$D$5:$H$5,0))"
+G39: formula "=INDEX(IncomeStatement!$D$16:$H$16,MATCH(G$37,IncomeStatement!$D$5:$H$5,0))"
+A40: text "Net Income"
+B40: formula "=IncomeStatement!C24"
+C40: formula "=INDEX(IncomeStatement!$D$24:$H$24,MATCH(C$37,IncomeStatement!$D$5:$H$5,0))"
+D40: formula "=INDEX(IncomeStatement!$D$24:$H$24,MATCH(D$37,IncomeStatement!$D$5:$H$5,0))"
+E40: formula "=INDEX(IncomeStatement!$D$24:$H$24,MATCH(E$37,IncomeStatement!$D$5:$H$5,0))"
+F40: formula "=INDEX(IncomeStatement!$D$24:$H$24,MATCH(F$37,IncomeStatement!$D$5:$H$5,0))"
+G40: formula "=INDEX(IncomeStatement!$D$24:$H$24,MATCH(G$37,IncomeStatement!$D$5:$H$5,0))"
+A41: text "Implied Share Price ($, current)"
+B41: formula "=XLOOKUP(\"Implied Share Price ($)\",$A$18:$A$26,$B$18:$B$26)"
+A43: text "Model Notes"
+A44: text "Blue = hardcoded input; green = cross-sheet link; default = same-sheet formula."
+A45: text "All figures in $ thousands, except per share data."
+format A1:A2 bold
+format A1:H3 align:center-across
+format A3 italic
+format D4:H4 align:center-across
+format D4:H5 bold
+format D4:H5 border:bottom
+format A5:C5 border:bottom
+format A5:A6 bold
+format D5:H5 date:my
+format D5:H5 fg:#34D399
+format D7:H8 fg:#34D399
+format D7:H13 comma:0
+format D10:H12 fg:#34D399
+format D13:H13 bold
+format D13:H13 border:subtotal
+format D14:H14 number:3
+format D14:H14 fg:#34D399
+format D15:H15 comma:0
+format A17:B17 bold
+format A17:B17 border:bottom
+format B18:B20 comma:0
+format B18:B20 fg:#34D399
+format B21 accounting:0
+format B21 bold
+format B21 border:total
+format B22:B23 comma:0
+format B22:B23 fg:#34D399
+format B24 accounting:0
+format B24 bold
+format B24 border:subtotal
+format B25 comma:0
+format B25 fg:#34D399
+format B26 accounting
+format B26 bold
+format B26 border:total
+format A28:G28 bold
+format A28:G28 border:bottom
+format B29:G29 bold
+format B29:G29 align:center
+format B29:G29 border:subtotal
+format C29:G29 percent:1
+format C29:G29 fg:#60A5FA
+format B30:B34 percent:1
+format B30:B34 bold
+format B30:B34 align:center
+format B30:B34 border:subtotal
+format B30:B34 fg:#60A5FA
+format C30:G34 accounting
+format A37:G37 bold
+format A37:G37 border:bottom
+format B37:G37 date:my
+format B37:G40 fg:#34D399
+format B38:G38 accounting:0
+format B39:G39 comma:0
+format B40:G40 accounting:0
+format B41 accounting
+format B41 bold
+format A43:G43 bold
+format A43:G43 border:bottom
+format A44:A45 italic
+width A 40
+width B 13
+width C 13
+width D 13
+width E 13
+width F 13
+width G 13
+width H 13
