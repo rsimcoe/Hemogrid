@@ -11,7 +11,16 @@ The UI, command layer, engine and CLI all dispatch through one command registry 
 
 ## Build and test
 
-On this machine Blood 0.0.19 is installed inside WSL Ubuntu (`~/.blood/bin/blood`), not on the Windows PATH. Run commands from the repository root through WSL. Because `.blood/pkgs` lives on the Windows DrvFs mount where mode bits break package verification, bind-mount a Linux-side package directory before running Blood:
+With a Windows-native Blood 0.0.19 toolchain (`blood.exe` on PATH, in `BLOOD_EXE`, or at `%USERPROFILE%\blood-win\blood.exe`), run from the repository root:
+
+```powershell
+blood.exe check                                            # ok: check
+blood.exe lint                                             # ok: 0 lint findings
+blood.exe test                                             # 0 failed, 0 skipped
+blood.exe build cli.main -o hemo.exe --release --opt 3 --lto thin
+```
+
+For Linux/WSL Blood 0.0.19 builds (when `.blood/pkgs` sits on a Windows DrvFs mount, bind-mount a Linux-side package directory first):
 
 ```bash
 wsl -d Ubuntu -e bash -lc '
@@ -22,23 +31,21 @@ blood pkg fetch            # first run / after package.lock changes
 blood check                # ok: check
 blood lint                 # ok: 0 lint findings
 blood test                 # 0 failed, 0 skipped
-blood build cli.main -o hemo
+blood build cli.main -o hemo --release --opt 3 --lto thin
 '
 ```
 
 Notes:
 
-- The bind mount does not survive a WSL restart; include the `mount --bind` and `blood pkg fetch` step in each new WSL invocation. `.blood/` is git-ignored and is never committed.
-- Plain `blood build` also exits 0 and produces the default artifact `cli` (the manifest entry is `cli.main`). Use `-o hemo` to name the executable `hemo`.
-- Native UI build: the same `blood build cli.main -o hemo` compiles the desktop window shell. Launch it with `./hemo ui` or `./hemo ui budget.grid` (requires a display/WSLg). All other invocations are headless CLI commands.
-- **Windows-native note:** a Windows-native Blood 0.0.19 installation is not present on this machine, so Windows-native execution was not verified here. With a native Blood toolchain, the equivalent commands are `blood check`, `blood test`, `blood build cli.main -o hemo.exe`, `.\hemo.exe check ...`, and `.\hemo.exe ui [file]` from the repository root.
+- Plain `blood build` also exits 0 and produces the default artifact `cli` (the manifest entry is `cli.main`). Use `-o hemo.exe` (or `-o hemo`) to name the executable.
+- Native UI build: the same binary compiles both the headless CLI and the desktop window shell. Launch the GUI with `.\hemo.exe ui` or `.\hemo.exe ui examples\acme_3statement_model.grid`. All other invocations are headless CLI commands.
 
 ## Windows Desktop Launch & File Association
 
-Build both `hemo.exe` and `Hemogrid.exe` (the native GUI launcher with the embedded Hemogrid icon) in one step:
+Build both `hemo.exe` and `Hemogrid.exe` (the native GUI launcher with the embedded Hemogrid icon) in one step (pass `-Release` for optimized `--release --opt 3 --lto thin` builds):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1
+powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Release
 ```
 
 Double-click `Hemogrid.exe` to open Hemogrid. It is a GUI-subsystem executable, so no PowerShell window appears; it starts `hemo.exe ui` hidden and forwards an optional `.grid` file path, so double-clicking `budget.grid` (once associated) opens that workbook.
@@ -82,9 +89,7 @@ B5: number 0.2
 A6: text "With tax"
 B6: formula "=B4*(1+B5)"
 format A1 bold
-format B2 currency
-format B3 currency
-format B4 currency
+format B2:B4 currency
 format B6 currency
 width A 24
 height 1 30
@@ -160,7 +165,7 @@ Hemogrid has five modes: **Normal** (initial), **Insert**, **Visual**, **Command
 - **Search:** `/` searches displayed values and formula sources; `Enter` jumps to the first match; `n`/`N` cycle matches; `Esc`/`Ctrl+c` cancels.
 - **Help drawer:** `?` opens the multi-column Key Reference drawer over the grid, with `NAVIGATION`, `EDITING & VISUAL`, `SHEETS & VIEW` and `COMMANDS & MODES` columns, an opaque panel background, a filter box, a live match counter (`shown / total`) and `Ctrl+O`/`Ctrl+F`/`Esc` hints in the header. Typing filters entries live; `Backspace` edits the filter; `Esc`/`Ctrl+c` closes it. While the drawer is open, `Ctrl+O` opens `shortcuts.html` and `Ctrl+F` opens `functions.html` in the system browser; the same guides open through `:docs [shortcuts|functions]` (default `shortcuts`) or Help → Shortcuts Guide (HTML) / Functions Guide (HTML). Opening a guide is a keyboard-invoked external effect (it never modifies the workbook) and the in-app drawer remains the primary reference.
 - **External changes:** a file changed on disk prompts for an explicit reload (`:e!`) or forced overwrite (`:w!`); the prompt appears in the status/overlay area and on focus/tick polling.
-- **Top menu bar:** `F10` or `Ctrl+f`, `Ctrl+e`, `Ctrl+v`, `Ctrl+s`, `Ctrl+h` (and `Alt+f/e/v/s/h` where the host delivers Alt chords) open the File, Edit, View, Settings and Help menus from Normal or Visual mode. The Help menu lists Key Reference, Command Help, Shortcuts Guide (HTML) and Functions Guide (HTML). While open, `Left`/`Right` or `h`/`l` switch sections, `Up`/`Down` or `k`/`j` move the highlight with wrapping, `Enter` runs the item or prefills the command line, and `Esc` or `Ctrl+c` closes the menu without discarding your selection. View → Gridlines toggles `[x]`/`[ ]`; File → Open prefills `:e `. View also offers New Sheet, Next Sheet (`gt`), Prev Sheet (`gT`), Rename Sheet... (prefills `:sheet-rename `) and Delete Sheet at the end of its item list. Edit also offers Insert Row, Delete Row, Insert Column and Delete Column at the end of its item list. File appends Export XLSX... at the end of its item list (prefills `:export-xlsx `) while preserving the existing File item indices.
+- **Top menu bar:** `F10` or `Ctrl+f`, `Ctrl+e`, `Ctrl+v`, `Ctrl+s`, `Ctrl+h` (and `Alt+f/e/v/s/h` where the host delivers Alt chords) open the File, Edit, View, Settings and Help menus from Normal or Visual mode. The Help menu lists Key Reference, Command Help, Shortcuts Guide (HTML) and Functions Guide (HTML). While open, `Left`/`Right` or `h`/`l` switch sections, `Up`/`Down` or `k`/`j` move the highlight with wrapping, `Enter` runs the item or prefills the command line, and `Esc` or `Ctrl+c` closes the menu without discarding your selection. View → Gridlines toggles `[x]`/`[ ]`; File → Open prefills `:e `. View also offers New Sheet, Next Sheet (`gt`), Prev Sheet (`gT`), Rename Sheet... (prefills `:sheet-rename `), Delete Sheet, Freeze Panes and Unfreeze Panes at the end of its item list. Edit also offers Insert Row, Delete Row, Insert Column and Delete Column at the end of its item list. File appends Export XLSX... at the end of its item list (prefills `:export-xlsx `) while preserving the existing File item indices.
 
 ### Formula Bar and Formula Point Mode
 
@@ -171,6 +176,18 @@ Hemogrid has five modes: **Normal** (initial), **Insert**, **Visual**, **Command
   - `F2` toggles Point mode manually: it starts picking at the active cell after `=`, `(`, `,` or an operator, or leaves Point mode while keeping the inserted reference for ordinary text-cursor editing.
   - Typing any operator or delimiter (`)`, `,`, `+`, etc.) accepts the current reference and resumes ordinary formula entry; `Ctrl+c` cancels the whole edit.
   - Picked cells/ranges are highlighted with a cyan border and tint, the formula bar border and `fx` badge turn cyan, and the status line includes `ref=<range>`. Plain text edits and string literals never trigger Point mode.
+
+## Finance-Team Demo & Benchmarks
+
+- **Flagship 5-sheet 3-Statement + DCF Demo (`examples/acme_3statement_model.grid`):** A 7-year (`FY24A`–`FY30E`), 645-cell, 440-formula linked corporate financial model (`Assumptions`, `IncomeStatement`, `BalanceSheet`, `CashFlow`, `DCF`) with SEC Regulation S-X formatting, `DIV()` margin resilience, 5×5 WACC × Growth sensitivity grid, and Balance Sheet tie-out (`-` across all 7 years). See `examples/README.md`:
+  ```powershell
+  .\Hemogrid.exe examples\acme_3statement_model.grid
+  powershell -ExecutionPolicy Bypass -File examples/verify_demo.ps1
+  python examples/verify_xlsx_export.py
+  ```
+- **Performance & Agent Benchmarks (`benchmarks/`):**
+  - `benchmarks/compare_spreadsheets.ps1` benchmarks release `hemo.exe` against `openpyxl` and desktop COM across W1–W4 (cold load, mutate, peak RAM, CPU, file size, XML bloat, token footprint, and 4/4 reliability checks).
+  - `benchmarks/finmodel_bench/` provides the 5-tier agent evaluation suite (`T1`–`T5`), automated graders (`grade.py`), `--self-test`, `--grade-only`, and an OpenAI-compatible LLM runner (`run_agent_eval.py`).
 
 ## Native UI and current limitations
 
@@ -183,5 +200,5 @@ Current MVP limitations:
 - No cut/autofill, merged cells (use `align:center-across`), tables, named ranges, dynamic arrays or array formulas.
 - No charts, pivots, images, comments, conditional formatting, custom fonts or rich text beyond number/date formats (including accounting, comma, flexible percent decimals and dates), bold, italic, alignment (including center-across), indentation, `fg`/`fill` colors and semantic border presets (`top`, `bottom`, `subtotal`, `total`).
 - No XLSX import or round-trip interchange (one-way `:export-xlsx` / `hemo export-xlsx` deliverable export is supported), macros, scripting, iterative calculation or volatile functions (`RAND`, `NOW`, `INDIRECT`, `OFFSET`). CSV interchange carries values only.
-- Native window execution was exercised with headless Blood scenes; a real desktop window requires a display/WSLg. Screen-reader accessibility is limited by Blood 0.0.19's single-value View API.
+- Live Windows native desktop execution is verified end-to-end by the 10-script WinApp CLI suite (`tests/winapp/01..10*.ps1`). Screen-reader accessibility is currently limited by Blood 0.0.19's single-value View API, and Blood 0.0.19 `ui` does not yet expose an italic font face (`style.italic` is preserved in `.grid`, JSON, and `.xlsx` export).
 - `blood-lint.json` allows `unwired_export` (some public test/API helpers have no production callers in Blood 0.0.19) and the advice rule names emitted only by fetched `ui.*`/`abi` dependency packages (`bool_param_flag`, `indexed_for_mut`, `large_copy_struct`, `manual_for_else`, `needless_clone`, `silent_try_discard`, `swappable_str_params`, `ui_hoisted_style`, `unmarked_copy`). The project sources are clean for those rules; remove dependency allowances when upstream packages are fixed or scoped lint exclusion is available.
